@@ -168,7 +168,7 @@ impl<'a> CorrectionScorer<'a> {
         } else {
             None
         };
-        let base_lookup = lookup.lookup(code);
+        let base_lookup = self.adjust_lookup(code, lookup.lookup(code));
         let base_lang = self.language_weight(code, &base_lookup);
         let base_geo = self.geo_sum(code, taps, mlp_probs.as_deref());
         let _base = base_geo + self.config.lambda * base_lang;
@@ -235,7 +235,7 @@ impl<'a> CorrectionScorer<'a> {
             }
             let geo_gain = self.geo_at(diff_pos, intended_char, code, taps, mlp_probs.as_deref())
                 - self.geo_at(diff_pos, pressed_char, code, taps, mlp_probs.as_deref());
-            let candidate_lookup = lookup.lookup(candidate);
+            let candidate_lookup = self.adjust_lookup(candidate, lookup.lookup(candidate));
             let candidate_lang = self.language_weight(candidate, &candidate_lookup);
             let gain = geo_gain
                 + self.config.lambda * (candidate_lang - base_lang)
@@ -273,16 +273,30 @@ impl<'a> CorrectionScorer<'a> {
         out
     }
 
-    fn language_weight(&self, code: &str, lookup: &CodeLookup) -> f32 {
+    fn language_weight(&self, _code: &str, lookup: &CodeLookup) -> f32 {
+        lookup.lang_weight
+    }
+
+    /// C++ `LookupExactCode` 的 freq 后处理：
+    /// 完整词叠加真实词频；前缀用 mass；没有前缀质量则视为空码。
+    pub(crate) fn adjust_lookup(&self, code: &str, mut lookup: CodeLookup) -> CodeLookup {
         if let Some(freq) = self.freq
             && freq.name() == self.dict_name
         {
-            let score = freq.lang_score(code);
-            if score != 0.0 {
-                return score;
+            if lookup.state == CodeState::Word {
+                lookup.lang_weight = lookup.lang_weight.max(freq.freq(code));
+            } else {
+                let mass = freq.mass(code);
+                if mass > 0.0 {
+                    lookup.state = CodeState::Prefix;
+                    lookup.lang_weight = mass;
+                } else {
+                    lookup.state = CodeState::Empty;
+                    lookup.lang_weight = -30.0;
+                }
             }
         }
-        lookup.lang_weight
+        lookup
     }
 
     fn geo_sum(&self, code: &str, taps: &[TapInfo], probs: Option<&[f32]>) -> f32 {
@@ -353,5 +367,57 @@ fn letter_index(ch: char) -> Option<usize> {
         Some((ch as u8 - b'a') as usize)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::FreqTable;
+
+    fn freq_with_mass(code: &str, mass: f32) -> FreqTable {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"WFQ3");
+        let name = b"test";
+        bytes.push(name.len() as u8);
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.push(code.len() as u8);
+        bytes.extend_from_slice(code.as_bytes());
+        bytes.extend_from_slice(&mass.to_le_bytes());
+        let mut table = FreqTable::new();
+        assert!(table.parse(&bytes));
+        table
+    }
+
+    #[test]
+    fn freq_turns_empty_prefix_into_empty_state() {
+        let freq = freq_with_mass("zz", 0.0);
+        let scorer = CorrectionScorer::new(CorrectionConfig::default(), Some(&freq), "test");
+        let lookup = CodeLookup {
+            lang_weight: -6.0,
+            state: CodeState::Prefix,
+            best_quality_weight: 0.0,
+            entries: Vec::new(),
+        };
+        let adjusted = scorer.adjust_lookup("ni", lookup);
+        assert_eq!(adjusted.state, CodeState::Empty);
+        assert_eq!(adjusted.lang_weight, -30.0);
+    }
+
+    #[test]
+    fn freq_mass_sets_prefix_language_weight() {
+        let freq = freq_with_mass("ni", 2.5);
+        let scorer = CorrectionScorer::new(CorrectionConfig::default(), Some(&freq), "test");
+        let lookup = CodeLookup {
+            lang_weight: -6.0,
+            state: CodeState::Prefix,
+            best_quality_weight: 0.0,
+            entries: Vec::new(),
+        };
+        let adjusted = scorer.adjust_lookup("ni", lookup);
+        assert_eq!(adjusted.state, CodeState::Prefix);
+        assert_eq!(adjusted.lang_weight, 2.5);
     }
 }

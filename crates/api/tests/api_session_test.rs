@@ -222,6 +222,117 @@ fn encoder_builds_phrase_from_commit_history() {
 }
 
 #[test]
+fn correction_respects_tags() {
+    let dir = std::env::temp_dir().join(format!("xime-correction-tags-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - abc_segmentor\n  translators:\n    - correction_translator\ntranslator:\n  dictionary: test\ncorrection:\n  enable: true\n  margin: 0.0\n  tags: [xyz]\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n诺\tno\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    let delta = plugin_correction::geometry::delta_of(8, 14);
+    api.set_correction_taps(
+        id,
+        vec![
+            plugin_correction::scoring::TapInfo {
+                letter: 'n',
+                off_x: 0.0,
+                off_y: 0.0,
+                has_offset: true,
+            },
+            plugin_correction::scoring::TapInfo {
+                letter: 'i',
+                off_x: delta.dx * 0.8,
+                off_y: delta.dy * 0.8,
+                has_offset: true,
+            },
+        ],
+    );
+    api.set_input(id, "ni");
+    let types = api.candidate_types(id).unwrap();
+    assert!(!types.iter().any(|kind| kind == "correction"), "{types:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn synthetic_correction_candidate_has_comment() {
+    let dir =
+        std::env::temp_dir().join(format!("xime-correction-synthetic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - correction_translator\ntranslator:\n  dictionary: test\ncorrection:\n  enable: true\n  margin: 0.0\n  min_frac_word: 0.0\n  min_frac_prefix: 0.0\n  max_candidates: 5\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n诺\tno\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    let delta = plugin_correction::geometry::delta_of(8, 14);
+    api.set_correction_taps(
+        id,
+        vec![
+            plugin_correction::scoring::TapInfo {
+                letter: 'n',
+                off_x: 0.0,
+                off_y: 0.0,
+                has_offset: true,
+            },
+            plugin_correction::scoring::TapInfo {
+                letter: 'i',
+                off_x: delta.dx * 0.8,
+                off_y: delta.dy * 0.8,
+                has_offset: true,
+            },
+        ],
+    );
+    api.set_input(id, "ni");
+    let context = api.get_context(id).unwrap();
+    let position = context
+        .candidates
+        .iter()
+        .position(|text| text == "诺")
+        .unwrap_or_else(|| panic!("missing correction candidate: {:?}", context.candidates));
+    assert_eq!(
+        context.candidate_comments[position], "纠错",
+        "{:?}",
+        context.candidate_comments
+    );
+    assert_eq!(api.candidate_types(id).unwrap()[position], "correction");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn unity_table_encoder_learns_phrase_from_reverse_code() {
     let dir = std::env::temp_dir().join(format!("xime-unity-encoder-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

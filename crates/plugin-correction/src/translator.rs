@@ -99,6 +99,7 @@ pub struct CorrectionTranslator {
     taps: Vec<TapInfo>,
     channel: Option<ChannelModel>,
     user_dict_disabled: bool,
+    tags: Vec<String>,
 }
 
 impl CorrectionTranslator {
@@ -118,6 +119,7 @@ impl CorrectionTranslator {
             taps: Vec::new(),
             channel: None,
             user_dict_disabled: false,
+            tags: vec!["abc".to_string()],
         }
     }
 
@@ -142,6 +144,12 @@ impl CorrectionTranslator {
         self.user_dict_disabled = disabled;
     }
 
+    pub fn set_tags(&mut self, tags: Vec<String>) {
+        if !tags.is_empty() {
+            self.tags = tags;
+        }
+    }
+
     pub fn set_channel_params(&mut self, sigma_x: f32, sigma_y: f32) {
         if sigma_x > 0.0 {
             self.config.sigma_x = sigma_x;
@@ -159,6 +167,13 @@ impl Translator for CorrectionTranslator {
         segmentation: &Segmentation,
     ) -> Option<Box<dyn Translation>> {
         if !self.config.enable || self.taps.len() != input.len() {
+            return None;
+        }
+        if !segmentation.segments().is_empty()
+            && !segmentation.segments().iter().any(|segment| {
+                segment.has_any_tag_in(&self.tags.iter().map(String::as_str).collect::<Vec<_>>())
+            })
+        {
             return None;
         }
         let lookup = DictionaryLookup {
@@ -180,8 +195,9 @@ impl Translator for CorrectionTranslator {
             .unwrap_or((0, input.len()));
         let mut translation = FifoTranslation::new();
         for hit in hits {
-            let candidate =
-                SimpleCandidate::new("correction", start, end, hit.text).with_quality(hit.quality);
+            let candidate = SimpleCandidate::new("correction", start, end, hit.text)
+                .with_comment("纠错")
+                .with_quality(hit.quality);
             translation.append(Arc::new(candidate));
         }
         Some(Box::new(translation))

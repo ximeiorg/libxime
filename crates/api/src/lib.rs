@@ -475,7 +475,6 @@ impl Session {
                 .any(|translator| translator.user_dict_disabled_for(input));
             correction.set_user_dict_disabled(user_dict_disabled);
             correction.set_taps(self.correction_taps.clone());
-            let segmentation = engine::segmentation::Segmentation::default();
             if let Some(mut translation) = correction.translate(input, &segmentation) {
                 while let Some(candidate) = translation.peek() {
                     collected.push(candidate);
@@ -2580,7 +2579,7 @@ impl XimeApi {
                     let correction_config = CorrectionConfig {
                         enable: config.get_bool("correction/enable").unwrap_or(false),
                         lambda: get_f("lambda", 1.0),
-                        margin: get_f("margin", 1.0),
+                        margin: get_f("margin", 2.0),
                         max_candidates: get_i("max_candidates", 3),
                         min_code_length: get_i("min_code_length", 2),
                         sigma_x: get_f("sigma_x", 0.272),
@@ -2588,7 +2587,7 @@ impl XimeApi {
                         dir_prior_h: get_f("dir_prior_h", 0.0),
                         dir_prior_d: get_f("dir_prior_d", -1.52),
                         dir_prior_v: get_f("dir_prior_v", -2.56),
-                        min_frac_empty: get_f("min_frac_empty", 0.12),
+                        min_frac_empty: get_f("min_frac_empty", 0.0),
                         margin_empty: get_f("margin_empty", 0.0),
                         dead_end_len: get_i("dead_end_len", 4),
                         min_frac_prefix: get_f("min_frac_prefix", 0.50),
@@ -2613,6 +2612,18 @@ impl XimeApi {
                         freq.loaded().then_some(freq),
                         dictionary,
                     );
+                    let tags = config
+                        .get_list("correction/tags")
+                        .or_else(|| config.get_list("translator/tags"))
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|item| {
+                                    item.as_value().map(|value| value.to_string_value())
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    translator.set_tags(tags);
                     let channel_path = config
                         .get_string("correction/channel_path")
                         .map(std::path::PathBuf::from)
