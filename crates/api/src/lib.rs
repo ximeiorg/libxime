@@ -909,8 +909,7 @@ impl Session {
             };
             user_dict.update_entry(&entry, -1);
             if let Some(path) = &self.user_db_path {
-                let mut db = dict::user_db::LevelDbUserDb::new(path);
-                user_dict.sync_to_leveldb(&mut db);
+                schedule_user_dict_sync(user_dict.shared_clone(), path.clone());
             }
         }
         self.engine
@@ -1011,8 +1010,8 @@ impl Session {
         if let Some(user_dict) = &mut self.user_dict {
             user_dict.update_entry(&entry, 1);
             if let Some(path) = &path {
-                let mut db = dict::user_db::LevelDbUserDb::new(path);
-                user_dict.sync_to_leveldb(&mut db);
+                // 内存里已更新，落盘交给后台合并写手（按键不等 I/O）。
+                schedule_user_dict_sync(user_dict.shared_clone(), path.clone());
             }
             self.learned_entries.push(entry);
         }
@@ -1131,13 +1130,7 @@ impl Session {
                     if let Some(path) = &self.user_db_path {
                         // 写盘异步化（librime 同样是后台刷盘）：拷一份内存态交给
                         // 后台线程，退格键不必等 LevelDB 落盘。
-                        let snapshot = user_dict.shared_clone();
-                        let path = path.clone();
-                        std::thread::spawn(move || {
-                            let mut snapshot = snapshot;
-                            let mut db = dict::user_db::LevelDbUserDb::new(&path);
-                            snapshot.sync_to_leveldb(&mut db);
-                        });
+                        schedule_user_dict_sync(user_dict.shared_clone(), path.clone());
                     }
                 }
             }
@@ -1418,6 +1411,43 @@ impl Session {
             schema_name: self.schema_name.clone(),
         }
     }
+}
+
+/// 用户词典的后台刷盘（合并写入）。
+///
+/// 用户词典的写盘原来是**每次选举/回退都同步做一遍**（`sync_to_leveldb` 会把整本
+/// 词典重写），实测选一个词 400ms、退格一次 360ms —— 按键全卡在 I/O 上。
+/// librime 的 `UserDictionary` 是内存更新 + 后台 commit，按键不等落盘。
+///
+/// 这里用一个「合并」写手：请求只记脏标记，已经在跑就不再起线程；写手每轮结束
+/// 检查期间有没有新变化，有就再写一次（`shared_clone` 共享同一份内存态，写手看到
+/// 的永远是最新数据）。
+static SYNC_DIRTY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SYNC_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn schedule_user_dict_sync(user_dict: dict::user_dictionary::UserDictionary, path: std::path::PathBuf) {
+    use std::sync::atomic::Ordering;
+    SYNC_DIRTY.fetch_add(1, Ordering::SeqCst);
+    if SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+        // 已经有写手在跑：它结束时会看到脏标记，自动补写一轮。
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut user_dict = user_dict;
+        loop {
+            let target = SYNC_DIRTY.load(Ordering::SeqCst);
+            let mut db = dict::user_db::LevelDbUserDb::new(&path);
+            user_dict.sync_to_leveldb(&mut db);
+            if SYNC_DIRTY.load(Ordering::SeqCst) == target {
+                SYNC_RUNNING.store(false, Ordering::SeqCst);
+                // 收尾前再确认一次：刚落地的写入可能又置脏了。
+                if SYNC_DIRTY.load(Ordering::SeqCst) == target {
+                    break;
+                }
+                SYNC_RUNNING.store(true, Ordering::SeqCst);
+            }
+        }
+    });
 }
 
 /// 把 `patch:` 节点应用到配置；`/+`、`+key` 追加，其余覆盖。
