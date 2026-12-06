@@ -1161,18 +1161,27 @@ impl Session {
 
     /// C++ `Speller` 的 auto_select / auto_select_pattern / auto_clear。
     fn maybe_auto_select(&mut self) -> bool {
-        let config = self.engine.schema().config().clone();
-        let max_code_length = config
-            .get_int("speller/max_code_length")
-            .unwrap_or(0)
-            .max(0) as usize;
+        // 只借配置、不 clone：这个函数**每个按键**都会跑，原来每次都深拷贝整份
+        // schema 配置（C++ 版 Snapshot 里传的是 `Config*`，不复制）。
+        // 需要的值先取成局部变量，借用立即结束，后面才好改 context。
+        let (max_code_length, auto_clear, auto_select, auto_select_unique, auto_select_pattern) = {
+            let config = self.engine.schema().config();
+            (
+                config.get_int("speller/max_code_length").unwrap_or(0).max(0) as usize,
+                config.get_string("speller/auto_clear").unwrap_or_default(),
+                config.get_bool("speller/auto_select").unwrap_or(false),
+                config
+                    .get_bool("speller/auto_select_unique_candidate")
+                    .unwrap_or(false),
+                config.get_string("speller/auto_select_pattern").unwrap_or_default(),
+            )
+        };
         let input_length = self.engine.context().input().chars().count();
         let candidate_count = self
             .engine
             .context()
             .menu()
             .map_or(0, engine::menu::Menu::candidate_count);
-        let auto_clear = config.get_string("speller/auto_clear").unwrap_or_default();
         if candidate_count == 0 {
             if !auto_clear.is_empty() && max_code_length > 0 && input_length >= max_code_length {
                 self.set_input("");
@@ -1180,16 +1189,13 @@ impl Session {
             }
             return false;
         }
-        if !config.get_bool("speller/auto_select").unwrap_or(false) {
+        if !auto_select {
             return false;
         }
-        let unique = config
-            .get_bool("speller/auto_select_unique_candidate")
-            .unwrap_or(false);
-        let pattern_matches = config
-            .get_string("speller/auto_select_pattern")
-            .filter(|pattern| !pattern.is_empty())
-            .and_then(|pattern| regex::Regex::new(&pattern).ok())
+        let unique = auto_select_unique;
+        let pattern_matches = (!auto_select_pattern.is_empty())
+            .then(|| regex::Regex::new(&auto_select_pattern).ok())
+            .flatten()
             .is_some_and(|pattern| pattern.is_match(self.engine.context().input()));
         let max_length_matches = max_code_length > 0
             && self
@@ -3359,6 +3365,22 @@ impl XimeApi {
         path: impl AsRef<Path>,
     ) -> std::io::Result<usize> {
         self.import_user_dict_file(name, path)
+    }
+
+    /// 当前输入串（不重建候选菜单）。
+    ///
+    /// `get_context` 会顺带把候选列表建出来（实测几毫秒）；输入法每个按键要问
+    /// 好几次「有没有组合串 / 预编辑串是什么」，用这个轻量版本就够，别为了一个
+    /// 字符串付整份候选的代价。
+    pub fn input(&mut self, session_id: u64) -> Option<String> {
+        self.session(session_id)
+            .map(|session| session.engine.context().input().to_string())
+    }
+
+    /// 最近一次上屏文本（不重建候选菜单）。
+    pub fn committed_text(&mut self, session_id: u64) -> Option<String> {
+        self.session(session_id)
+            .and_then(|session| session.last_committed.clone())
     }
 
     pub fn get_context(&mut self, session_id: u64) -> Option<XimeContext> {
