@@ -319,7 +319,19 @@ impl UserDictionary {
         let present_tick = self.tick() + 1;
         let entries = self.entries.lock().expect("user dictionary");
         let mut result: Vec<DictEntry> = Vec::new();
-        for entry in entries.values() {
+        // 按前缀做**范围扫描**，不要全表遍历。
+        //
+        // key 是 `"{code}\t{text}"`，BTreeMap 天然按 code 有序。C++ 版
+        // `UserDictionary::Lookup` 也是这样：从 `accessor->Find(prefix)` 开始
+        // `GetNextRecord` 逐个取，只访问该前缀下的条目（user_dictionary.cc:51-62）。
+        // 原来 `for entry in entries.values()` 每键都要扫完整本用户词典，实测
+        // 单键 8~13ms，占按键耗时的大头。
+        let mut iter = entries.range(input.to_string()..);
+        while let Some((key, entry)) = iter.next() {
+            if !key.starts_with(input) {
+                break;
+            }
+            let entry = entry;
             if entry.commits < 0 {
                 continue;
             }
@@ -331,6 +343,7 @@ impl UserDictionary {
             if !matched {
                 continue;
             }
+            let _ = key;
             // 与 C++ `CreateDictEntry` 一致：先按当前 tick 衰减。
             let mut dee = entry.dee;
             if entry.tick < present_tick {
