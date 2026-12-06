@@ -326,12 +326,21 @@ impl UserDictionary {
         // `GetNextRecord` 逐个取，只访问该前缀下的条目（user_dictionary.cc:51-62）。
         // 原来 `for entry in entries.values()` 每键都要扫完整本用户词典，实测
         // 单键 8~13ms，占按键耗时的大头。
-        let mut iter = entries.range(input.to_string()..);
-        while let Some((key, entry)) = iter.next() {
-            if !key.starts_with(input) {
-                break;
+        //
+        // 注意：造词编码器写入的条目带内部前缀（`\u{7f}enc\u{1f}`），key 不以编码
+        // 开头，单扫 `input` 前缀会漏掉它们；所以「无前缀 + 已知前缀」各扫一遍。
+        const ENTRY_PREFIXES: [&str; 1] = ["\u{7f}enc\u{1f}"];
+        let mut collected: Vec<(&String, &StoredEntry)> = Vec::new();
+        for prefix in std::iter::once("").chain(ENTRY_PREFIXES) {
+            let start = format!("{prefix}{input}");
+            for (key, entry) in entries.range(start.clone()..) {
+                if !key.starts_with(&start) {
+                    break;
+                }
+                collected.push((key, entry));
             }
-            let entry = entry;
+        }
+        for (key, entry) in collected {
             if entry.commits < 0 {
                 continue;
             }

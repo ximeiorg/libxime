@@ -362,6 +362,7 @@ fn unity_table_encoder_learns_phrase_from_reverse_code() {
     assert!(api.switch_schema(id, "xime"));
     api.add_candidate(id, "你好");
     assert!(api.select_candidate(id, 0));
+    assert!(api.flush_user_dict(id));
     let words = api.user_dict("test").lookup_words("ni hao", false);
     assert!(words.iter().any(|entry| entry.text == "你好"), "{words:?}");
     let _ = std::fs::remove_dir_all(dir);
@@ -568,7 +569,7 @@ fn reverse_lookup_translator_adds_code_comments() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - reverse_lookup_translator\nreverse_lookup:\n  dictionary: test\n  target: translator\ntranslator:\n  dictionary: test\n",
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - reverse_lookup_translator\nreverse_lookup:\n  dictionary: test\n  target: translator\n\ntranslator:\n  dictionary: test\n",
     )
     .unwrap();
     let dict_yaml = dir.join("test.dict.yaml");
@@ -1428,6 +1429,7 @@ fn selecting_candidate_persists_to_userdb_leveldb() {
     assert!(api.switch_schema(id, "xime"));
     api.set_input(id, "ni");
     assert!(api.select_candidate(id, 0));
+    assert!(api.flush_user_dict(id));
 
     let mut db = dict::user_db::LevelDbUserDb::new(dir.join("test.userdb"));
     let mut loaded = dict::user_dictionary::UserDictionary::new();

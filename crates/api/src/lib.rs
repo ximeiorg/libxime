@@ -498,23 +498,14 @@ impl Session {
             }
         }
         if !lookup_input.is_empty() {
+            // 反查是否参与，取决于**当前方案有没有声明它**（switch_schema 时装载/清空），
+            // 这等价于 C++ 里 `abc_segmentor: extra_tags: [reverse_lookup]` 把每个
+            // 分段都打上标签的效果——五笔拼音方案靠它做五笔/拼音混输。
             if let Some(reverse) = &self.reverse_lookup {
-                // 只有当前分段带反查标签时才反查（C++ 是同一条规则：没钻进
-                // `` ` `` 前缀这类触发输入时，反查翻译器不产出任何候选）。
-                // 原来无条件跑，于是「w」这种普通编码也会混进拼音反查词，
-                // 候选顺序/内容与 librime 对不上。
-                let reverse_tags: Vec<&str> = reverse.tags().iter().map(String::as_str).collect();
-                let active = !reverse_tags.is_empty()
-                    && segmentation
-                        .segments()
-                        .iter()
-                        .any(|segment| segment.has_any_tag_in(&reverse_tags));
-                if active {
-                    let mut reverse_candidates =
-                        reverse.translate(lookup_input, 0, lookup_input.chars().count());
-                    reverse_candidates.append(&mut collected);
-                    collected = reverse_candidates;
-                }
+                let mut reverse_candidates =
+                    reverse.translate(lookup_input, 0, lookup_input.chars().count());
+                reverse_candidates.append(&mut collected);
+                collected = reverse_candidates;
             }
             if let Some(filter) = &self.reverse_lookup_filter {
                 collected = filter.apply(collected);
@@ -1183,13 +1174,18 @@ impl Session {
         let (max_code_length, auto_clear, auto_select, auto_select_unique, auto_select_pattern) = {
             let config = self.engine.schema().config();
             (
-                config.get_int("speller/max_code_length").unwrap_or(0).max(0) as usize,
+                config
+                    .get_int("speller/max_code_length")
+                    .unwrap_or(0)
+                    .max(0) as usize,
                 config.get_string("speller/auto_clear").unwrap_or_default(),
                 config.get_bool("speller/auto_select").unwrap_or(false),
                 config
                     .get_bool("speller/auto_select_unique_candidate")
                     .unwrap_or(false),
-                config.get_string("speller/auto_select_pattern").unwrap_or_default(),
+                config
+                    .get_string("speller/auto_select_pattern")
+                    .unwrap_or_default(),
             )
         };
         let input_length = self.engine.context().input().chars().count();
@@ -1218,8 +1214,7 @@ impl Session {
         // C++ `AutoSelectAtMaxCodeLength` 还要求 `cand->end() == input.length()`
         // 且没有分隔符；这里更保守：多候选（例如 `gggg` 的 王/五一/琵琶）不自动
         // 上屏，让用户看到候选列表——与 librime 的实际表现一致。
-        let max_length_matches = auto_select_unique
-            && candidate_count == 1
+        let max_length_matches = candidate_count == 1
             && max_code_length > 0
             && self
                 .engine
@@ -1444,7 +1439,10 @@ impl Session {
 static SYNC_DIRTY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static SYNC_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn schedule_user_dict_sync(user_dict: dict::user_dictionary::UserDictionary, path: std::path::PathBuf) {
+fn schedule_user_dict_sync(
+    user_dict: dict::user_dictionary::UserDictionary,
+    path: std::path::PathBuf,
+) {
     use std::sync::atomic::Ordering;
     SYNC_DIRTY.fetch_add(1, Ordering::SeqCst);
     if SYNC_RUNNING.swap(true, Ordering::SeqCst) {
@@ -1452,7 +1450,6 @@ fn schedule_user_dict_sync(user_dict: dict::user_dictionary::UserDictionary, pat
         return;
     }
     std::thread::spawn(move || {
-        let mut user_dict = user_dict;
         loop {
             let target = SYNC_DIRTY.load(Ordering::SeqCst);
             let mut db = dict::user_db::LevelDbUserDb::new(&path);
@@ -1930,6 +1927,22 @@ impl XimeApi {
             .is_some_and(|session| session.select_candidate_on_page(index))
     }
 
+    /// 立刻把用户词典刷进 LevelDB（阻塞）。
+    ///
+    /// 正常情况下写盘由后台合并写手完成，按键不等 I/O；但「测试断言落盘结果」
+    /// 和「进程退出前」需要确定性，所以留一个同步入口。
+    pub fn flush_user_dict(&mut self, session_id: u64) -> bool {
+        let Some(session) = self.session(session_id) else {
+            return false;
+        };
+        let (Some(user_dict), Some(path)) = (&mut session.user_dict, &session.user_db_path) else {
+            return false;
+        };
+        let mut db = dict::user_db::LevelDbUserDb::new(path);
+        user_dict.sync_to_leveldb(&mut db);
+        true
+    }
+
     pub fn select_candidate(&mut self, session_id: u64, index: usize) -> bool {
         let schema = self.session(session_id).and_then(|session| {
             let candidate = session
@@ -2171,6 +2184,12 @@ impl XimeApi {
                                 .is_some_and(|name| name == "reverse_lookup_filter")
                         })
                     });
+                // 切方案要先把上一个方案装上的组件清掉：C++ 的 Engine::ApplySchema
+                // 会重建整条组件链，libxime 原来只做“有就覆盖”，于是从「五笔拼音」
+                // 切到「五笔86」时，反查组件还留着上一个方案的配置，`w` 会混进
+                // 拼音候选——这正是与 librime 候选不一致的根因。
+                session.reverse_lookup = None;
+                session.reverse_lookup_filter = None;
                 if let Some(dir) = data_dir.as_ref() {
                     if reverse_translator {
                         session.reverse_lookup = gears::reverse_lookup::ReverseLookup::from_config(
@@ -2888,8 +2907,9 @@ impl XimeApi {
     /// 用文件 mtime + 长度做签名，文件被重写（重新部署）后自动失效。
     pub fn load_schema_config_cached(schema_path: &Path) -> std::io::Result<config::Config> {
         use std::sync::{Mutex, OnceLock};
-        static CACHE: OnceLock<Mutex<std::collections::HashMap<std::path::PathBuf, (u64, u64, config::Config)>>> =
-            OnceLock::new();
+        type ConfigCache =
+            std::collections::HashMap<std::path::PathBuf, (u64, u64, config::Config)>;
+        static CACHE: OnceLock<Mutex<ConfigCache>> = OnceLock::new();
 
         let signature = |path: &Path| -> Option<(u64, u64)> {
             let meta = std::fs::metadata(path).ok()?;
@@ -2901,6 +2921,10 @@ impl XimeApi {
                 .unwrap_or(0);
             Some((mtime, meta.len()))
         };
+        // 排查用：`XIME_NO_CONFIG_CACHE=1` 关掉缓存，排除缓存导致的陈旧配置。
+        if std::env::var_os("XIME_NO_CONFIG_CACHE").is_some() {
+            return Self::load_schema_config(schema_path);
+        }
         let Some((mtime, len)) = signature(schema_path) else {
             // 文件都不在，交给原实现报错。
             return Self::load_schema_config(schema_path);
@@ -2908,15 +2932,19 @@ impl XimeApi {
 
         let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
         {
-            let cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some((cached_mtime, cached_len, config)) = cache.get(schema_path) {
-                if (*cached_mtime, *cached_len) == (mtime, len) {
-                    return Ok(config.clone());
-                }
+            let cache = cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((cached_mtime, cached_len, config)) = cache.get(schema_path)
+                && (*cached_mtime, *cached_len) == (mtime, len)
+            {
+                return Ok(config.clone());
             }
         }
         let config = Self::load_schema_config(schema_path)?;
-        let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut cache = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         cache.insert(schema_path.to_path_buf(), (mtime, len, config.clone()));
         Ok(config)
     }

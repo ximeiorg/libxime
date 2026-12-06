@@ -758,9 +758,11 @@ pub struct Dictionary {
 /// macOS 每个输入上下文一个会话，几个窗口就是几百 MB。
 static PRISM_BYTES: OnceLock<Mutex<HashMap<PathBuf, &'static [u8]>>> = OnceLock::new();
 
+/// 共享字典的键：`(table.bin, prism.bin)` 路径对。
+type DictionaryKey = (PathBuf, PathBuf);
+
 /// 进程内共享的字典（同一份码表只加载一次，多个会话共用）。
-static DICTIONARIES: OnceLock<Mutex<HashMap<(PathBuf, PathBuf), Arc<Dictionary>>>> =
-    OnceLock::new();
+static DICTIONARIES: OnceLock<Mutex<HashMap<DictionaryKey, Arc<Dictionary>>>> = OnceLock::new();
 
 /// 进程内共享的 `Prism`。
 ///
@@ -773,23 +775,31 @@ static PRISMS: OnceLock<Mutex<HashMap<PathBuf, Arc<Prism<'static>>>>> = OnceLock
 pub fn open_shared_prism(prism_path: &Path) -> Result<Arc<Prism<'static>>, std::io::Error> {
     let cache = PRISMS.get_or_init(|| Mutex::new(HashMap::new()));
     {
-        let cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cache = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(prism) = cache.get(prism_path) {
             return Ok(Arc::clone(prism));
         }
     }
     let bytes = shared_prism_bytes(prism_path)?;
-    let prism = Prism::from_bytes(bytes)
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let prism =
+        Prism::from_bytes(bytes).map_err(|error| std::io::Error::other(error.to_string()))?;
     let prism = Arc::new(prism);
-    let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    Ok(Arc::clone(cache.entry(prism_path.to_path_buf()).or_insert(prism)))
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Ok(Arc::clone(
+        cache.entry(prism_path.to_path_buf()).or_insert(prism),
+    ))
 }
 
 /// 读入（并缓存）码表镜像字节；同一个文件只泄漏一次。
 pub fn shared_prism_bytes(prism_path: &Path) -> Result<&'static [u8], std::io::Error> {
     let cache = PRISM_BYTES.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(bytes) = cache.get(prism_path) {
         return Ok(bytes);
     }
@@ -802,15 +812,24 @@ pub fn shared_prism_bytes(prism_path: &Path) -> Result<&'static [u8], std::io::E
 ///
 /// 多个会话查同一本码表时共享同一份 `Table` + `Prism`（只读），会话自己的
 /// 翻译器配置仍然各自持有；这样会话数不再线性放大内存。
-pub fn open_shared(table_path: &Path, prism_path: &Path) -> Result<Arc<Dictionary>, std::io::Error> {
+pub fn open_shared(
+    table_path: &Path,
+    prism_path: &Path,
+) -> Result<Arc<Dictionary>, std::io::Error> {
     let cache = DICTIONARIES.get_or_init(|| Mutex::new(HashMap::new()));
     let key = (table_path.to_path_buf(), prism_path.to_path_buf());
     let started = std::time::Instant::now();
     {
-        let cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cache = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(dictionary) = cache.get(&key) {
             if std::env::var("XIME_DICT_TIMING").is_ok() {
-                eprintln!("[TIMING] open_shared HIT {} {:?}", table_path.display(), started.elapsed());
+                eprintln!(
+                    "[TIMING] open_shared HIT {} {:?}",
+                    table_path.display(),
+                    started.elapsed()
+                );
             }
             return Ok(Arc::clone(dictionary));
         }
@@ -820,10 +839,10 @@ pub fn open_shared(table_path: &Path, prism_path: &Path) -> Result<Arc<Dictionar
     }
     // 加载放到锁外：几十 MB 的解析不该阻塞其他会话。
     let dictionary = Arc::new(Dictionary::open(table_path, prism_path)?);
-    let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    Ok(Arc::clone(
-        cache.entry(key).or_insert(dictionary),
-    ))
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Ok(Arc::clone(cache.entry(key).or_insert(dictionary)))
 }
 
 impl Dictionary {

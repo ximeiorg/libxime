@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # 格式、静态检查、全量单测。
+  test:
+    name: fmt / clippy / test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo test
+        run: cargo test --workspace
+
+  # 与 C++ 版 librime 的候选对齐测试（rime-wubi 方案包）。
+  #
+  # 基准 tests/data/rime-wubi-2.2.2.librime.json 由 tools/librime-oracle（C 程序，
+  # 链接 librime）生成；CI 里只跑纯 Rust 侧并比对，不编译 librime。
+  align-rime-wubi:
+    name: 候选对齐（librime vs libxime）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 下载 rime-wubi 方案包
+        run: |
+          curl -sSL -o rime-wubi.zip \
+            https://github.com/kingzcheung/rime-wubi/releases/download/2.2.2/rime-wubi-2.2.2.zip
+          unzip -q rime-wubi.zip -d pkg
+      - name: 对齐测试
+        env:
+          RIME_WUBI_DIR: ${{ github.workspace }}/pkg/rime-wubi-2.2.2
+        run: cargo test -p api --test align_rime_wubi -- --nocapture

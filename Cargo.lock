@@ -113,6 +113,8 @@ dependencies = [
  "plugin-predict",
  "plugin-t9",
  "regex",
+ "serde",
+ "serde_json",
  "storage",
 ]
 
