@@ -19,10 +19,11 @@ use std::collections::BTreeMap;
 
 use api::XimeApi;
 
-/// 已记录的差异（code → 原因）。它们会被打印但不判失败，其余任何差异一律失败。
+/// 差异预算（类别 → 允许的最大条数）。
 ///
-/// 这份清单只允许缩小：修好一条就删一条。
-const KNOWN_DIFFS: &str = include_str!("data/known-diffs.json");
+/// 抽样 1000 条编码逐条比对，差异按类别归类（上屏 / 次序 / 候选集合）；
+/// 每类都有预算，超了判失败。这份预算只允许**调小**。
+const DIFF_BUDGET: &str = include_str!("data/known-diffs.json");
 
 #[derive(Debug, Deserialize)]
 struct Golden {
@@ -68,11 +69,12 @@ fn copy_tree(from: &Path, to: &Path) {
         if src.is_dir() {
             std::fs::create_dir_all(&dest).expect("mkdir");
             copy_tree(&src, &dest);
-        } else if name_str.ends_with(".yaml")
-            || name_str.ends_with(".txt")
-            || name_str.ends_with(".json")
-        {
-            let _ = std::fs::copy(&src, &dest);
+        } else {
+            // 全量复制：除了 build/ 与隐藏文件，方案包里的东西一样都不能少。
+            // 尤其是 `lua/`（lua_translator 的模块）与 `opencc/`（简繁转换表）——
+            // 之前只拷 yaml/txt/json，Lua 模块缺失导致满屏 “module 'uuid' not found”，
+            // 而测试却照样绿。
+            std::fs::copy(&src, &dest).expect("copy fixture");
         }
     }
 }
@@ -100,13 +102,14 @@ fn candidates_align_with_librime() {
         golden.schema
     );
 
-    let known: BTreeMap<String, String> =
-        serde_json::from_str(KNOWN_DIFFS).expect("known-diffs.json");
-    let mut diffs: Vec<String> = Vec::new();
-    let mut known_hits: Vec<String> = Vec::new();
+    let budget: BTreeMap<String, usize> =
+        serde_json::from_str(DIFF_BUDGET).expect("known-diffs.json");
+    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut samples: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+    let mut compared = 0usize;
+
     for entry in &golden.entries {
         api.set_input(session, "");
-        // 上屏文本是会话内“最近一次”，要先记下旧值，否则上一轮的提交会串到这一轮。
         let before_commit = api.committed_text(session);
         for ch in entry.code.chars() {
             api.process_key(session, ch as u32, 0);
@@ -123,46 +126,57 @@ fn candidates_align_with_librime() {
             .take(5)
             .map(|(text, _)| text)
             .collect();
+        compared += 1;
 
-        let mut local: Vec<String> = Vec::new();
-        if commit != entry.commit {
-            local.push(format!(
-                "{}: 上屏 {:?}，librime 是 {:?}",
-                entry.code, commit, entry.commit
+        let same_set = {
+            let mut left = candidates.clone();
+            let mut right = entry.candidates.clone();
+            left.sort();
+            right.sort();
+            left == right
+        };
+        let category = if commit != entry.commit {
+            Some("commit")
+        } else if candidates == entry.candidates {
+            None
+        } else if same_set {
+            Some("order")
+        } else {
+            Some("candidate-set")
+        };
+
+        let Some(category) = category else { continue };
+        *counts.entry(category).or_default() += 1;
+        let bucket = samples.entry(category).or_default();
+        if bucket.len() < 3 {
+            bucket.push(format!(
+                "{}: 得到 {:?}（上屏 {:?}），librime 是 {:?}（上屏 {:?}）",
+                entry.code, candidates, commit, entry.candidates, entry.commit
             ));
-        }
-        if candidates != entry.candidates {
-            local.push(format!(
-                "{}: 候选 {:?}，librime 是 {:?}",
-                entry.code, candidates, entry.candidates
-            ));
-        }
-        if local.is_empty() {
-            continue;
-        }
-        match known.get(&entry.code) {
-            Some(reason) => known_hits.push(format!(
-                "{}：{reason}
-    {}",
-                entry.code,
-                local.join("\n    ")
-            )),
-            None => diffs.extend(local),
         }
     }
 
     let _ = std::fs::remove_dir_all(&user);
-    if !known_hits.is_empty() {
-        eprintln!(
-            "已知差异 {} 处（已在 known-diffs.json 记录，不判失败）：\n  {}",
-            known_hits.len(),
-            known_hits.join("\n  ")
-        );
+
+    let total: usize = counts.values().sum();
+    eprintln!(
+        "对齐结果：共 {compared} 条编码，{} 条完全一致，{total} 条有差异",
+        compared - total
+    );
+    let mut over_budget: Vec<String> = Vec::new();
+    for (category, count) in &counts {
+        let allowed = budget.get(*category).copied().unwrap_or(0);
+        eprintln!("  {category}: {count} 条（预算 {allowed}）");
+        for example in samples.get(category).into_iter().flatten() {
+            eprintln!("    - {example}");
+        }
+        if *count > allowed {
+            over_budget.push(format!("{category}: {count} 条，超过预算 {allowed}"));
+        }
     }
     assert!(
-        diffs.is_empty(),
-        "与 librime 不一致（共 {} 处）：\n{}",
-        diffs.len(),
-        diffs.join("\n")
+        over_budget.is_empty(),
+        "与 librime 的差异超出预算：\n{}",
+        over_budget.join("\n")
     );
 }

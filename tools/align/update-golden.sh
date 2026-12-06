@@ -17,8 +17,10 @@ trap 'rm -rf "$USER_DIR"' EXIT
 cp -R "$PKG"/. "$USER_DIR"/
 rm -rf "$USER_DIR/build"
 
-CODES=(g gg ggg gggg w ww www wwww gghg aa qqqq)
-"$ROOT/tools/librime-oracle/oracle" "$USER_DIR" wubi86 "${CODES[@]}" \
+# 编码表：固定种子从码表随机抽 1000 条（与测试共用同一份，见 sample-codes.py）。
+CODES_FILE="$ROOT/crates/api/tests/data/rime-wubi-2.2.2.codes.txt"
+"$ROOT/tools/align/sample-codes.py" "$PKG" 1000 "$CODES_FILE"
+"$ROOT/tools/librime-oracle/oracle" "$USER_DIR" wubi86 --codes-file "$CODES_FILE" \
   > "$ROOT/crates/api/tests/data/rime-wubi-2.2.2.librime.json"
 
 echo "已更新 crates/api/tests/data/rime-wubi-2.2.2.librime.json"

@@ -69,35 +69,102 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    // 编码来源：`--codes-file <path>` 从文件逐行读（适合上千条抽样），
+    // 否则把命令行参数当作编码列表。
+    char **codes = NULL;
+    int code_count = 0;
+    if (argc > 4 && strcmp(argv[3], "--codes-file") == 0) {
+        FILE *fp = fopen(argv[4], "r");
+        if (!fp) {
+            fprintf(stderr, "cannot open codes file: %s\n", argv[4]);
+            return 1;
+        }
+        int capacity = 1024;
+        codes = malloc(sizeof(char *) * (size_t)capacity);
+        char *line = NULL;
+        size_t line_cap = 0;
+        ssize_t len;
+        while ((len = getline(&line, &line_cap, fp)) != -1) {
+            while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+            if (len == 0) continue;
+            if (code_count == capacity) {
+                capacity *= 2;
+                codes = realloc(codes, sizeof(char *) * (size_t)capacity);
+            }
+            codes[code_count++] = strdup(line);
+        }
+        free(line);
+        fclose(fp);
+    } else {
+        codes = &argv[3];
+        code_count = argc - 3;
+    }
+
+    // 结果先收集：librime 的上屏文本要等**下一次** process_key 之后才可读
+    // （观察到的行为），所以 commit 归因到“上一条编码”。
+    typedef struct {
+        char *code;
+        char *commit;
+        char *candidates[5];
+        int candidate_count;
+    } Result;
+    Result *results = calloc((size_t)code_count, sizeof(Result));
+    int previous = -1;
+
+    for (int i = 0; i < code_count; ++i) {
+        const char *code = codes[i];
+
+        // 把这一刻能读到的上屏记到上一条编码上（延迟一步的语义）。
+        RIME_STRUCT(RimeCommit, pending);
+        if (api->get_commit(session, &pending)) {
+            if (previous >= 0 && !results[previous].commit && pending.text)
+                results[previous].commit = strdup(pending.text);
+            api->free_commit(&pending);
+        }
+
+        api->clear_composition(session);
+        api->simulate_key_sequence(session, code);
+
+        RIME_STRUCT(RimeContext, ctx);
+        Result *result = &results[i];
+        result->code = strdup(code);
+        if (api->get_context(session, &ctx)) {
+            int total = ctx.menu.num_candidates;
+            int page = total < 5 ? total : 5;
+            for (int c = 0; c < page; ++c)
+                result->candidates[c] = strdup(ctx.menu.candidates[c].text);
+            result->candidate_count = page;
+            api->free_context(&ctx);
+        }
+        previous = i;
+    }
+
+    // 最后一条的上屏要再取一次。
+    RIME_STRUCT(RimeCommit, tail);
+    if (api->get_commit(session, &tail) && previous >= 0 && !results[previous].commit && tail.text)
+        results[previous].commit = strdup(tail.text);
+    if (tail.text) api->free_commit(&tail);
+
     printf("{\"schema\":");
     json_escape(schema, stdout);
     fputs(",\"entries\":[", stdout);
-    for (int i = 3; i < argc; ++i) {
-        api->clear_composition(session);
-        api->simulate_key_sequence(session, argv[i]);
-        RIME_STRUCT(RimeContext, ctx);
-        RIME_STRUCT(RimeCommit, commit);
-        Bool has_commit = api->get_commit(session, &commit);
-        if (i > 3) fputs(",", stdout);
+    for (int i = 0; i < code_count; ++i) {
+        Result *result = &results[i];
+        if (i > 0) fputs(",", stdout);
         fputs("{\"code\":", stdout);
-        json_escape(argv[i], stdout);
+        json_escape(result->code, stdout);
         fputs(",\"commit\":", stdout);
-        if (has_commit && commit.text && *commit.text) json_escape(commit.text, stdout);
+        if (result->commit) json_escape(result->commit, stdout);
         else fputs("null", stdout);
         fputs(",\"candidates\":[", stdout);
-        int page = 0;
-        if (api->get_context(session, &ctx)) {
-            int total = ctx.menu.num_candidates;
-            page = total < 5 ? total : 5; // 与 libxime 侧一致：只比较前 5 条
-            for (int c = 0; c < page; ++c) {
-                if (c) fputs(",", stdout);
-                json_escape(ctx.menu.candidates[c].text, stdout);
-            }
-            api->free_context(&ctx);
+        for (int c = 0; c < result->candidate_count; ++c) {
+            if (c) fputs(",", stdout);
+            json_escape(result->candidates[c], stdout);
         }
         fputs("]}", stdout);
     }
     fputs("]}\n", stdout);
+
     api->destroy_session(session);
     api->finalize();
     return 0;
