@@ -21,7 +21,8 @@ use crate::dictionary::Dictionary;
 /// 同时承载 `script_translator` 与 `table_translator` 两种查询语义：
 /// `table_mode` 时走编码精确/前缀补全，否则走音节图查询。
 pub struct ScriptTranslator {
-    dictionary: Dictionary,
+    /// 与其它会话共用同一份码表（见 `dictionary::open_shared`）。
+    dictionary: Arc<Dictionary>,
     prism: Prism<'static>,
     initial_quality: f64,
     enable_completion: bool,
@@ -40,8 +41,9 @@ pub struct ScriptTranslator {
 
 impl ScriptTranslator {
     pub fn open(table_path: &Path, prism_path: &Path) -> Result<Self, std::io::Error> {
-        let dictionary = Dictionary::open(table_path, prism_path)?;
-        let bytes: &'static [u8] = Box::leak(std::fs::read(prism_path)?.into_boxed_slice());
+        // 码表与镜像都走进程级缓存：多会话共享，不再每会话重复加载/泄漏一份。
+        let dictionary = crate::dictionary::open_shared(table_path, prism_path)?;
+        let bytes = crate::dictionary::shared_prism_bytes(prism_path)?;
         let prism =
             Prism::from_bytes(bytes).map_err(|error| std::io::Error::other(error.to_string()))?;
         Ok(Self {

@@ -3,8 +3,9 @@
 //! `DictCompiler` 把 `.dict.yaml` 编译为 `Table` + `Prism`；`Dictionary`
 //! 从这两个镜像做 exact / predictive / syllable-graph 查询。
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use algo::algebra::{Projection, Script};
 use algo::encoder::{RawCode, TableEncoder};
@@ -750,12 +751,63 @@ pub struct Dictionary {
     prism: Prism<'static>,
 }
 
+/// 进程内共享的 `.prism.bin` 字节。
+///
+/// 码表镜像动辄几 MB，而 `Prism<'a>` 是零拷贝视图、生命周期跟着字节走。原来每次
+/// `Dictionary::open` 都把整份镜像 `Box::leak` 一份——**每个会话泄漏一份，永不回收**，
+/// macOS 每个输入上下文一个会话，几个窗口就是几百 MB。
+static PRISM_BYTES: OnceLock<Mutex<HashMap<PathBuf, &'static [u8]>>> = OnceLock::new();
+
+/// 进程内共享的字典（同一份码表只加载一次，多个会话共用）。
+static DICTIONARIES: OnceLock<Mutex<HashMap<(PathBuf, PathBuf), Arc<Dictionary>>>> =
+    OnceLock::new();
+
+/// 读入（并缓存）码表镜像字节；同一个文件只泄漏一次。
+pub fn shared_prism_bytes(prism_path: &Path) -> Result<&'static [u8], std::io::Error> {
+    let cache = PRISM_BYTES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(bytes) = cache.get(prism_path) {
+        return Ok(bytes);
+    }
+    let bytes: &'static [u8] = Box::leak(std::fs::read(prism_path)?.into_boxed_slice());
+    cache.insert(prism_path.to_path_buf(), bytes);
+    Ok(bytes)
+}
+
+/// 打开一份**进程内共用**的字典。
+///
+/// 多个会话查同一本码表时共享同一份 `Table` + `Prism`（只读），会话自己的
+/// 翻译器配置仍然各自持有；这样会话数不再线性放大内存。
+pub fn open_shared(table_path: &Path, prism_path: &Path) -> Result<Arc<Dictionary>, std::io::Error> {
+    let cache = DICTIONARIES.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (table_path.to_path_buf(), prism_path.to_path_buf());
+    let started = std::time::Instant::now();
+    {
+        let cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(dictionary) = cache.get(&key) {
+            if std::env::var("XIME_DICT_TIMING").is_ok() {
+                eprintln!("[TIMING] open_shared HIT {} {:?}", table_path.display(), started.elapsed());
+            }
+            return Ok(Arc::clone(dictionary));
+        }
+    }
+    if std::env::var("XIME_DICT_TIMING").is_ok() {
+        eprintln!("[TIMING] open_shared MISS {}", table_path.display());
+    }
+    // 加载放到锁外：几十 MB 的解析不该阻塞其他会话。
+    let dictionary = Arc::new(Dictionary::open(table_path, prism_path)?);
+    let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Ok(Arc::clone(
+        cache.entry(key).or_insert(dictionary),
+    ))
+}
+
 impl Dictionary {
     pub fn open(table_path: &Path, prism_path: &Path) -> Result<Self, std::io::Error> {
         let table =
             Table::load(table_path).map_err(|error| std::io::Error::other(error.to_string()))?;
-        let prism_bytes = std::fs::read(prism_path)?;
-        let prism_bytes: &'static [u8] = Box::leak(prism_bytes.into_boxed_slice());
+        // 镜像字节进程内共用：同一份 .prism.bin 只泄漏一次。
+        let prism_bytes = shared_prism_bytes(prism_path)?;
         let prism = Prism::from_bytes(prism_bytes)
             .map_err(|error| std::io::Error::other(error.to_string()))?;
         Ok(Self { table, prism })

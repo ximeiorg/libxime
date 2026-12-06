@@ -840,6 +840,8 @@ impl Session {
     }
 
     pub fn add_dictionary(&mut self, data_dir: &Path, name: &str) {
+        let started = std::time::Instant::now();
+        let _timing = std::env::var("XIME_DICT_TIMING").ok().map(|_| ());
         let table = data_dir.join(format!("{name}.table.bin"));
         let prism = data_dir.join(format!("{name}.prism.bin"));
         let opened = if self.table_translator {
@@ -850,8 +852,13 @@ impl Session {
         if let Ok(translator) = opened {
             self.translators.push(translator);
         }
-        if let Ok(dictionary) = Dictionary::open(&table, &prism) {
-            self.dictionaries.push(std::sync::Arc::new(dictionary));
+
+        // 共享字典：多个会话查同一本码表时只加载一次（见 dict::dictionary::open_shared）。
+        if let Ok(dictionary) = dict::dictionary::open_shared(&table, &prism) {
+            self.dictionaries.push(dictionary);
+        }
+        if _timing.is_some() {
+            eprintln!("[TIMING] add_dictionary({name}) {:?}", started.elapsed());
         }
     }
 
