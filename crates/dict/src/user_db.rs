@@ -1,0 +1,390 @@
+//! 用户词典基础类型，对应 `src/rime/dict/user_db.{h,cc}` 与 `text_db.cc`。
+//!
+//! 先实现 `UserDbValue`、内存/文本后端 `TextDb`、`UserDb` 包装；
+//! LevelDB 后端与 RepairDB 留到后续。
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UserDbValue {
+    pub commits: i32,
+    pub dee: f64,
+    pub tick: u64,
+}
+
+impl UserDbValue {
+    pub fn new(value: &str) -> Self {
+        let mut result = Self::default();
+        result.unpack(value);
+        result
+    }
+
+    pub fn pack(&self) -> String {
+        format!("c={} d={} t={}", self.commits, self.dee, self.tick)
+    }
+
+    /// 解析 `c=16 d=9.88131e-324 t=1449225`。
+    pub fn unpack(&mut self, value: &str) -> bool {
+        for part in value.split_whitespace() {
+            let Some((key, raw)) = part.split_once('=') else {
+                continue;
+            };
+            match key {
+                "c" => match raw.parse::<i32>() {
+                    Ok(v) => self.commits = v,
+                    Err(_) => return false,
+                },
+                "d" => match raw.parse::<f64>() {
+                    Ok(v) if v.is_finite() => self.dee = v.min(10000.0),
+                    Ok(_) => self.dee = 0.0,
+                    Err(_) => return false,
+                },
+                "t" => match raw.parse::<u64>() {
+                    Ok(v) => self.tick = v,
+                    Err(_) => return false,
+                },
+                _ => {}
+            }
+        }
+        true
+    }
+}
+
+/// 简单的 TSV 文本后端；对应 C++ `TextDb`。
+#[derive(Debug, Default)]
+pub struct TextDb {
+    path: PathBuf,
+    loaded: bool,
+    modified: bool,
+    data: BTreeMap<String, String>,
+}
+
+impl TextDb {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn exists(&self) -> bool {
+        self.path.exists()
+    }
+
+    pub fn remove(&self) -> bool {
+        if self.path.exists() {
+            std::fs::remove_file(&self.path).is_ok()
+        } else {
+            true
+        }
+    }
+
+    pub fn loaded(&self) -> bool {
+        self.loaded
+    }
+
+    pub fn open(&mut self) -> bool {
+        if self.loaded {
+            return false;
+        }
+        self.data.clear();
+        if self.path.exists() {
+            let Ok(text) = std::fs::read_to_string(&self.path) else {
+                return false;
+            };
+            for line in text.lines() {
+                if let Some((key, value)) = line.split_once('\t') {
+                    self.data.insert(key.to_string(), value.to_string());
+                }
+            }
+        }
+        self.loaded = true;
+        self.modified = false;
+        true
+    }
+
+    pub fn close(&mut self) -> bool {
+        if !self.loaded {
+            return false;
+        }
+        if self.modified && self.save().is_err() {
+            return false;
+        }
+        self.loaded = false;
+        self.modified = false;
+        true
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        let mut text = String::new();
+        for (key, value) in &self.data {
+            text.push_str(key);
+            text.push('\t');
+            text.push_str(value);
+            text.push('\n');
+        }
+        std::fs::write(&self.path, text)
+    }
+
+    pub fn update(&mut self, key: &str, value: &str) -> bool {
+        if !self.loaded {
+            return false;
+        }
+        self.data.insert(key.to_string(), value.to_string());
+        self.modified = true;
+        true
+    }
+
+    pub fn fetch(&self, key: &str) -> Option<String> {
+        if !self.loaded {
+            return None;
+        }
+        self.data.get(key).cloned()
+    }
+
+    pub fn erase(&mut self, key: &str) -> bool {
+        if !self.loaded {
+            return false;
+        }
+        if self.data.remove(key).is_some() {
+            self.modified = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 前缀查询，按 key 升序返回。
+    pub fn query(&self, prefix: &str) -> Vec<(String, String)> {
+        if !self.loaded {
+            return Vec::new();
+        }
+        self.data
+            .range(prefix.to_string()..)
+            .take_while(|(key, _)| key.starts_with(prefix))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+}
+
+/// `UserDbWrapper<TextDb>` 的简化包装。
+pub struct UserDb {
+    db: TextDb,
+    name: String,
+}
+
+impl UserDb {
+    pub fn new(path: impl Into<PathBuf>, db_name: &str) -> Self {
+        Self {
+            db: TextDb::new(path),
+            name: db_name.to_string(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn exists(&self) -> bool {
+        self.db.exists()
+    }
+
+    pub fn remove(&self) -> bool {
+        self.db.remove()
+    }
+
+    pub fn loaded(&self) -> bool {
+        self.db.loaded()
+    }
+
+    pub fn open(&mut self) -> bool {
+        self.db.open()
+    }
+
+    pub fn close(&mut self) -> bool {
+        self.db.close()
+    }
+
+    pub fn update(&mut self, key: &str, value: &str) -> bool {
+        self.db.update(key, value)
+    }
+
+    pub fn fetch(&self, key: &str) -> Option<String> {
+        self.db.fetch(key)
+    }
+
+    pub fn erase(&mut self, key: &str) -> bool {
+        self.db.erase(key)
+    }
+
+    pub fn query(&self, prefix: &str) -> Vec<(String, String)> {
+        self.db.query(prefix)
+    }
+}
+
+/// LevelDB 后端；对应 C++ `UserDbWrapper<LevelDb>`。
+/// 与上游 `RIME_VERSION` 对齐，userdb 元数据写入该值。
+pub const RIME_VERSION: &str = "1.18.0";
+
+pub struct LevelDbUserDb {
+    path: PathBuf,
+    db: Option<rusty_leveldb::DB>,
+    db_name: Option<String>,
+}
+
+impl LevelDbUserDb {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            db: None,
+            db_name: None,
+        }
+    }
+
+    /// 关联 userdb 名称；open 成功时写入 C++ `CreateMetadata` 的三个元数据键。
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.db_name = Some(name.into());
+        self
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn exists(&self) -> bool {
+        self.path.exists()
+    }
+
+    pub fn remove(&self) -> bool {
+        if self.path.exists() {
+            std::fs::remove_dir_all(&self.path).is_ok()
+        } else {
+            true
+        }
+    }
+
+    pub fn loaded(&self) -> bool {
+        self.db.is_some()
+    }
+
+    pub fn open(&mut self) -> bool {
+        if self.db.is_some() {
+            return false;
+        }
+        let options = || rusty_leveldb::Options {
+            create_if_missing: true,
+            ..rusty_leveldb::Options::default()
+        };
+        match rusty_leveldb::DB::open(&self.path, options()) {
+            Ok(db) => {
+                self.db = Some(db);
+                self.create_metadata();
+                true
+            }
+            Err(_) => {
+                // 模拟 C++ `RepairDB`：CURRENT 指向丢失的 manifest 时，
+                // 找回目录中最新的 MANIFEST-* 并重写 CURRENT，再试一次。
+                if repair_current_file(&self.path)
+                    && let Ok(db) = rusty_leveldb::DB::open(&self.path, options())
+                {
+                    self.db = Some(db);
+                    self.create_metadata();
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
+    pub fn close(&mut self) -> bool {
+        let Some(mut db) = self.db.take() else {
+            return false;
+        };
+        db.close().is_ok()
+    }
+
+    pub fn update(&mut self, key: &str, value: &str) -> bool {
+        let Some(db) = self.db.as_mut() else {
+            return false;
+        };
+        db.put(key.as_bytes(), value.as_bytes()).is_ok()
+    }
+
+    pub fn fetch(&mut self, key: &str) -> Option<String> {
+        let db = self.db.as_mut()?;
+        let bytes = db.get(key.as_bytes())?;
+        String::from_utf8(bytes.to_vec()).ok()
+    }
+
+    pub fn erase(&mut self, key: &str) -> bool {
+        let Some(db) = self.db.as_mut() else {
+            return false;
+        };
+        db.delete(key.as_bytes()).is_ok()
+    }
+
+    /// 对应 C++ `Db::CreateMetadata` + `LevelDb::CreateMetadata`。
+    fn create_metadata(&mut self) {
+        let Some(name) = self.db_name.clone() else {
+            return;
+        };
+        let _ = self.meta_update("/db_name", &name);
+        let _ = self.meta_update("/rime_version", crate::user_db::RIME_VERSION);
+        let _ = self.meta_update("/db_type", "userdb");
+    }
+
+    /// 元数据键使用 `\x01` 前缀；对应 C++ `LevelDb::MetaFetch`。
+    pub fn meta_fetch(&mut self, key: &str) -> Option<String> {
+        self.fetch(&format!("\u{1}{key}"))
+    }
+
+    /// 元数据键使用 `\x01` 前缀；对应 C++ `LevelDb::MetaUpdate`。
+    pub fn meta_update(&mut self, key: &str, value: &str) -> bool {
+        self.update(&format!("\u{1}{key}"), value)
+    }
+
+    /// 全量遍历（按 key 升序）。
+    pub fn query_all(&mut self) -> Vec<(String, String)> {
+        use rusty_leveldb::LdbIterator;
+        let Some(db) = self.db.as_mut() else {
+            return Vec::new();
+        };
+        let Ok(mut iter) = db.new_iter() else {
+            return Vec::new();
+        };
+        let mut result = Vec::new();
+        while let Some((key, value)) = iter.next() {
+            let (Ok(key), Ok(value)) = (String::from_utf8(key), String::from_utf8(value)) else {
+                continue;
+            };
+            result.push((key, value));
+        }
+        result
+    }
+}
+
+fn repair_current_file(path: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return false;
+    };
+    let mut manifests: Vec<(u64, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(number) = name.strip_prefix("MANIFEST-") else {
+            continue;
+        };
+        if let Ok(number) = number.parse::<u64>() {
+            manifests.push((number, name));
+        }
+    }
+    manifests.sort_by_key(|(number, _)| *number);
+    let Some((_, manifest)) = manifests.last() else {
+        return false;
+    };
+    std::fs::write(path.join("CURRENT"), format!("{manifest}\n")).is_ok()
+}

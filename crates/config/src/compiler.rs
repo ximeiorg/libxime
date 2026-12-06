@@ -1,0 +1,504 @@
+//! `__include` / `__patch` / `__append` / `__merge` 的 eager 编译器。
+//!
+//! 语义参考 `src/rime/config/config_compiler.cc` 与 `config_data.cc`：
+//! - `__include` 解析本地/外部引用，再把同一 map 里的字面量按 merge-tree 覆盖上去；
+//! - `__patch` 支持字符串引用、字面量 map、patch list；
+//! - `__append`、`__merge`、`/+`、`/=`、`@next/@last/@before/@after/@N`。
+//!
+//! 与 C++ 的差异：没有实现依赖图/优先级/插件的惰性求值，采用 eager 递归；
+//! 循环引用目前 best-effort 返回未编译节点。
+
+use std::collections::HashMap;
+use std::fmt;
+
+use crate::config::{Config, ConfigError};
+use crate::{ConfigItem, ConfigList, ConfigMap, ConfigValue};
+
+type ResourceId = String;
+
+pub type ResourceLoader<'a> = dyn Fn(&str) -> Option<String> + 'a;
+
+pub struct ConfigCompiler<'a> {
+    loader: &'a ResourceLoader<'a>,
+    raw: HashMap<ResourceId, Config>,
+    compiled: HashMap<(ResourceId, String), ConfigItem>,
+    active: Vec<(ResourceId, String)>,
+}
+
+impl fmt::Debug for ConfigCompiler<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfigCompiler")
+            .field("resources", &self.raw.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl<'a> ConfigCompiler<'a> {
+    pub fn new(loader: &'a ResourceLoader<'a>) -> Self {
+        Self {
+            loader,
+            raw: HashMap::new(),
+            compiled: HashMap::new(),
+            active: Vec::new(),
+        }
+    }
+
+    pub fn compile(&mut self, resource_id: &str) -> Result<Config, ConfigError> {
+        let item = self
+            .compile_path(resource_id, "")
+            .ok_or_else(|| ConfigError::Yaml(format!("resource not found: {resource_id}")))?;
+        Ok(Config::from_root(item))
+    }
+
+    fn ensure_raw(&mut self, resource_id: &str) -> bool {
+        if self.raw.contains_key(resource_id) {
+            return true;
+        }
+        let Some(text) = (self.loader)(resource_id) else {
+            return false;
+        };
+        let Ok(config) = Config::from_yaml_str(&text) else {
+            return false;
+        };
+        self.raw.insert(resource_id.to_string(), config);
+        true
+    }
+
+    fn raw_root(&self, resource_id: &str) -> Option<ConfigItem> {
+        self.raw.get(resource_id).map(|c| c.root().clone())
+    }
+
+    fn compile_path(&mut self, resource_id: &str, path: &str) -> Option<ConfigItem> {
+        let path = path.trim_start_matches('/').to_string();
+        if !self.ensure_raw(resource_id) {
+            return None;
+        }
+        let key = (resource_id.to_string(), path.clone());
+        if let Some(item) = self.compiled.get(&key) {
+            return Some(item.clone());
+        }
+        if self.active.contains(&key) {
+            return self.raw_path(resource_id, &path);
+        }
+
+        self.active.push(key.clone());
+        let result = if path.is_empty() {
+            self.raw_root(resource_id)
+                .map(|raw| self.compile_item(&raw, resource_id, ""))
+        } else if let Some(raw) = self.raw_path(resource_id, &path)
+            && !matches!(&raw, ConfigItem::Map(map) if map.has_key("__include") || map.has_key("__patch"))
+        {
+            Some(self.compile_item(&raw, resource_id, &path))
+        } else {
+            let (head, rest) = path.split_once('/').unwrap_or((path.as_str(), ""));
+            let head_item = self
+                .raw_root(resource_id)
+                .and_then(|raw| raw.as_map().and_then(|m| m.get(head)).cloned());
+            head_item.map(|item| {
+                let compiled = self.compile_item(&item, resource_id, head);
+                if rest.is_empty() {
+                    compiled
+                } else {
+                    get_path(&compiled, rest).unwrap_or(ConfigItem::Null)
+                }
+            })
+        };
+        self.active.pop();
+        if let Some(item) = &result {
+            self.compiled.insert(key, item.clone());
+        }
+        result
+    }
+
+    fn raw_path(&self, resource_id: &str, path: &str) -> Option<ConfigItem> {
+        let root = self.raw_root(resource_id)?;
+        if path.is_empty() {
+            Some(root)
+        } else {
+            get_path(&root, path)
+        }
+    }
+
+    fn compile_item(&mut self, item: &ConfigItem, resource_id: &str, path: &str) -> ConfigItem {
+        match item {
+            ConfigItem::Map(map) => self.compile_map(map, resource_id, path),
+            ConfigItem::List(list) => {
+                let items: Vec<ConfigItem> = list
+                    .iter()
+                    .enumerate()
+                    .map(|(i, child)| {
+                        self.compile_item(child, resource_id, &format!("{path}/@{i}"))
+                    })
+                    .collect();
+                ConfigItem::List(ConfigList::from(items))
+            }
+            other => other.clone(),
+        }
+    }
+
+    fn compile_map(&mut self, map: &ConfigMap, resource_id: &str, path: &str) -> ConfigItem {
+        let mut include: Option<String> = None;
+        let mut patches: Vec<ConfigItem> = Vec::new();
+        let mut appends: Vec<ConfigItem> = Vec::new();
+        let mut merges: Vec<ConfigItem> = Vec::new();
+        let mut literals: Vec<(String, ConfigItem)> = Vec::new();
+
+        for (key, value) in map.iter() {
+            match key.as_str() {
+                "__include" => {
+                    if let Some(ConfigValue::String(s)) = value.as_value() {
+                        include = Some(s.clone());
+                    }
+                }
+                "__patch" => patches.push(value.clone()),
+                "__append" => appends.push(value.clone()),
+                "__merge" => merges.push(value.clone()),
+                _ => literals.push((key.clone(), value.clone())),
+            }
+        }
+
+        let has_include = include.is_some();
+        let mut base = match include {
+            Some(reference) => self
+                .resolve_reference(resource_id, &reference)
+                .unwrap_or_else(|| ConfigItem::Map(ConfigMap::new())),
+            None => ConfigItem::Map(ConfigMap::new()),
+        };
+
+        for (key, raw) in literals {
+            if has_include {
+                // include 的字面量是覆盖 tree；保留 directive map 供 merge 解读。
+                self.edit_node(&mut base, &key, &raw, true, resource_id);
+            } else {
+                let compiled = self.compile_item(&raw, resource_id, &format!("{path}/{key}"));
+                self.edit_node(&mut base, &key, &compiled, true, resource_id);
+            }
+        }
+        for raw in appends {
+            let compiled = self.compile_item(&raw, resource_id, &format!("{path}/__append"));
+            append_value(&mut base, &compiled);
+        }
+        for raw in merges {
+            let compiled = self.compile_item(&raw, resource_id, &format!("{path}/__merge"));
+            self.merge_map(&mut base, &compiled, resource_id);
+        }
+        for patch in patches {
+            self.apply_patch(&mut base, &patch, resource_id);
+        }
+        base
+    }
+
+    fn resolve_reference(&mut self, current: &str, qualified: &str) -> Option<ConfigItem> {
+        let (body, optional) = split_optional(qualified);
+        let (resource_id, local_path) = split_reference(current, body);
+        let item = self.compile_path(&resource_id, &local_path);
+        if item.is_none() && !optional {
+            return None;
+        }
+        item
+    }
+
+    fn resolve_raw_reference(&mut self, current: &str, qualified: &str) -> Option<ConfigItem> {
+        let (body, _optional) = split_optional(qualified);
+        let (resource_id, local_path) = split_reference(current, body);
+        if !self.ensure_raw(&resource_id) {
+            return None;
+        }
+        self.raw_path(&resource_id, &local_path)
+    }
+
+    fn edit_node(
+        &mut self,
+        target: &mut ConfigItem,
+        key: &str,
+        value: &ConfigItem,
+        merge_tree: bool,
+        resource_id: &str,
+    ) {
+        if key == "__append" {
+            append_value(target, value);
+            return;
+        }
+        if key == "__merge" {
+            self.merge_map(target, value, resource_id);
+            return;
+        }
+        let (path, appending, merging_op) = if let Some(path) = key.strip_suffix("/+") {
+            (path, true, false)
+        } else if let Some(path) = key.strip_suffix("/=") {
+            (path, false, true)
+        } else {
+            (key, false, false)
+        };
+
+        let Some(slot) = slot_mut(target, path) else {
+            return;
+        };
+        if appending {
+            append_value(slot, value);
+        } else if merging_op {
+            self.merge_map(slot, value, resource_id);
+        } else if merge_tree && value.is_null() {
+            // C++: merge_tree 下 null 是 no-op
+        } else if merge_tree && value.is_map() {
+            self.merge_map(slot, value, resource_id);
+        } else {
+            *slot = value.clone();
+        }
+    }
+
+    fn merge_map(&mut self, target: &mut ConfigItem, value: &ConfigItem, resource_id: &str) {
+        let Some(map) = value.as_map() else {
+            return;
+        };
+        // 1. 先合并 __include
+        if let Some(included) = map.get("__include")
+            && let Some(ConfigValue::String(reference)) = included.as_value()
+            && let Some(included) = self.resolve_reference(resource_id, reference)
+        {
+            self.merge_map(target, &included, resource_id);
+        }
+        // 2. 字面量（先写入/覆盖）
+        for (key, child) in map.iter() {
+            if key.starts_with("__") {
+                continue;
+            }
+            self.edit_node(target, key, child, true, resource_id);
+        }
+        // 3. __append / __merge
+        for directive in ["__append", "__merge"] {
+            if let Some(child) = map.get(directive) {
+                if directive == "__append" {
+                    append_value(target, child);
+                } else {
+                    self.merge_map(target, child, resource_id);
+                }
+            }
+        }
+        // 4. __patch 最后应用
+        if let Some(patch) = map.get("__patch") {
+            self.apply_patch(target, patch, resource_id);
+        }
+    }
+
+    fn apply_patch(&mut self, target: &mut ConfigItem, patch: &ConfigItem, resource_id: &str) {
+        match patch {
+            ConfigItem::List(list) => {
+                for child in list.iter() {
+                    self.apply_patch(target, child, resource_id);
+                }
+            }
+            ConfigItem::Map(map) => {
+                for (key, value) in map.iter() {
+                    if key == "__append" {
+                        let compiled = self.compile_item(
+                            value,
+                            resource_id,
+                            &format!("{resource_id}/__append"),
+                        );
+                        append_value(target, &compiled);
+                    } else if key == "__merge" {
+                        let compiled = self.compile_item(
+                            value,
+                            resource_id,
+                            &format!("{resource_id}/__merge"),
+                        );
+                        self.merge_map(target, &compiled, resource_id);
+                    } else {
+                        self.edit_node(target, key, value, false, resource_id);
+                    }
+                }
+            }
+            ConfigItem::Value(ConfigValue::String(reference)) => {
+                if let Some(resolved) = self.resolve_raw_reference(resource_id, reference)
+                    && let ConfigItem::Map(map) = resolved
+                {
+                    for (key, value) in map.iter() {
+                        self.edit_node(target, key, value, false, resource_id);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn split_optional(qualified: &str) -> (&str, bool) {
+    match qualified.strip_suffix('?') {
+        Some(body) => (body, true),
+        None => (qualified, false),
+    }
+}
+
+fn split_reference<'a>(current: &'a str, body: &'a str) -> (String, String) {
+    match body.find(':') {
+        Some(0) => (
+            current.to_string(),
+            body[1..].trim_start_matches('/').to_string(),
+        ),
+        Some(pos) => (
+            body[..pos].to_string(),
+            body[pos + 1..].trim_start_matches('/').to_string(),
+        ),
+        None => (
+            current.to_string(),
+            body.trim_start_matches('/').to_string(),
+        ),
+    }
+}
+
+fn get_path(item: &ConfigItem, path: &str) -> Option<ConfigItem> {
+    let mut node = item;
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        node = match node {
+            ConfigItem::Map(map) => map.get(part)?,
+            ConfigItem::List(list) => {
+                let index = if is_list_ref(part) {
+                    list_index(list, part).0
+                } else {
+                    part.parse().ok()?
+                };
+                list.get(index)?
+            }
+            _ => return None,
+        };
+    }
+    Some(node.clone())
+}
+
+fn is_list_ref(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    bytes.len() > 1 && bytes[0] == b'@' && bytes[1].is_ascii_alphanumeric()
+}
+
+fn list_index(list: &ConfigList, key: &str) -> (usize, bool) {
+    let mut cursor = 1usize;
+    let mut index = 0usize;
+    let mut will_insert = false;
+    let rest = &key[1..];
+    if rest.starts_with("next") {
+        cursor += 4;
+        index = list.size();
+    } else if rest.starts_with("before") {
+        cursor += 6;
+        will_insert = true;
+    } else if rest.starts_with("after") {
+        cursor += 5;
+        index += 1;
+        will_insert = true;
+    }
+    if cursor < key.len() && key.as_bytes()[cursor] == b' ' {
+        cursor += 1;
+    }
+    if key[cursor..].starts_with("last") {
+        index += list.size();
+        if index != 0 {
+            index = index.saturating_sub(1);
+        }
+    } else {
+        let digits: String = key[cursor..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        index += digits.parse().unwrap_or(0);
+    }
+    (index, will_insert)
+}
+
+fn container_for(next: &str) -> ConfigItem {
+    if is_list_ref(next) {
+        ConfigItem::List(ConfigList::new())
+    } else {
+        ConfigItem::Map(ConfigMap::new())
+    }
+}
+
+fn slot_mut<'a>(mut node: &'a mut ConfigItem, path: &str) -> Option<&'a mut ConfigItem> {
+    if path.is_empty() {
+        return Some(node);
+    }
+    let mut parts = path.split('/').filter(|p| !p.is_empty()).peekable();
+    while let Some(part) = parts.next() {
+        if is_list_ref(part) {
+            let list = match node {
+                ConfigItem::List(list) => list,
+                ConfigItem::Null => {
+                    *node = ConfigItem::List(ConfigList::new());
+                    node.as_list_mut()?
+                }
+                _ => return None,
+            };
+            let (index, will_insert) = list_index(list, part);
+            if will_insert {
+                list.insert(index, ConfigItem::Null);
+            }
+            if list.get(index).is_none() {
+                list.set(index, ConfigItem::Null);
+            }
+            let child = list.get_mut(index)?;
+            if let Some(next) = parts.peek()
+                && child.is_null()
+            {
+                *child = container_for(next);
+            }
+            node = child;
+        } else {
+            let map = match node {
+                ConfigItem::Map(map) => map,
+                ConfigItem::Null => {
+                    *node = ConfigItem::Map(ConfigMap::new());
+                    node.as_map_mut()?
+                }
+                _ => return None,
+            };
+            if !map.has_key(part) {
+                let next = parts.peek().copied().unwrap_or("");
+                map.insert(part, container_for(next));
+            }
+            node = map.get_mut(part)?;
+            if let Some(next) = parts.peek()
+                && node.is_null()
+            {
+                *node = container_for(next);
+            }
+        }
+    }
+    Some(node)
+}
+
+fn append_value(target: &mut ConfigItem, value: &ConfigItem) -> bool {
+    match value {
+        ConfigItem::Value(ConfigValue::String(extra)) => {
+            if let ConfigItem::Value(ConfigValue::String(existing)) = target {
+                existing.push_str(extra);
+                return true;
+            }
+            false
+        }
+        ConfigItem::List(source) => {
+            if !matches!(target, ConfigItem::List(_)) {
+                let empty_map = matches!(target, ConfigItem::Map(map) if map.is_empty());
+                if target.is_null() || empty_map {
+                    *target = ConfigItem::List(ConfigList::new());
+                } else {
+                    return false;
+                }
+            }
+            if let ConfigItem::List(list) = target {
+                for item in source.iter() {
+                    list.push(item.clone());
+                }
+                return true;
+            }
+            false
+        }
+        ConfigItem::Value(other) => {
+            if let ConfigItem::Value(ConfigValue::String(existing)) = target {
+                existing.push_str(&other.to_string_value());
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
+}

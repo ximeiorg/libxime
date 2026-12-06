@@ -1,0 +1,16 @@
+[package]
+name = "dict"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+storage = { path = "../storage" }
+common = { path = "../common" }
+engine = { path = "../engine" }
+algo = { path = "../algo" }
+config = { path = "../config" }
+rusty-leveldb = "4.0"
+regex = "1"
+
+[dev-dependencies]
+config = { path = "../config" }

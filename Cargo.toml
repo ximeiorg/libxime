@@ -1,0 +1,22 @@
+[package]
+name = "xime"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+common = { path = "crates/common" }
+config = { path = "crates/config" }
+algo = { path = "crates/algo" }
+storage = { path = "crates/storage" }
+dict = { path = "crates/dict" }
+engine = { path = "crates/engine" }
+gears = { path = "crates/gears" }
+levers = { path = "crates/levers" }
+api = { path = "crates/api" }
+
+[workspace]
+members = [
+    "crates/jni",
+    "crates/*",
+]
+resolver = "2"

@@ -1,0 +1,11 @@
+[package]
+name = "gears"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ferrous-opencc = "0.4"
+engine = { path = "../engine" }
+algo = { path = "../algo" }
+config = { path = "../config" }
+fancy-regex = "0.16"

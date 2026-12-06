@@ -1,0 +1,926 @@
+//! 词典查询与编译，对应 `src/rime/dict/dictionary.{h,cc}` 的核心路径。
+//!
+//! `DictCompiler` 把 `.dict.yaml` 编译为 `Table` + `Prism`；`Dictionary`
+//! 从这两个镜像做 exact / predictive / syllable-graph 查询。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use algo::algebra::{Projection, Script};
+use algo::encoder::{RawCode, TableEncoder};
+use common::crc32::Crc32;
+use config::Config;
+use engine::syllable::SyllableGraph;
+use storage::prism::{Prism, PrismBuilder, SpellingSpec};
+use storage::table::{ShortEntry, Table, Vocabulary};
+
+use crate::user_dictionary::DictEntry;
+
+/// `log(1e8)`；C++ `dictionary.cc` 用它将 Table 的 log 权重还原为表层权重。
+pub const LOG_WEIGHT_OFFSET: f64 = 18.420_680_743_952_367;
+
+/// 与 C++ `ChecksumComputer` 一致的文件 checksum（boost `crc_32_type(0)`）。
+pub fn checksum_file(path: &Path) -> std::io::Result<u32> {
+    common::crc32::checksum_file(path)
+}
+
+/// Table 存储的是 `log(weight)`；权重为 0 时使用 `log(DBL_EPSILON)`，
+/// 与 C++ `dict_compiler.cc` 的 `log(entry.weight > 0 ? entry.weight : DBL_EPSILON)`
+/// 完全一致。
+pub fn to_log_weight(weight: f64) -> f64 {
+    if weight > 0.0 {
+        weight.ln()
+    } else {
+        f64::EPSILON.ln()
+    }
+}
+
+struct CompilerSettings {
+    use_preset_vocabulary: bool,
+    encoder: Option<TableEncoder>,
+    min_phrase_weight: f64,
+    max_phrase_length: usize,
+}
+
+/// 词典正文是 TSV（含 tab），不能直接当 YAML 解析；只取 `...` 之前的头部。
+fn dict_header_config(path: &Path) -> Option<Config> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let header: Vec<&str> = text
+        .lines()
+        .take_while(|line| line.trim() != "...")
+        .collect();
+    let header = header.join("\n");
+    Config::from_yaml_str(&header).ok()
+}
+
+fn load_compiler_settings(dict_files: &[impl AsRef<Path>]) -> CompilerSettings {
+    let mut settings = CompilerSettings {
+        use_preset_vocabulary: false,
+        encoder: None,
+        min_phrase_weight: 0.0,
+        max_phrase_length: 0,
+    };
+    for file in dict_files {
+        let Some(config) = dict_header_config(file.as_ref()) else {
+            continue;
+        };
+        if config.get_bool("use_preset_vocabulary") == Some(true) {
+            settings.use_preset_vocabulary = true;
+        }
+        if let Some(weight) = config.get_double("min_phrase_weight") {
+            settings.min_phrase_weight = settings.min_phrase_weight.max(weight);
+        }
+        if let Some(length) = config.get_int("max_phrase_length")
+            && length > 0
+        {
+            settings.max_phrase_length = settings.max_phrase_length.max(length as usize);
+        }
+        let mut encoder = TableEncoder::new();
+        if encoder.load_settings(&config) {
+            settings.encoder = Some(encoder);
+        }
+    }
+    settings
+}
+
+/// 读取 `essay.txt` 形式的预设词表，`word<tab>weight`。
+fn load_preset_words(dict_files: &[impl AsRef<Path>]) -> Vec<(String, f64)> {
+    let Some(dir) = dict_files
+        .first()
+        .and_then(|file| file.as_ref().parent())
+        .map(Path::to_path_buf)
+    else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("essay.txt")) else {
+        return Vec::new();
+    };
+    let mut words = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut columns = line.split('\t');
+        let Some(word) = columns.next() else {
+            continue;
+        };
+        let weight = columns
+            .next()
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .unwrap_or(0.0);
+        if !word.is_empty() {
+            words.push((word.to_string(), weight));
+        }
+    }
+    words
+}
+
+#[derive(Clone, Debug)]
+struct RawEntry {
+    text: String,
+    code: Vec<String>,
+    weight: f64,
+}
+
+pub struct DictCompiler;
+
+impl DictCompiler {
+    pub fn compile(
+        dict_files: &[impl AsRef<Path>],
+        table_path: &Path,
+        prism_path: &Path,
+    ) -> Result<(), std::io::Error> {
+        Self::compile_impl(dict_files, table_path, prism_path, None, None, 0)
+    }
+
+    /// 编译时对无 `code` 列的条目按单字表自动注音。
+    pub fn compile_with_encoder(
+        dict_files: &[impl AsRef<Path>],
+        table_path: &Path,
+        prism_path: &Path,
+        char_codes: &BTreeMap<String, Vec<Vec<String>>>,
+    ) -> Result<(), std::io::Error> {
+        Self::compile_impl(
+            dict_files,
+            table_path,
+            prism_path,
+            Some(char_codes),
+            None,
+            0,
+        )
+    }
+
+    /// 带 schema 配置编译：`speller/algebra` 会写入 prism 的拼写映射，
+    /// 与 C++ `DictCompiler::BuildPrism` 一致。
+    pub fn compile_with_schema(
+        dict_files: &[impl AsRef<Path>],
+        table_path: &Path,
+        prism_path: &Path,
+        char_codes: &BTreeMap<String, Vec<Vec<String>>>,
+        schema: Option<&Config>,
+    ) -> Result<(), std::io::Error> {
+        Self::compile_impl(
+            dict_files,
+            table_path,
+            prism_path,
+            Some(char_codes),
+            schema,
+            0,
+        )
+    }
+
+    /// 带 schema checksum 的编译入口；C++ 用 schema 文件 CRC 判断 prism 是否过期。
+    pub fn compile_with_schema_checksum(
+        dict_files: &[impl AsRef<Path>],
+        table_path: &Path,
+        prism_path: &Path,
+        char_codes: &BTreeMap<String, Vec<Vec<String>>>,
+        schema: Option<&Config>,
+        schema_checksum: u32,
+    ) -> Result<(), std::io::Error> {
+        Self::compile_impl(
+            dict_files,
+            table_path,
+            prism_path,
+            Some(char_codes),
+            schema,
+            schema_checksum,
+        )
+    }
+
+    fn compile_impl(
+        dict_files: &[impl AsRef<Path>],
+        table_path: &Path,
+        prism_path: &Path,
+        char_codes: Option<&BTreeMap<String, Vec<Vec<String>>>>,
+        schema: Option<&Config>,
+        schema_checksum: u32,
+    ) -> Result<(), std::io::Error> {
+        let mut entries = Vec::new();
+        let mut visited = BTreeSet::new();
+        for file in dict_files {
+            collect_dict_file(file.as_ref(), &mut entries, &mut visited, None)?;
+        }
+        let settings = load_compiler_settings(dict_files);
+        let dict_checksum = compute_dict_file_checksum(dict_files, &settings);
+        // C++ `EntryCollector::CreateEntryImpl`：同 text+code 只保留最先出现
+        // 的一条（import_tables 上面的词典优先）。
+        // C++ 只对单音节码去重；多音节重复词条保留（按权重参与候选/造句）。
+        let mut seen_entries = BTreeSet::new();
+        entries.retain(|entry| {
+            entry.code.len() != 1 || seen_entries.insert((entry.text.clone(), entry.code.join(" ")))
+        });
+        if let Some(char_codes) = char_codes {
+            let mut encoded_entries = Vec::with_capacity(entries.len());
+            for entry in entries.drain(..) {
+                if !entry.code.is_empty() {
+                    encoded_entries.push(entry);
+                    continue;
+                }
+                for code in encode_phrase(&entry.text, char_codes, 32) {
+                    encoded_entries.push(RawEntry {
+                        text: entry.text.clone(),
+                        code,
+                        weight: entry.weight,
+                    });
+                }
+            }
+            entries = encoded_entries;
+        }
+        // 表形码/五笔的 `encoder/rules`：对自动注音得到的多字词重新取码。
+        if let Some(encoder) = &settings.encoder {
+            for entry in &mut entries {
+                if entry.code.len() <= 1 {
+                    continue;
+                }
+                let mut encoded = String::new();
+                if encoder.encode(&RawCode(entry.code.clone()), &mut encoded) && !encoded.is_empty()
+                {
+                    entry.code = vec![encoded];
+                }
+            }
+        }
+        if settings.use_preset_vocabulary {
+            let mut seen: BTreeSet<String> = entries
+                .iter()
+                .map(|entry| format!("{}\t{}", entry.text, entry.code.join(" ")))
+                .collect();
+            for (word, weight) in load_preset_words(dict_files) {
+                if weight < settings.min_phrase_weight {
+                    continue;
+                }
+                if settings.max_phrase_length > 0
+                    && word.chars().count() > settings.max_phrase_length
+                {
+                    continue;
+                }
+                let mut codes = entry_codes(&word, char_codes, settings.encoder.as_ref());
+                for code in codes.drain(..) {
+                    let key = format!("{}\t{}", word, code.join(" "));
+                    if seen.insert(key) {
+                        entries.push(RawEntry {
+                            text: word.clone(),
+                            code,
+                            weight,
+                        });
+                    }
+                }
+            }
+        }
+        if settings.max_phrase_length > 0 || settings.min_phrase_weight > 0.0 {
+            entries.retain(|entry| {
+                entry.weight >= settings.min_phrase_weight
+                    && (settings.max_phrase_length == 0
+                        || entry.text.chars().count() <= settings.max_phrase_length)
+            });
+        }
+        // 编码/预设词可能再次产生重复的 text+code；C++ `Finish()` 会再查一遍。
+        let mut seen_encoded = BTreeSet::new();
+        entries.retain(|entry| {
+            entry.code.len() != 1 || seen_encoded.insert((entry.text.clone(), entry.code.join(" ")))
+        });
+        // C++ `SortCompactEntries`：`sort: original` 保持词典原始顺序。
+        if dict_sort_order(dict_files) != "original" {
+            entries.sort_by(|a, b| {
+                b.weight
+                    .partial_cmp(&a.weight)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        }
+
+        let mut syllables: BTreeSet<String> = BTreeSet::new();
+        for entry in &entries {
+            for syllable in &entry.code {
+                syllables.insert(syllable.clone());
+            }
+        }
+        let syllabary: Vec<String> = syllables.into_iter().filter(|s| !s.is_empty()).collect();
+        let ids: BTreeMap<&str, i32> = syllabary
+            .iter()
+            .enumerate()
+            .map(|(index, syllable)| (syllable.as_str(), index as i32))
+            .collect();
+
+        let mut vocabulary = Vocabulary::default();
+        for entry in &entries {
+            let code: Vec<i32> = entry
+                .code
+                .iter()
+                .filter_map(|syllable| ids.get(syllable.as_str()).copied())
+                .collect();
+            if code.is_empty() {
+                continue;
+            }
+            add_entry(
+                &mut vocabulary,
+                &code,
+                &code,
+                &entry.text,
+                to_log_weight(entry.weight),
+                0,
+            );
+        }
+        let table = Table::build(&syllabary, &vocabulary, entries.len() as u32, dict_checksum)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        table
+            .save(table_path)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+
+        let prism = build_prism(&syllabary, &ids, schema, dict_checksum, schema_checksum);
+        std::fs::write(prism_path, prism)?;
+        Ok(())
+    }
+}
+
+/// 对应 C++ `dictionary::match_extra_code`：把 3 音节索引码之后的
+/// `extra_code` 沿音节图继续匹配，返回 `(匹配深度, 真实 end_pos)`。
+fn match_extra_code(
+    extra_code: &[i32],
+    depth: usize,
+    graph: &SyllableGraph,
+    current_pos: usize,
+    predict_word: bool,
+) -> Option<(usize, usize)> {
+    if depth >= extra_code.len() {
+        return Some((depth, current_pos));
+    }
+    if current_pos >= graph.interpreted_length {
+        return predict_word.then_some((depth, graph.interpreted_length));
+    }
+    let index = graph.indices.get(&current_pos)?;
+    let spellings = index.get(&extra_code[depth])?;
+    let mut best: Option<(usize, usize)> = None;
+    for props in spellings {
+        if let Some(found) =
+            match_extra_code(extra_code, depth + 1, graph, props.end_pos, predict_word)
+            && best.is_none_or(|(_, end_pos)| found.1 > end_pos)
+        {
+            best = Some(found);
+        }
+    }
+    best
+}
+
+/// C++ `compute_dict_file_checksum`：主词典 + `import_tables` + 预设词表。
+fn compute_dict_file_checksum(dict_files: &[impl AsRef<Path>], settings: &CompilerSettings) -> u32 {
+    let mut checksum = Crc32::new(0);
+    for file in dict_files {
+        let path = file.as_ref();
+        let _ = checksum.process_file(path);
+        let Some(config) = dict_header_config(path) else {
+            continue;
+        };
+        let Some(imports) = config.get_list("import_tables") else {
+            continue;
+        };
+        let parent = path.parent().unwrap_or_else(|| Path::new(""));
+        for item in imports.iter() {
+            if let Some(name) = item.as_value().and_then(|value| value.as_str()) {
+                let _ = checksum.process_file(&parent.join(format!("{name}.dict.yaml")));
+            }
+        }
+    }
+    if settings.use_preset_vocabulary
+        && let Some(dir) = dict_files.first().and_then(|file| file.as_ref().parent())
+    {
+        let _ = checksum.process_file(&dir.join("essay.txt"));
+    }
+    checksum.checksum()
+}
+
+fn add_entry(
+    vocabulary: &mut Vocabulary,
+    full_code: &[i32],
+    code: &[i32],
+    text: &str,
+    weight: f64,
+    depth: usize,
+) {
+    let page = vocabulary.pages.entry(code[0]).or_default();
+    if code.len() == 1 {
+        page.entries.push(ShortEntry {
+            text: text.to_string(),
+            code: Vec::new(),
+            weight,
+        });
+        return;
+    }
+    if depth < 2 {
+        let next = page.next_level.get_or_insert_with(Vocabulary::default);
+        add_entry(next, full_code, &code[1..], text, weight, depth + 1);
+    } else {
+        let tail = page.next_level.get_or_insert_with(Vocabulary::default);
+        let tail_page = tail.pages.entry(-1).or_default();
+        // C++ `Table::BuildTailIndex` 按完整码切出 `[3..]` 作为 extra_code；
+        // 这里必须保存完整码，而不是递归到第 3 层时的剩余码。
+        tail_page.entries.push(ShortEntry {
+            text: text.to_string(),
+            code: full_code.to_vec(),
+            weight,
+        });
+    }
+}
+
+/// 编译期源词条（保留完整音节序列），供 reverse.bin 等下游使用。
+#[derive(Clone, Debug)]
+pub struct SourceEntry {
+    pub text: String,
+    pub code: Vec<String>,
+    pub weight: f64,
+}
+
+/// 读取主词典与 `import_tables` 的全部源词条。
+pub fn collect_source_entries(
+    dict_files: &[impl AsRef<Path>],
+) -> Result<Vec<SourceEntry>, std::io::Error> {
+    let mut raw = Vec::new();
+    let mut visited = BTreeSet::new();
+    for file in dict_files {
+        collect_dict_file(file.as_ref(), &mut raw, &mut visited, None)?;
+    }
+    Ok(raw
+        .into_iter()
+        .map(|entry| SourceEntry {
+            text: entry.text,
+            code: entry.code,
+            weight: entry.weight,
+        })
+        .collect())
+}
+
+/// 收集词典中显式声明的 stem（`stem` 列）。
+pub fn collect_stems(
+    dict_files: &[impl AsRef<Path>],
+) -> Result<BTreeMap<String, BTreeSet<String>>, std::io::Error> {
+    let mut entries = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut stems = BTreeMap::new();
+    for file in dict_files {
+        collect_dict_file(file.as_ref(), &mut entries, &mut visited, Some(&mut stems))?;
+    }
+    Ok(stems)
+}
+
+fn encode_phrase(
+    text: &str,
+    char_codes: &BTreeMap<String, Vec<Vec<String>>>,
+    limit: usize,
+) -> Vec<Vec<String>> {
+    let mut result = Vec::new();
+    let mut stack = vec![(text.to_string(), Vec::new())];
+    while let Some((ch, prefix)) = stack.pop() {
+        if result.len() >= limit {
+            break;
+        }
+        let mut chars = ch.chars();
+        let Some(first) = chars.next() else {
+            return Vec::new();
+        };
+        let rest = chars.as_str().to_string();
+        let Some(options) = char_codes.get(&first.to_string()) else {
+            return Vec::new();
+        };
+        for option in options {
+            let mut code = prefix.clone();
+            code.extend(option.iter().cloned());
+            if rest.is_empty() {
+                result.push(code);
+                if result.len() >= limit {
+                    break;
+                }
+            } else {
+                stack.push((rest.clone(), code));
+            }
+        }
+    }
+    result
+}
+
+/// 从含 `code` 的单字条目收集自动注音表（保留多音）。
+pub fn collect_char_codes(
+    dict_files: &[impl AsRef<Path>],
+) -> Result<BTreeMap<String, Vec<Vec<String>>>, std::io::Error> {
+    let mut entries = Vec::new();
+    let mut visited = BTreeSet::new();
+    for file in dict_files {
+        collect_dict_file(file.as_ref(), &mut entries, &mut visited, None)?;
+    }
+    let mut weighted: BTreeMap<String, Vec<(Vec<String>, f64)>> = BTreeMap::new();
+    for entry in entries {
+        if entry.text.chars().count() == 1 && !entry.code.is_empty() {
+            let options = weighted.entry(entry.text).or_default();
+            if !options.iter().any(|(code, _)| code == &entry.code) {
+                options.push((entry.code, entry.weight));
+            }
+        }
+    }
+    let mut codes = BTreeMap::new();
+    for (text, mut options) in weighted {
+        let max = options
+            .iter()
+            .map(|(_, weight)| *weight)
+            .fold(0.0f64, f64::max);
+        if max > 0.0 {
+            options.retain(|(_, weight)| *weight * 20.0 >= max);
+        }
+        codes.insert(text, options.into_iter().map(|(code, _)| code).collect());
+    }
+    Ok(codes)
+}
+
+/// 读取词典头部的 `sort:` 设置；缺省为 `by_weight`。
+fn dict_sort_order(dict_files: &[impl AsRef<Path>]) -> String {
+    for file in dict_files {
+        let Ok(text) = std::fs::read_to_string(file.as_ref()) else {
+            continue;
+        };
+        for line in text.lines() {
+            let line = line.trim();
+            if line == "..." {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("sort:") {
+                let value = value.split('#').next().unwrap_or("").trim();
+                if !value.is_empty() {
+                    return value.to_string();
+                }
+            }
+        }
+    }
+    "by_weight".to_string()
+}
+
+/// 按 C++ `DictCompiler::BuildPrism` 应用 `speller/algebra` 并生成 prism。
+fn build_prism(
+    syllabary: &[String],
+    ids: &BTreeMap<&str, i32>,
+    schema: Option<&Config>,
+    dict_checksum: u32,
+    schema_checksum: u32,
+) -> Vec<u8> {
+    let identity = || PrismBuilder::build(syllabary, dict_checksum, schema_checksum);
+    let Some(schema) = schema else {
+        return identity();
+    };
+    let Some(algebra) = schema.get_list("speller/algebra") else {
+        return identity();
+    };
+    let mut projection = Projection::new();
+    if !projection.load(algebra) {
+        return identity();
+    }
+    let mut script = Script::new();
+    for syllable in syllabary {
+        script.add_syllable(syllable);
+    }
+    if !projection.apply_script(&mut script) || script.is_empty() {
+        return identity();
+    }
+    let mut spellings: BTreeMap<String, Vec<SpellingSpec>> = BTreeMap::new();
+    for (key, items) in script.iter() {
+        let mut specs = Vec::with_capacity(items.len());
+        for spelling in items {
+            let Some(&syllable_id) = ids.get(spelling.str.as_str()) else {
+                continue;
+            };
+            let mut type_code = spelling.properties.r#type as i32;
+            if spelling.properties.is_correction {
+                type_code |= 1 << 30;
+            }
+            specs.push(SpellingSpec {
+                syllable_id: syllable_id as u32,
+                type_code,
+                credibility: spelling.properties.credibility,
+                tips: spelling.properties.tips.clone(),
+            });
+        }
+        if !specs.is_empty() {
+            spellings.insert(key.clone(), specs);
+        }
+    }
+    if spellings.is_empty() {
+        return identity();
+    }
+    PrismBuilder::build_script(syllabary, &spellings, dict_checksum, schema_checksum)
+}
+
+fn entry_codes(
+    word: &str,
+    char_codes: Option<&BTreeMap<String, Vec<Vec<String>>>>,
+    encoder: Option<&TableEncoder>,
+) -> Vec<Vec<String>> {
+    let mut codes = char_codes
+        .map(|char_codes| encode_phrase(word, char_codes, 32))
+        .unwrap_or_default();
+    if let Some(encoder) = encoder {
+        for code in &mut codes {
+            if code.len() <= 1 {
+                continue;
+            }
+            let mut encoded = String::new();
+            if encoder.encode(&RawCode(code.clone()), &mut encoded) && !encoded.is_empty() {
+                *code = vec![encoded];
+            }
+        }
+    }
+    codes
+}
+
+fn collect_dict_file(
+    path: &Path,
+    entries: &mut Vec<RawEntry>,
+    visited: &mut BTreeSet<std::path::PathBuf>,
+    mut stems: Option<&mut BTreeMap<String, BTreeSet<String>>>,
+) -> Result<(), std::io::Error> {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(canonical.clone()) {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&canonical)?;
+    let mut in_body = false;
+    let mut in_imports = false;
+    let mut imports = Vec::new();
+    let mut columns: Vec<String> = vec!["text".into(), "code".into(), "weight".into()];
+    let mut in_columns = false;
+    for line in text.lines() {
+        let line = line.trim_end();
+        if !in_body {
+            let trimmed = line.trim();
+            if trimmed == "..." {
+                in_body = true;
+                continue;
+            }
+            if trimmed.starts_with("columns:") {
+                let inline = trimmed.trim_start_matches("columns:").trim();
+                columns.clear();
+                if inline.starts_with('[') && inline.ends_with(']') {
+                    columns = inline
+                        .trim_matches(|ch| ch == '[' || ch == ']')
+                        .split(',')
+                        .map(|item| item.trim().to_string())
+                        .filter(|item| !item.is_empty())
+                        .collect();
+                } else {
+                    in_columns = true;
+                }
+                continue;
+            }
+            if in_columns {
+                if let Some(item) = trimmed.strip_prefix('-') {
+                    let item = item.split('#').next().unwrap_or("").trim();
+                    if !item.is_empty() {
+                        columns.push(item.to_string());
+                    }
+                } else if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                    in_columns = false;
+                }
+                continue;
+            }
+            if trimmed.starts_with("import_tables:") {
+                in_imports = true;
+                continue;
+            }
+            if in_imports {
+                if let Some(item) = trimmed.strip_prefix('-') {
+                    let item = item.split('#').next().unwrap_or("").trim();
+                    if !item.is_empty() {
+                        imports.push(item.to_string());
+                    }
+                } else if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                    in_imports = false;
+                }
+            }
+            continue;
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        let index = |name: &str| columns.iter().position(|column| column == name);
+        let Some(text_index) = index("text") else {
+            continue;
+        };
+        let code_index = index("code");
+        let Some(text) = fields.get(text_index).copied() else {
+            continue;
+        };
+        if text.is_empty() {
+            continue;
+        }
+        let code: Vec<String> = code_index
+            .and_then(|index| fields.get(index))
+            .map(|raw| raw.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_default();
+        let weight = index("weight")
+            .and_then(|weight_index| fields.get(weight_index))
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0.0);
+        let stem: Vec<String> = index("stem")
+            .and_then(|stem_index| fields.get(stem_index))
+            .map(|value| value.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_default();
+        if let Some(stems) = stems.as_deref_mut()
+            && !stem.is_empty()
+        {
+            stems
+                .entry(text.to_string())
+                .or_default()
+                .extend(stem.iter().cloned());
+        }
+        entries.push(RawEntry {
+            text: text.to_string(),
+            code,
+            weight,
+        });
+    }
+    let base = canonical.parent().unwrap_or_else(|| Path::new("."));
+    for import in imports {
+        let mut import_path = base.join(&import);
+        if import_path.extension().is_none() {
+            import_path.set_extension("dict.yaml");
+        }
+        collect_dict_file(&import_path, entries, visited, stems.as_deref_mut())?;
+    }
+    Ok(())
+}
+
+pub struct Dictionary {
+    table: Table,
+    prism: Prism<'static>,
+}
+
+impl Dictionary {
+    pub fn open(table_path: &Path, prism_path: &Path) -> Result<Self, std::io::Error> {
+        let table =
+            Table::load(table_path).map_err(|error| std::io::Error::other(error.to_string()))?;
+        let prism_bytes = std::fs::read(prism_path)?;
+        let prism_bytes: &'static [u8] = Box::leak(prism_bytes.into_boxed_slice());
+        let prism = Prism::from_bytes(prism_bytes)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        Ok(Self { table, prism })
+    }
+
+    pub fn loaded(&self) -> bool {
+        true
+    }
+
+    pub fn prism(&self) -> &Prism<'static> {
+        &self.prism
+    }
+
+    pub fn table(&self) -> &Table {
+        &self.table
+    }
+
+    pub fn lookup_words(&self, code: &str, predictive: bool) -> Vec<DictEntry> {
+        self.lookup_words_filtered(code, predictive, None)
+    }
+
+    pub fn lookup_words_filtered(
+        &self,
+        code: &str,
+        predictive: bool,
+        blacklist: Option<&BTreeSet<String>>,
+    ) -> Vec<DictEntry> {
+        let keys = if predictive {
+            self.prism.expand_search(code.as_bytes(), 1000)
+        } else {
+            self.prism
+                .get_value(code.as_bytes())
+                .map(|value| vec![(code.len(), value)])
+                .unwrap_or_default()
+        };
+        let mut result = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (matched_length, spelling_id) in keys {
+            let spellings = self.prism.query_spelling(spelling_id as u32);
+            let syllable_ids: Vec<i32> = if spellings.is_empty() {
+                vec![spelling_id]
+            } else {
+                spellings
+                    .iter()
+                    .filter(|spelling| spelling.spelling_type() <= 0)
+                    .map(|spelling| spelling.syllable_id as i32)
+                    .collect()
+            };
+            for syllable_id in syllable_ids {
+                let syllable = self.table.get_syllable_by_id(syllable_id);
+                let remaining_code_length = if matched_length > code.len() {
+                    syllable.len().saturating_sub(code.len())
+                } else {
+                    0
+                };
+                let accessor = self.table.query_words(syllable_id);
+                let mut accessor = accessor;
+                while accessor.entry().is_some() {
+                    let mut entry = self.to_dict_entry(&accessor, None);
+                    entry.remaining_code_length = remaining_code_length;
+                    if blacklist.is_some_and(|blacklist| blacklist.contains(&entry.text)) {
+                        // filtered out
+                    } else {
+                        let key = (entry.text.clone(), entry.code.clone());
+                        if seen.insert(key) {
+                            result.push(entry);
+                        }
+                    }
+                    if !accessor.next() {
+                        break;
+                    }
+                }
+            }
+        }
+        let first = if predictive {
+            result.first().cloned()
+        } else {
+            None
+        };
+        result.sort_by(|a, b| {
+            a.remaining_code_length
+                .cmp(&b.remaining_code_length)
+                .then_with(|| {
+                    b.weight
+                        .partial_cmp(&a.weight)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        });
+        if let Some(first) = first {
+            result.retain(|entry| entry.text != first.text || entry.code != first.code);
+            result.insert(0, first);
+        }
+        result
+    }
+
+    pub fn lookup(
+        &self,
+        graph: &SyllableGraph,
+        start_pos: usize,
+        blacklist: Option<&BTreeSet<String>>,
+    ) -> Option<BTreeMap<i32, Vec<DictEntry>>> {
+        let per_end = self.table.query(graph, start_pos)?;
+        let mut result: BTreeMap<i32, Vec<DictEntry>> = BTreeMap::new();
+        for (end, accessors) in per_end {
+            for mut accessor in accessors {
+                loop {
+                    if accessor.entry().is_none() {
+                        break;
+                    }
+                    let extra = accessor.extra_code().map(<[i32]>::to_vec);
+                    let target = match extra.as_deref() {
+                        Some(extra) if !extra.is_empty() => {
+                            match_extra_code(extra, 0, graph, end as usize, false).map(
+                                |(depth, matched_end)| {
+                                    (matched_end, accessor.index_code().len() + depth)
+                                },
+                            )
+                        }
+                        _ => Some((end as usize, accessor.code().len())),
+                    };
+                    if let Some((matched_end, matching_code_size)) = target {
+                        let entry = self.to_dict_entry(&accessor, Some(matching_code_size));
+                        if blacklist.is_none_or(|blacklist| !blacklist.contains(&entry.text)) {
+                            result.entry(matched_end as i32).or_default().push(entry);
+                        }
+                    }
+                    if !accessor.next() {
+                        break;
+                    }
+                }
+            }
+        }
+        if result.is_empty() {
+            None
+        } else {
+            Some(result)
+        }
+    }
+
+    fn to_dict_entry(
+        &self,
+        accessor: &storage::TableAccessor,
+        matching_code_size: Option<usize>,
+    ) -> DictEntry {
+        let entry = accessor.entry().expect("entry");
+        let code = accessor.code();
+        // C++ `DictEntryIterator::Peek`：
+        //   weight = table_weight - log(1e8) + credibility
+        // 这里得到的是 log 域表层权重，候选 quality 用 exp(weight)。
+        let weight = f64::from(entry.weight) - LOG_WEIGHT_OFFSET + accessor.credibility();
+        let remaining_code_length =
+            matching_code_size.map_or(0, |matched| code.len().saturating_sub(matched));
+        DictEntry {
+            text: self.table.get_entry_text(entry),
+            code,
+            weight,
+            quality_len: accessor.quality_len(),
+            remaining_code_length,
+            ..DictEntry::default()
+        }
+    }
+
+    pub fn decode(&self, code: &[i32]) -> Vec<String> {
+        code.iter()
+            .map(|id| self.table.get_syllable_by_id(*id))
+            .collect()
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "xime-jni"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dict = { path = "../dict" }
+plugin-correction = { path = "../plugin-correction" }
+plugin-t9 = { path = "../plugin-t9" }
+config = { path = "../config" }
+jni = "0.21"
+api = { path = "../api" }
+engine = { path = "../engine" }

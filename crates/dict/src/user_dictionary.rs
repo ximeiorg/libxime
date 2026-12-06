@@ -1,0 +1,505 @@
+//! 用户词典，对应 `src/rime/dict/user_dictionary.cc` 的条目衰减、
+//! tick 计数与 `CreateDictEntry` 语义。
+//!
+//! 用户词权重与系统词一样处于 log 域：
+//! `weight = log(formula_p(...)) + credibility`。
+//! 衰减使用 `formula_d(d, t, da, ta) = d + da * exp((ta - t) / 200)`。
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::user_db::UserDbValue;
+
+/// 已衰减到该权重以下的历史词不再进候选。
+const DISCARD_THRESHOLD: f64 = 1e-200;
+
+/// C++ `algo::formula_d`。
+pub fn formula_d(d: f64, t: f64, da: f64, ta: f64) -> f64 {
+    d + da * ((ta - t) / 200.0).exp()
+}
+
+/// C++ `algo::formula_p`。
+pub fn formula_p(s: f64, u: f64, t: f64, d: f64) -> f64 {
+    let k_m = 1.0 / (1.0 - (-0.005f64).exp());
+    let m = s - (s - u) * (1.0 - (-t / 10000.0).exp()).powi(10);
+    if d < 20.0 {
+        m + (0.5 - m) * (d / k_m)
+    } else {
+        m + (1.0 - m) * (4f64.powf(d / k_m) - 1.0) / 3.0
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DictEntry {
+    pub text: String,
+    pub code: Vec<i32>,
+    pub weight: f64,
+    pub commit_count: i32,
+    pub custom_code: String,
+    pub quality_len: f64,
+    pub remaining_code_length: usize,
+}
+
+#[derive(Clone, Debug)]
+struct StoredEntry {
+    code: String,
+    text: String,
+    commits: i32,
+    dee: f64,
+    tick: u64,
+}
+
+type Snapshot = (BTreeMap<String, StoredEntry>, u64);
+
+#[derive(Default, Clone)]
+pub struct UserDictionary {
+    entries: Arc<Mutex<BTreeMap<String, StoredEntry>>>,
+    loaded: Arc<AtomicBool>,
+    scans: Arc<AtomicUsize>,
+    transactions: Arc<Mutex<Vec<Snapshot>>>,
+    tick: Arc<AtomicU64>,
+    /// syllable id -> spelling；由 API 在加载 table 后注入。
+    syllabary: Arc<Mutex<Option<Arc<Vec<String>>>>>,
+}
+
+impl UserDictionary {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 共享同一份 userdb 内存状态；模拟多个 UserDictionary 实例。
+    pub fn shared_clone(&self) -> Self {
+        Self {
+            entries: Arc::clone(&self.entries),
+            loaded: Arc::clone(&self.loaded),
+            scans: Arc::clone(&self.scans),
+            transactions: Arc::clone(&self.transactions),
+            tick: Arc::clone(&self.tick),
+            syllabary: Arc::clone(&self.syllabary),
+        }
+    }
+
+    pub fn set_syllabary(&mut self, syllables: Vec<String>) {
+        *self.syllabary.lock().expect("syllabary") = Some(Arc::new(syllables));
+    }
+
+    pub fn tick(&self) -> u64 {
+        self.tick.load(Ordering::SeqCst)
+    }
+
+    pub fn set_tick(&self, tick: u64) {
+        self.tick.store(tick, Ordering::SeqCst);
+    }
+
+    /// 加载用户词典；同一底层 store 只全量扫描一次。
+    pub fn load(&mut self) -> bool {
+        if !self.loaded.swap(true, Ordering::SeqCst) {
+            self.scans.fetch_add(1, Ordering::SeqCst);
+        }
+        true
+    }
+
+    pub fn load_scans(&self) -> usize {
+        self.scans.load(Ordering::SeqCst)
+    }
+
+    pub fn new_transaction(&mut self) -> bool {
+        let snapshot = (
+            self.entries.lock().expect("user dictionary").clone(),
+            self.tick(),
+        );
+        self.transactions
+            .lock()
+            .expect("transactions")
+            .push(snapshot);
+        true
+    }
+
+    pub fn revert_recent_transaction(&mut self) -> bool {
+        let snapshot = self.transactions.lock().expect("transactions").pop();
+        let Some((entries, tick)) = snapshot else {
+            return false;
+        };
+        *self.entries.lock().expect("user dictionary") = entries;
+        self.set_tick(tick);
+        true
+    }
+
+    pub fn commit_pending_transaction(&mut self) -> bool {
+        self.transactions
+            .lock()
+            .expect("transactions")
+            .pop()
+            .is_some()
+    }
+
+    /// 直接写入一条 userdb 记录（测试/导入路径）。
+    pub fn add_raw(&mut self, key: &str, value: &str) -> bool {
+        let Some((code, text)) = key.split_once('\t') else {
+            return false;
+        };
+        let mut user_value = UserDbValue::default();
+        if !user_value.unpack(value) {
+            return false;
+        }
+        let tick = user_value.tick;
+        self.entries.lock().expect("user dictionary").insert(
+            key.to_string(),
+            StoredEntry {
+                code: code.trim_end().to_string(),
+                text: text.to_string(),
+                commits: user_value.commits,
+                dee: user_value.dee,
+                tick,
+            },
+        );
+        let current = self.tick();
+        if tick > current {
+            self.set_tick(tick);
+        }
+        true
+    }
+
+    pub fn reload(&mut self) -> bool {
+        self.load()
+    }
+
+    /// 从 LevelDB userdb 导入，读取 `/tick` 元数据。
+    pub fn load_from_leveldb(&mut self, db: &mut crate::user_db::LevelDbUserDb) -> usize {
+        if !db.loaded() {
+            db.open();
+        }
+        if let Some(tick) = db
+            .meta_fetch("/tick")
+            .and_then(|value| value.trim().parse::<u64>().ok())
+        {
+            self.set_tick(tick.max(self.tick()));
+        }
+        let mut imported = 0;
+        for (key, value) in db.query_all() {
+            // 跳过 `\x01` 元数据键。
+            if key.starts_with('\u{1}') {
+                continue;
+            }
+            if self.add_raw(&key, &value) {
+                imported += 1;
+            }
+        }
+        imported
+    }
+
+    /// 同步全部条目到 LevelDB userdb，并写入 `/tick` 元数据。
+    pub fn sync_to_leveldb(&self, db: &mut crate::user_db::LevelDbUserDb) -> bool {
+        if !db.loaded() && !db.open() {
+            return false;
+        }
+        let tick = self.tick();
+        let entries = self.entries.lock().expect("user dictionary");
+        let mut ok = true;
+        for (key, entry) in entries.iter() {
+            let value = UserDbValue {
+                commits: entry.commits,
+                dee: entry.dee,
+                tick: entry.tick,
+            }
+            .pack();
+            ok &= db.update(key, &value);
+        }
+        ok &= db.meta_update("/tick", &tick.to_string());
+        ok
+    }
+
+    /// 导出为 `key\tvalue` 文本，一行一条；tick 随 value 保存。
+    pub fn export_text(&self) -> String {
+        let entries = self.entries.lock().expect("user dictionary");
+        let mut text = String::new();
+        for (key, entry) in entries.iter() {
+            text.push_str(key);
+            text.push('\t');
+            text.push_str(
+                &UserDbValue {
+                    commits: entry.commits,
+                    dee: entry.dee,
+                    tick: entry.tick,
+                }
+                .pack(),
+            );
+            text.push('\n');
+        }
+        text
+    }
+
+    /// C++ `UserDictManager::Export` 的 TSV 格式：`text\tcode\tcommits`。
+    pub fn export_tsv(&self, name: &str) -> String {
+        let entries = self.entries.lock().expect("user dictionary");
+        let mut text = String::from("# Rime user dictionary export\n");
+        text.push_str(&format!("#@/db_name\t{name}\n"));
+        text.push_str("#@/rime_version\t1.18.0\n");
+        text.push_str(&format!("#@/tick\t{}\n", self.tick()));
+        for entry in entries.values() {
+            if entry.commits < 0 {
+                continue;
+            }
+            text.push_str(&entry.text);
+            text.push('\t');
+            text.push_str(entry.code.trim_end());
+            text.push('\t');
+            text.push_str(&entry.commits.to_string());
+            text.push('\n');
+        }
+        text
+    }
+
+    /// 导入 C++ `UserDictManager::Export` 的 TSV 格式。
+    pub fn import_tsv(&mut self, text: &str) -> usize {
+        let mut imported = 0;
+        for line in text.lines() {
+            let line = line.trim_end_matches('\r');
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(meta) = line.strip_prefix("#@") {
+                if let Some((key, value)) = meta.split_once('\t')
+                    && key == "/tick"
+                    && let Ok(tick) = value.trim().parse::<u64>()
+                {
+                    self.set_tick(tick.max(self.tick()));
+                }
+                continue;
+            }
+            if line.starts_with('#') {
+                continue;
+            }
+            let mut columns = line.split('\t');
+            let (Some(text), Some(code)) = (columns.next(), columns.next()) else {
+                continue;
+            };
+            if text.is_empty() || code.is_empty() {
+                continue;
+            }
+            let commits = columns
+                .next()
+                .and_then(|value| value.trim().parse::<i32>().ok())
+                .unwrap_or(0);
+            let value = UserDbValue {
+                commits,
+                dee: (commits + 1) as f64 / 1e8,
+                tick: self.tick(),
+            }
+            .pack();
+            let key = format!("{} \t{}", code.trim_end(), text);
+            if self.add_raw(&key, &value) {
+                imported += 1;
+            }
+        }
+        imported
+    }
+
+    /// 从 `key\tvalue` 文本导入，返回导入条数。
+    pub fn import_text(&mut self, text: &str) -> usize {
+        let mut imported = 0;
+        for line in text.lines() {
+            let line = line.trim_end_matches('\r');
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.rsplit_once('\t') else {
+                continue;
+            };
+            if self.add_raw(key, value) {
+                imported += 1;
+            }
+        }
+        imported
+    }
+
+    /// 按输入查询用户词；返回的 weight 为 log 域。
+    pub fn lookup_words(&self, input: &str, predictive: bool) -> Vec<DictEntry> {
+        let present_tick = self.tick() + 1;
+        let entries = self.entries.lock().expect("user dictionary");
+        let mut result: Vec<DictEntry> = Vec::new();
+        for entry in entries.values() {
+            if entry.commits < 0 {
+                continue;
+            }
+            let matched = if predictive {
+                entry.code.starts_with(input)
+            } else {
+                entry.code.trim_end() == input
+            };
+            if !matched {
+                continue;
+            }
+            // 与 C++ `CreateDictEntry` 一致：先按当前 tick 衰减。
+            let mut dee = entry.dee;
+            if entry.tick < present_tick {
+                dee = formula_d(0.0, present_tick as f64, dee, entry.tick as f64);
+            }
+            if entry.tick != 0 && dee <= DISCARD_THRESHOLD {
+                continue;
+            }
+            let u = entry.commits as f64 / present_tick.max(1) as f64;
+            let weight = formula_p(0.0, u, present_tick as f64, dee)
+                .max(f64::EPSILON)
+                .ln()
+                + 1.0;
+            let full_code = entry.code.trim_end();
+            result.push(DictEntry {
+                text: entry.text.clone(),
+                custom_code: full_code.to_string(),
+                commit_count: entry.commits,
+                weight,
+                quality_len: input.len() as f64,
+                remaining_code_length: full_code.len().saturating_sub(input.len()),
+                ..DictEntry::default()
+            });
+        }
+        result.sort_by(|a, b| {
+            b.weight
+                .partial_cmp(&a.weight)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        result
+    }
+
+    fn translate_code(&self, code: &[i32]) -> Option<String> {
+        let syllabary = self.syllabary.lock().expect("syllabary");
+        let syllabary = syllabary.as_ref()?;
+        let mut result = String::new();
+        for id in code {
+            if *id < 0 {
+                return None;
+            }
+            let syllable = syllabary.get(*id as usize)?;
+            if syllable.is_empty() {
+                return None;
+            }
+            result.push_str(syllable);
+            result.push(' ');
+        }
+        Some(result)
+    }
+
+    /// 更新用户词；`commits` >0 上屏，0 仅衰减，<0 删除。
+    pub fn update_entry(&mut self, entry: &DictEntry, commits: i32) -> bool {
+        self.update_entry_with_prefix(entry, commits, "")
+    }
+
+    /// 对应 C++ `UserDictionary::UpdateEntry(entry, commits, new_entry_prefix)`。
+    pub fn update_entry_with_prefix(
+        &mut self,
+        entry: &DictEntry,
+        commits: i32,
+        new_entry_prefix: &str,
+    ) -> bool {
+        let mut code_str = entry.custom_code.clone();
+        if code_str.is_empty() {
+            let Some(translated) = self.translate_code(&entry.code) else {
+                return false;
+            };
+            code_str = translated;
+        } else if !code_str.ends_with(' ') {
+            code_str.push(' ');
+        }
+        let mut key = format!("{code_str}\t{}", entry.text);
+        let existing = self
+            .entries
+            .lock()
+            .expect("user dictionary")
+            .get(&key)
+            .cloned();
+        let mut value = existing
+            .clone()
+            .map_or_else(UserDbValue::default, |entry| UserDbValue {
+                commits: entry.commits,
+                dee: entry.dee,
+                tick: entry.tick,
+            });
+        let existed = existing.is_some();
+        if existed && value.tick > self.tick() {
+            value.tick = self.tick();
+        } else if !existed && !new_entry_prefix.is_empty() {
+            key.insert_str(0, new_entry_prefix);
+        }
+        let previous_tick = self.tick();
+        let tick = previous_tick + 1;
+        self.set_tick(tick);
+        if commits > 0 {
+            if value.commits < 0 {
+                value.commits = -value.commits;
+            }
+            value.commits += commits;
+            value.dee = formula_d(commits as f64, tick as f64, value.dee, value.tick as f64);
+        } else if commits == 0 {
+            value.dee = formula_d(0.1, tick as f64, value.dee, value.tick as f64);
+        } else {
+            value.commits = (-value.commits).min(-1);
+            value.dee = formula_d(0.0, tick as f64, value.dee, value.tick as f64);
+        }
+        value.tick = tick;
+        let stored = StoredEntry {
+            code: code_str,
+            text: entry.text.clone(),
+            commits: value.commits,
+            dee: value.dee,
+            tick: value.tick,
+        };
+        self.entries
+            .lock()
+            .expect("user dictionary")
+            .insert(key, stored);
+        // 保留 previous_tick 的语义：C++ 在写库失败时回滚 tick；内存后端
+        // 没有写失败路径，因此这里不回滚。
+        let _ = previous_tick;
+        true
+    }
+}
+
+impl UserDictionary {
+    /// `key` 形如 `"code \ttext"`；`value` 是 `c= d= t=`。
+    pub fn create_dict_entry(
+        key: &str,
+        value: &str,
+        present_tick: u64,
+        credibility: f64,
+        quality_len: f64,
+        full_code: Option<&mut String>,
+    ) -> Option<DictEntry> {
+        let separator = key.find('\t')?;
+        let mut user_value = UserDbValue::default();
+        if !user_value.unpack(value) {
+            return None;
+        }
+        if user_value.commits < 0 {
+            return None;
+        }
+        if user_value.tick < present_tick {
+            user_value.dee = formula_d(
+                0.0,
+                present_tick as f64,
+                user_value.dee,
+                user_value.tick as f64,
+            );
+        }
+        // tick==0 是 table/stabledb 短语，不参与用户历史衰减。
+        if user_value.tick != 0 && user_value.dee <= DISCARD_THRESHOLD {
+            return None;
+        }
+        let u = user_value.commits as f64 / present_tick.max(1) as f64;
+        let weight = formula_p(0.0, u, present_tick as f64, user_value.dee)
+            .max(f64::EPSILON)
+            .ln()
+            + credibility;
+        if let Some(full_code) = full_code {
+            *full_code = key[..separator].to_string();
+        }
+        Some(DictEntry {
+            text: key[separator + 1..].to_string(),
+            commit_count: user_value.commits,
+            weight,
+            quality_len,
+            ..DictEntry::default()
+        })
+    }
+}

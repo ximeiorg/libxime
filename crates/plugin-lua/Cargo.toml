@@ -1,0 +1,14 @@
+[package]
+name = "plugin-lua"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+luna-core = { version = "4.0.3", features = ["send"] }
+engine = { path = "../engine" }
+config = { path = "../config" }
+algo = { path = "../algo" }
+dict = { path = "../dict" }
+storage = { path = "../storage" }
+gears = { path = "../gears" }
+regex = "1"

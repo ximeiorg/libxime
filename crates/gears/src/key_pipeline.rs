@@ -1,0 +1,1146 @@
+//! 标准按键处理器，对应 `src/rime/gear/{ascii_composer,speller,punctuator,
+//! selector,navigator,editor}.cc` 的核心行为。
+//!
+//! 这些组件只修改 `Context`（输入/选项/待上屏/翻页请求），不直接持有
+//! Session 的翻译器或菜单构建逻辑；API 层在 `Engine::process_key` 之后
+//! 统一重建组合并执行上屏。
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use config::{Config, ConfigItem};
+use engine::context::Context;
+use engine::key_event::{KeyEvent, KeySequence};
+use engine::processor::{ProcessResult, Processor};
+use engine::segmentation::{Segment, Segmentation};
+use engine::segmentor::Segmentor;
+use fancy_regex::Regex;
+
+const XK_BACKSPACE: u32 = 0xff08;
+const XK_RETURN: u32 = 0xff0d;
+const XK_ESCAPE: u32 = 0xff1b;
+const XK_CAPS_LOCK: u32 = 0xffe5;
+const XK_PAGE_UP: u32 = 0xff55;
+const XK_PAGE_DOWN: u32 = 0xff56;
+const XK_UP: u32 = 0xff52;
+const XK_DOWN: u32 = 0xff54;
+const XK_LEFT: u32 = 0xff51;
+const XK_RIGHT: u32 = 0xff53;
+const XK_HOME: u32 = 0xff50;
+const XK_END: u32 = 0xff57;
+const XK_DELETE: u32 = 0xff9f;
+
+fn alphabet(config: &Config) -> String {
+    config
+        .get_string("speller/alphabet")
+        .unwrap_or_else(|| "zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQPONMLKJIHGFEDCBA".to_string())
+}
+
+/// `ascii_composer` 的 `switch_key` 样式，对应 C++ `AsciiModeSwitchStyle`。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+enum AsciiSwitchStyle {
+    #[default]
+    Noop,
+    InlineAscii,
+    CommitText,
+    CommitCode,
+    Clear,
+    Set,
+    Unset,
+}
+
+const XK_SHIFT_L: u32 = 0xffe1;
+const XK_SHIFT_R: u32 = 0xffe2;
+const XK_CONTROL_L: u32 = 0xffe3;
+const XK_CONTROL_R: u32 = 0xffe4;
+const XK_ALT_L: u32 = 0xffe9;
+const XK_ALT_R: u32 = 0xffea;
+const XK_SUPER_L: u32 = 0xffeb;
+const XK_SUPER_R: u32 = 0xffec;
+const XK_EISU_TOGGLE: u32 = 0xff2d;
+const XK_KP_0: u32 = 0xffb0;
+const XK_KP_9: u32 = 0xffb9;
+const XK_KP_DECIMAL: u32 = 0xffae;
+
+fn is_modifier_key(code: u32) -> bool {
+    matches!(
+        code,
+        XK_SHIFT_L
+            | XK_SHIFT_R
+            | XK_CONTROL_L
+            | XK_CONTROL_R
+            | XK_ALT_L
+            | XK_ALT_R
+            | XK_SUPER_L
+            | XK_SUPER_R
+    )
+}
+
+fn is_keypad_digit(code: u32) -> bool {
+    (XK_KP_0..=XK_KP_9).contains(&code) || code == XK_KP_DECIMAL
+}
+
+fn keypad_char(code: u32) -> char {
+    if code == XK_KP_DECIMAL {
+        '.'
+    } else {
+        char::from(b'0' + (code - XK_KP_0) as u8)
+    }
+}
+
+fn parse_switch_style(value: &ConfigItem) -> AsciiSwitchStyle {
+    match value.as_value().map(|value| value.to_string_value()) {
+        Some(style) => match style.as_str() {
+            "inline_ascii" => AsciiSwitchStyle::InlineAscii,
+            "commit_text" => AsciiSwitchStyle::CommitText,
+            "commit_code" => AsciiSwitchStyle::CommitCode,
+            "clear" => AsciiSwitchStyle::Clear,
+            "set_ascii_mode" => AsciiSwitchStyle::Set,
+            "unset_ascii_mode" => AsciiSwitchStyle::Unset,
+            _ => AsciiSwitchStyle::Noop,
+        },
+        None => AsciiSwitchStyle::Noop,
+    }
+}
+
+/// `ascii_composer`：CapsLock / switch_key / 临时西文态。
+pub struct AsciiComposer {
+    loaded: bool,
+    switch_key: BTreeMap<u32, AsciiSwitchStyle>,
+    caps_lock_style: AsciiSwitchStyle,
+    good_old_caps_lock: bool,
+    inline_uppercase: bool,
+    inline_keypad: bool,
+    modifier_pressed: Option<u32>,
+    toggle_deadline: Option<Instant>,
+    raw_keys: String,
+    cached_input: String,
+    cached_raw_keys: String,
+    is_inline_ascii: bool,
+}
+
+impl Default for AsciiComposer {
+    fn default() -> Self {
+        Self {
+            loaded: false,
+            switch_key: BTreeMap::new(),
+            caps_lock_style: AsciiSwitchStyle::Noop,
+            good_old_caps_lock: false,
+            inline_uppercase: false,
+            inline_keypad: false,
+            modifier_pressed: None,
+            toggle_deadline: None,
+            raw_keys: String::new(),
+            cached_input: String::new(),
+            cached_raw_keys: String::new(),
+            is_inline_ascii: false,
+        }
+    }
+}
+
+impl AsciiComposer {
+    fn ensure_loaded(&mut self, config: &Config) {
+        if self.loaded {
+            return;
+        }
+        self.loaded = true;
+        self.good_old_caps_lock = config
+            .get_bool("ascii_composer/good_old_caps_lock")
+            .unwrap_or(false);
+        self.inline_uppercase = config
+            .get_bool("ascii_composer/inline_uppercase")
+            .unwrap_or(false);
+        self.inline_keypad = config
+            .get_bool("ascii_composer/inline_keypad")
+            .unwrap_or(false);
+        if let Some(map) = config.get_map("ascii_composer/switch_key") {
+            for (name, value) in map.iter() {
+                let style = parse_switch_style(value);
+                if style == AsciiSwitchStyle::Noop {
+                    continue;
+                }
+                let mut key = KeyEvent::default();
+                if key.parse(name) && key.modifier() == 0 {
+                    self.switch_key.insert(key.keycode(), style);
+                }
+            }
+        }
+        if let Some(style) = self.switch_key.get(&XK_CAPS_LOCK).copied() {
+            self.caps_lock_style = match style {
+                AsciiSwitchStyle::InlineAscii | AsciiSwitchStyle::Set | AsciiSwitchStyle::Unset => {
+                    AsciiSwitchStyle::Clear
+                }
+                style => style,
+            };
+        }
+    }
+
+    fn toggle_with_key(&mut self, context: &mut Context, keycode: u32) -> bool {
+        let Some(style) = self.switch_key.get(&keycode).copied() else {
+            return false;
+        };
+        if style == AsciiSwitchStyle::Noop {
+            return false;
+        }
+        let old_mode = context.get_option("ascii_mode");
+        let new_mode = match style {
+            AsciiSwitchStyle::Set => true,
+            AsciiSwitchStyle::Unset => false,
+            _ => !old_mode,
+        };
+        if old_mode == new_mode {
+            return false;
+        }
+        self.switch_ascii_mode(context, new_mode, style);
+        true
+    }
+
+    fn switch_ascii_mode(
+        &mut self,
+        context: &mut Context,
+        ascii_mode: bool,
+        style: AsciiSwitchStyle,
+    ) {
+        if context.input().is_empty() {
+            if !ascii_mode {
+                self.is_inline_ascii = false;
+                self.cached_input.clear();
+                self.cached_raw_keys.clear();
+            }
+            context.set_option("ascii_mode", ascii_mode);
+            return;
+        }
+        self.is_inline_ascii = false;
+        match style {
+            AsciiSwitchStyle::InlineAscii => self.transit_inline_ascii(context, ascii_mode),
+            AsciiSwitchStyle::CommitText => {
+                let text = context
+                    .first_menu_candidate_text()
+                    .unwrap_or_else(|| context.input().to_string());
+                context.request_commit(text, "raw");
+                self.raw_keys.clear();
+            }
+            AsciiSwitchStyle::CommitCode => {
+                let text = if self.raw_keys.is_empty() {
+                    context.input().to_string()
+                } else {
+                    self.raw_keys.clone()
+                };
+                context.request_commit(text, "raw");
+                self.raw_keys.clear();
+            }
+            AsciiSwitchStyle::Clear | AsciiSwitchStyle::Set | AsciiSwitchStyle::Unset => {
+                context.set_input("");
+                context.clear_menu();
+                self.raw_keys.clear();
+            }
+            AsciiSwitchStyle::Noop => {}
+        }
+        context.set_option("ascii_mode", ascii_mode);
+    }
+
+    fn transit_inline_ascii(&mut self, context: &mut Context, entering: bool) {
+        if entering {
+            self.cached_input = context.input().to_string();
+            self.cached_raw_keys = self.raw_keys.clone();
+            context.set_input("");
+            context.clear_menu();
+            let raw = self.raw_keys.clone();
+            context.set_input(&raw);
+            self.is_inline_ascii = true;
+            return;
+        }
+        if !self.cached_input.is_empty() && self.raw_keys == self.cached_raw_keys {
+            let cached = self.cached_input.clone();
+            context.set_input(&cached);
+        } else {
+            let input = context.input().to_string();
+            context.request_commit(input, "raw");
+            context.set_input("");
+            self.raw_keys.clear();
+        }
+        self.cached_input.clear();
+        self.cached_raw_keys.clear();
+        self.is_inline_ascii = false;
+    }
+
+    fn enter_inline_ascii_with_char(&mut self, context: &mut Context, ch: char) {
+        self.cached_input = context.input().to_string();
+        self.cached_raw_keys = self.raw_keys.clone();
+        self.raw_keys.push(ch);
+        context.set_input("");
+        context.clear_menu();
+        let raw = self.raw_keys.clone();
+        context.set_input(&raw);
+        context.set_option("ascii_mode", true);
+        self.is_inline_ascii = true;
+    }
+
+    fn commit_and_reset(&mut self, context: &mut Context, text: String) {
+        self.is_inline_ascii = false;
+        context.request_commit(text, "raw");
+        context.set_input("");
+        self.raw_keys.clear();
+        self.cached_input.clear();
+        self.cached_raw_keys.clear();
+        self.modifier_pressed = None;
+        if context.get_option("ascii_mode") {
+            context.set_option("ascii_mode", false);
+        }
+    }
+
+    fn process_caps_lock(&mut self, key: &KeyEvent, context: &mut Context) -> ProcessResult {
+        let ch = key.keycode();
+        if ch == XK_CAPS_LOCK {
+            if key.release() {
+                return ProcessResult::Rejected;
+            }
+            self.modifier_pressed = None;
+            if self.good_old_caps_lock && context.get_option("ascii_mode") {
+                return ProcessResult::Rejected;
+            }
+            let ascii_mode = context.get_option("ascii_mode");
+            let style = self.caps_lock_style;
+            self.switch_ascii_mode(context, !ascii_mode, style);
+            return if self.good_old_caps_lock {
+                ProcessResult::Rejected
+            } else {
+                ProcessResult::Accepted
+            };
+        }
+        if key.caps() {
+            if !self.good_old_caps_lock
+                && !key.release()
+                && !key.ctrl()
+                && !key.alt()
+                && !key.super_key()
+                && let Some(mut ch) = char::from_u32(ch)
+                && ch.is_ascii_alphabetic()
+            {
+                ch = if ch.is_ascii_lowercase() {
+                    ch.to_ascii_uppercase()
+                } else {
+                    ch.to_ascii_lowercase()
+                };
+                context.request_commit(ch.to_string(), "raw");
+                return ProcessResult::Accepted;
+            }
+            return ProcessResult::Rejected;
+        }
+        ProcessResult::Noop
+    }
+}
+
+impl Processor for AsciiComposer {
+    fn process_key(
+        &mut self,
+        key: &KeyEvent,
+        context: &mut Context,
+        config: &Config,
+    ) -> ProcessResult {
+        self.ensure_loaded(config);
+        let ch = key.keycode();
+
+        // 1. 修饰键释放：500ms 内的单击切换。
+        if key.release() {
+            if is_modifier_key(ch) {
+                if self.modifier_pressed == Some(ch)
+                    && self
+                        .toggle_deadline
+                        .is_some_and(|deadline| Instant::now() < deadline)
+                {
+                    self.toggle_with_key(context, ch);
+                }
+                self.modifier_pressed = None;
+                self.toggle_deadline = None;
+            }
+            return ProcessResult::Noop;
+        }
+
+        // 2. 多修饰键组合放行。
+        if usize::from(key.shift())
+            + usize::from(key.ctrl())
+            + usize::from(key.alt())
+            + usize::from(key.super_key())
+            > 1
+        {
+            self.modifier_pressed = None;
+            return ProcessResult::Noop;
+        }
+
+        // 3. CapsLock。
+        if self.caps_lock_style != AsciiSwitchStyle::Noop || self.good_old_caps_lock {
+            let result = self.process_caps_lock(key, context);
+            if result != ProcessResult::Noop {
+                return result;
+            }
+        } else if ch == XK_CAPS_LOCK {
+            // 未配置 switch_key 时保持旧行为：CapsLock 直接翻转 ascii_mode。
+            let ascii_mode = context.get_option("ascii_mode");
+            context.set_option("ascii_mode", !ascii_mode);
+            return ProcessResult::Accepted;
+        }
+
+        // 4. 独立修饰键按下：记录待判定状态。
+        if ch == XK_EISU_TOGGLE {
+            self.modifier_pressed = None;
+            self.toggle_with_key(context, ch);
+            return ProcessResult::Accepted;
+        }
+        if is_modifier_key(ch) {
+            if self.modifier_pressed.is_none() {
+                self.modifier_pressed = Some(ch);
+                self.toggle_deadline = Some(Instant::now() + Duration::from_millis(500));
+            }
+            return ProcessResult::Noop;
+        }
+
+        // 常规按键按下，解除单击修饰键的待判定。
+        self.modifier_pressed = None;
+        self.toggle_deadline = None;
+
+        // 5. Ctrl/Alt/Super 快捷组合放行。
+        if key.ctrl() || key.alt() || key.super_key() {
+            return ProcessResult::Noop;
+        }
+
+        let ascii_mode = context.get_option("ascii_mode");
+
+        // 6. 小键盘数字：临时西文态直接回显。
+        if self.inline_keypad && !context.input().is_empty() && is_keypad_digit(ch) {
+            let digit = keypad_char(ch);
+            if !ascii_mode {
+                self.enter_inline_ascii_with_char(context, digit);
+            } else {
+                self.raw_keys.push(digit);
+                context.push_input(&digit.to_string());
+            }
+            return ProcessResult::Accepted;
+        }
+
+        // 7. 临时西文态结算：空格/回车上屏并回到中文。
+        if ascii_mode && !context.input().is_empty() {
+            if ch == 0x20 && key.modifier() == 0 {
+                let text = format!("{} ", context.input());
+                self.commit_and_reset(context, text);
+                return ProcessResult::Accepted;
+            }
+            if (ch == XK_RETURN || ch == 0xff8d) && key.modifier() == 0 {
+                let text = context.input().to_string();
+                self.commit_and_reset(context, text);
+                return ProcessResult::Accepted;
+            }
+        }
+
+        // 8. 中文态输入大写字母：进入临时西文。
+        if !context.input().is_empty()
+            && self
+                .raw_keys
+                .chars()
+                .last()
+                .is_some_and(|ch| !ch.is_ascii_alphabetic())
+        {
+            self.raw_keys.clear();
+            self.cached_input.clear();
+            self.cached_raw_keys.clear();
+        }
+        let starts_with_alpha = self
+            .raw_keys
+            .chars()
+            .next()
+            .is_none_or(|ch| ch.is_ascii_alphabetic());
+        if self.inline_uppercase
+            && !ascii_mode
+            && starts_with_alpha
+            && let Some(ch) = char::from_u32(ch)
+            && ch.is_ascii_uppercase()
+        {
+            self.enter_inline_ascii_with_char(context, ch);
+            return ProcessResult::Accepted;
+        }
+
+        // 9. 纯西文态且无输入：交还系统。
+        if ascii_mode && context.input().is_empty() {
+            return ProcessResult::Rejected;
+        }
+
+        // 10. 可打印字符入账。
+        if (0x20..0x7f).contains(&ch) {
+            if let Some(ch) = char::from_u32(ch) {
+                self.raw_keys.push(ch);
+                if ascii_mode {
+                    context.push_input(&ch.to_string());
+                    return ProcessResult::Accepted;
+                }
+            }
+            return ProcessResult::Noop;
+        }
+
+        // 11. BackSpace / Escape 同步账本。
+        if ch == XK_BACKSPACE {
+            self.raw_keys.pop();
+            self.cached_input.clear();
+            self.cached_raw_keys.clear();
+            return ProcessResult::Noop;
+        }
+        if ch == XK_ESCAPE {
+            self.raw_keys.clear();
+            self.cached_input.clear();
+            self.cached_raw_keys.clear();
+            return ProcessResult::Noop;
+        }
+
+        ProcessResult::Noop
+    }
+}
+
+/// `speller`：接受字母表内的字符。
+#[derive(Default)]
+pub struct Speller;
+
+impl Processor for Speller {
+    fn process_key(
+        &mut self,
+        key: &KeyEvent,
+        context: &mut Context,
+        config: &Config,
+    ) -> ProcessResult {
+        if key.release() || key.ctrl() || key.alt() || key.super_key() {
+            return ProcessResult::Noop;
+        }
+        let code = key.keycode();
+        if !(0x20..0x7f).contains(&code) {
+            return ProcessResult::Noop;
+        }
+        let use_space = config.get_bool("speller/use_space").unwrap_or(false);
+        if code == 0x20 && (!use_space || key.shift()) {
+            return ProcessResult::Noop;
+        }
+        let alphabet = alphabet(config);
+        let initials = config
+            .get_string("speller/initials")
+            .filter(|initials| !initials.is_empty())
+            .unwrap_or_else(|| alphabet.clone());
+        let finals = config.get_string("speller/finals").unwrap_or_default();
+        let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
+        let ch = char::from_u32(code).unwrap_or('\0');
+        if ch != ' ' && !alphabet.contains(ch) && !delimiters.contains(ch) {
+            return ProcessResult::Noop;
+        }
+        let caret = context.caret_pos();
+        let expecting_an_initial = if caret == 0 {
+            true
+        } else {
+            let previous = context.input().chars().nth(caret - 1).unwrap_or('\0');
+            finals.contains(previous) || !alphabet.contains(previous)
+        };
+        if !initials.contains(ch) && expecting_an_initial {
+            return ProcessResult::Noop;
+        }
+        context.push_input(&ch.to_string());
+        ProcessResult::Accepted
+    }
+}
+
+/// `selector`：数字/自定义选词键。
+#[derive(Default)]
+pub struct Selector;
+
+impl Processor for Selector {
+    fn process_key(
+        &mut self,
+        key: &KeyEvent,
+        context: &mut Context,
+        config: &Config,
+    ) -> ProcessResult {
+        if key.release() || key.alt() || key.super_key() {
+            return ProcessResult::Noop;
+        }
+        if context.menu().is_none() {
+            return ProcessResult::Noop;
+        }
+        let Some(ch) = char::from_u32(key.keycode()) else {
+            return ProcessResult::Noop;
+        };
+        let select_keys = config
+            .get_string("menu/alternative_select_keys")
+            .unwrap_or_default();
+        let index = if !select_keys.is_empty() && !key.ctrl() {
+            select_keys.chars().position(|candidate| candidate == ch)
+        } else {
+            None
+        }
+        .or_else(|| match ch {
+            '1'..='9' => Some(ch as usize - '1' as usize),
+            '0' => Some(9),
+            _ => None,
+        });
+        let Some(index) = index else {
+            return ProcessResult::Noop;
+        };
+        // C++ `Selector::SelectCandidateAt` 按当前页起点偏移；越界也消费按键。
+        let index = context.page_start() + index;
+        let _ = context.select_menu_candidate(index);
+        ProcessResult::Accepted
+    }
+}
+
+/// `navigator`：翻页与候选高亮。
+#[derive(Default)]
+pub struct Navigator;
+
+impl Processor for Navigator {
+    fn process_key(
+        &mut self,
+        key: &KeyEvent,
+        context: &mut Context,
+        _config: &Config,
+    ) -> ProcessResult {
+        if key.release() || key.alt() || key.super_key() {
+            return ProcessResult::Noop;
+        }
+        if context.input().is_empty() && context.menu().is_none() {
+            return ProcessResult::Noop;
+        }
+        let has_menu = context.menu().is_some();
+        let vertical = context.get_option("_vertical");
+        let code = key.keycode();
+        if key.ctrl() {
+            // C++ Navigator: Ctrl+Left/Right 按音节移动光标。
+            if code == XK_LEFT {
+                let caret = context.caret_pos();
+                let target = previous_syllable_start(context, caret);
+                context.set_caret_pos(target);
+                return ProcessResult::Accepted;
+            }
+            if code == XK_RIGHT {
+                let caret = context.caret_pos();
+                let target = next_syllable_end(context, caret);
+                context.set_caret_pos(target);
+                return ProcessResult::Accepted;
+            }
+        }
+        match code {
+            XK_PAGE_UP | XK_PAGE_DOWN if has_menu => {
+                context.request_page(if code == XK_PAGE_UP { -1 } else { 1 });
+                ProcessResult::Accepted
+            }
+            XK_UP | XK_DOWN if vertical && has_menu => {
+                let current = context.highlighted_index();
+                let next = if code == XK_UP {
+                    current.saturating_sub(1)
+                } else {
+                    current.saturating_add(1)
+                };
+                context.highlight(next);
+                ProcessResult::Accepted
+            }
+            XK_LEFT | XK_RIGHT if !vertical && has_menu => {
+                let current = context.highlighted_index();
+                let next = if code == XK_LEFT {
+                    current.saturating_sub(1)
+                } else {
+                    current.saturating_add(1)
+                };
+                context.highlight(next);
+                ProcessResult::Accepted
+            }
+            XK_HOME => {
+                context.set_caret_pos(0);
+                ProcessResult::Accepted
+            }
+            XK_END => {
+                let end = context.input().chars().count();
+                context.set_caret_pos(end);
+                ProcessResult::Accepted
+            }
+            _ => ProcessResult::Noop,
+        }
+    }
+}
+
+fn previous_syllable_start(context: &Context, caret: usize) -> usize {
+    context
+        .syllable_spans()
+        .iter()
+        .rev()
+        .find(|(start, _)| *start < caret)
+        .map_or(0, |(start, _)| *start)
+}
+
+fn next_syllable_end(context: &Context, caret: usize) -> usize {
+    context
+        .syllable_spans()
+        .iter()
+        .find(|(_, end)| *end > caret)
+        .map_or_else(|| context.input().chars().count(), |(_, end)| *end)
+}
+
+fn next_word_end(chars: &[char], caret: usize) -> usize {
+    let mut index = caret;
+    while index < chars.len() && chars[index].is_whitespace() {
+        index += 1;
+    }
+    while index < chars.len() && !chars[index].is_whitespace() {
+        index += 1;
+    }
+    index
+}
+
+/// `express_editor`：退格、删除、光标移动、空格、回车、Esc。
+#[derive(Default)]
+pub struct ExpressEditor;
+
+impl Processor for ExpressEditor {
+    fn process_key(
+        &mut self,
+        key: &KeyEvent,
+        context: &mut Context,
+        _config: &Config,
+    ) -> ProcessResult {
+        if key.release() || key.alt() || key.super_key() {
+            return ProcessResult::Noop;
+        }
+        let chars: Vec<char> = context.input().chars().collect();
+        let caret = context.caret_pos();
+        match key.keycode() {
+            XK_BACKSPACE => {
+                if context.input().is_empty() {
+                    context.clear_menu();
+                    return ProcessResult::Noop;
+                }
+                if caret == 0 {
+                    return ProcessResult::Noop;
+                }
+                if key.ctrl() {
+                    let start = previous_syllable_start(context, caret);
+                    if start == caret {
+                        return ProcessResult::Noop;
+                    }
+                    context.set_caret_pos(start);
+                    let removed = context.delete_input(caret - start);
+                    return if removed {
+                        ProcessResult::Accepted
+                    } else {
+                        ProcessResult::Noop
+                    };
+                }
+                if context.pop_input(1) {
+                    ProcessResult::Accepted
+                } else {
+                    ProcessResult::Noop
+                }
+            }
+            XK_DELETE => {
+                if key.ctrl() {
+                    let end = next_word_end(&chars, caret);
+                    return if end > caret && context.delete_input(end - caret) {
+                        ProcessResult::Accepted
+                    } else {
+                        ProcessResult::Noop
+                    };
+                }
+                if context.delete_input(1) {
+                    ProcessResult::Accepted
+                } else {
+                    ProcessResult::Noop
+                }
+            }
+            XK_ESCAPE => {
+                if key.ctrl() {
+                    return ProcessResult::Noop;
+                }
+                context.set_input("");
+                context.clear_menu();
+                ProcessResult::Accepted
+            }
+            XK_RETURN => {
+                if key.ctrl() {
+                    return ProcessResult::Noop;
+                }
+                if context.input().is_empty() {
+                    return ProcessResult::Noop;
+                }
+                let input = context.input().to_string();
+                context.request_commit(input, "raw");
+                ProcessResult::Accepted
+            }
+            0x20 => {
+                if key.ctrl() {
+                    return ProcessResult::Noop;
+                }
+                if context.menu().is_some() && context.select_menu_candidate(0) {
+                    return ProcessResult::Accepted;
+                }
+                if context.input().is_empty() {
+                    return ProcessResult::Noop;
+                }
+                let input = context.input().to_string();
+                context.request_commit(input, "raw");
+                ProcessResult::Accepted
+            }
+            XK_LEFT => {
+                if key.ctrl() {
+                    let start = previous_syllable_start(context, caret);
+                    if start == caret {
+                        return ProcessResult::Noop;
+                    }
+                    context.set_caret_pos(start);
+                    return ProcessResult::Accepted;
+                }
+                if caret == 0 {
+                    return ProcessResult::Noop;
+                }
+                context.set_caret_pos(caret - 1);
+                ProcessResult::Accepted
+            }
+            XK_RIGHT => {
+                if key.ctrl() {
+                    let end = next_syllable_end(context, caret);
+                    if end == caret {
+                        return ProcessResult::Noop;
+                    }
+                    context.set_caret_pos(end);
+                    return ProcessResult::Accepted;
+                }
+                if caret >= chars.len() {
+                    return ProcessResult::Noop;
+                }
+                context.set_caret_pos(caret + 1);
+                ProcessResult::Accepted
+            }
+            XK_HOME => {
+                if key.ctrl() {
+                    return ProcessResult::Noop;
+                }
+                context.set_caret_pos(0);
+                ProcessResult::Accepted
+            }
+            XK_END => {
+                if key.ctrl() {
+                    return ProcessResult::Noop;
+                }
+                context.set_caret_pos(chars.len());
+                ProcessResult::Accepted
+            }
+            _ => ProcessResult::Noop,
+        }
+    }
+}
+
+/// `punctuator`：`punctuator/<shape>` 映射。
+#[derive(Default)]
+pub struct Punctuator {
+    last_key: Option<u32>,
+    press_count: usize,
+}
+
+fn punct_values(item: &ConfigItem) -> Vec<String> {
+    match item {
+        ConfigItem::Value(value) => vec![value.to_string_value()],
+        ConfigItem::List(list) => list
+            .iter()
+            .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
+            .collect(),
+        ConfigItem::Map(map) => {
+            if let Some(value) = map.get_value("commit") {
+                vec![value.to_string_value()]
+            } else if let Some(list) = map.get("pair").and_then(ConfigItem::as_list) {
+                list.iter()
+                    .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        }
+        ConfigItem::Null => Vec::new(),
+    }
+}
+
+impl Processor for Punctuator {
+    fn process_key(
+        &mut self,
+        key: &KeyEvent,
+        context: &mut Context,
+        config: &Config,
+    ) -> ProcessResult {
+        if key.release() || key.ctrl() || key.alt() || key.super_key() {
+            return ProcessResult::Noop;
+        }
+        if context.get_option("ascii_punct") {
+            return ProcessResult::Noop;
+        }
+        let code = key.keycode();
+        if !(0x20..0x7f).contains(&code) {
+            return ProcessResult::Noop;
+        }
+        let Some(ch) = char::from_u32(code) else {
+            return ProcessResult::Noop;
+        };
+        let shape = if context.get_option("full_shape") {
+            "full_shape"
+        } else {
+            "half_shape"
+        };
+        let key_text = ch.to_string();
+        let item = config
+            .get_map(&format!("punctuator/{shape}"))
+            .and_then(|map| map.get(&key_text))
+            .or_else(|| {
+                config
+                    .get_map("punctuator/symbols")
+                    .and_then(|map| map.get(&key_text))
+            });
+        let Some(item) = item else {
+            self.last_key = None;
+            return ProcessResult::Noop;
+        };
+        let values = punct_values(item);
+        if values.is_empty() {
+            self.last_key = None;
+            return ProcessResult::Noop;
+        }
+        let offset = if self.last_key == Some(code) {
+            self.press_count += 1;
+            self.press_count
+        } else {
+            self.press_count = 0;
+            0
+        };
+        self.last_key = Some(code);
+        let prefix = if context.input().is_empty() {
+            String::new()
+        } else {
+            context
+                .first_menu_candidate_text()
+                .unwrap_or_else(|| context.input().to_string())
+        };
+        let commit_immediately =
+            matches!(item, ConfigItem::Map(map) if map.get_value("commit").is_some());
+        if commit_immediately {
+            let symbol = values[offset % values.len()].clone();
+            context.request_commit(format!("{prefix}{symbol}"), "punct");
+            return ProcessResult::Accepted;
+        }
+        // 无 `commit`：按 C++ 语义生成 punct 候选，由 selector/editor 确认。
+        let mut rotated = Vec::with_capacity(values.len());
+        for index in 0..values.len() {
+            rotated.push(values[(index + offset) % values.len()].clone());
+        }
+        let input_length = context.input().chars().count();
+        context.clear_menu();
+        let menu = context.ensure_menu();
+        for symbol in rotated {
+            menu.add_candidate(std::sync::Arc::new(
+                engine::candidate::SimpleCandidate::new(
+                    "punct",
+                    0,
+                    input_length,
+                    format!("{prefix}{symbol}"),
+                ),
+            ));
+        }
+        context.highlight(0);
+        ProcessResult::Accepted
+    }
+}
+
+/// `recognizer`：输入加上当前字符命中 `recognizer/patterns` 时消费该键，
+/// 防止 Speller/Punctuator 抢先处理（tag/segment 仍由 API/Lua 处理）。
+#[derive(Default)]
+pub struct Recognizer;
+
+impl Processor for Recognizer {
+    fn process_key(
+        &mut self,
+        key: &KeyEvent,
+        context: &mut Context,
+        config: &Config,
+    ) -> ProcessResult {
+        if key.release() || key.ctrl() || key.alt() || key.super_key() {
+            return ProcessResult::Noop;
+        }
+        let code = key.keycode();
+        if !(0x20..0x7f).contains(&code) {
+            return ProcessResult::Noop;
+        }
+        let Some(patterns) = config.get_map("recognizer/patterns") else {
+            return ProcessResult::Noop;
+        };
+        let Some(ch) = char::from_u32(code) else {
+            return ProcessResult::Noop;
+        };
+        let input = format!("{}{}", context.input(), ch);
+        for (_, value) in patterns.iter() {
+            let Some(value) = value.as_value().map(|value| value.to_string_value()) else {
+                continue;
+            };
+            let Ok(pattern) = Regex::new(&value) else {
+                continue;
+            };
+            if pattern.is_match(&input).unwrap_or(false)
+                && pattern
+                    .find(&input)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|m| m.end() == input.len())
+            {
+                context.push_input(&ch.to_string());
+                return ProcessResult::Accepted;
+            }
+        }
+        ProcessResult::Noop
+    }
+}
+
+/// `key_binder`：支持常用 `send`/`toggle`/`set_option`/`unset_option` 绑定。
+#[derive(Default)]
+pub struct KeyBinder;
+
+fn binding_condition_matches(when: &str, context: &mut Context) -> bool {
+    match when {
+        "composing" => !context.input().is_empty(),
+        "has_menu" | "paging" => context.menu().is_some(),
+        "predicting" => context
+            .menu_mut()
+            .and_then(|menu| menu.get_candidate_at(0))
+            .is_some_and(|candidate| candidate.candidate_type() == "prediction"),
+        "always" => true,
+        _ => false,
+    }
+}
+
+impl Processor for KeyBinder {
+    fn process_key(
+        &mut self,
+        key: &KeyEvent,
+        context: &mut Context,
+        config: &Config,
+    ) -> ProcessResult {
+        if key.release() {
+            return ProcessResult::Noop;
+        }
+        // C++ `redirecting_`：合成键回放时不再匹配绑定，避免递归。
+        if context.is_synthetic_key() {
+            return ProcessResult::Noop;
+        }
+        let Some(bindings) = config.get_list("key_binder/bindings") else {
+            return ProcessResult::Noop;
+        };
+        for item in bindings.iter() {
+            let Some(map) = item.as_map() else {
+                continue;
+            };
+            let Some(when) = map.get_value("when").map(|value| value.to_string_value()) else {
+                continue;
+            };
+            let Some(accept) = map.get_value("accept").map(|value| value.to_string_value()) else {
+                continue;
+            };
+            let mut expected = KeyEvent::default();
+            if !expected.parse(&accept) || expected != *key {
+                continue;
+            }
+            if !binding_condition_matches(&when, context) {
+                continue;
+            }
+            if let Some(send) = map.get_value("send").map(|value| value.to_string_value()) {
+                let mut single = KeyEvent::default();
+                if single.parse(&send) {
+                    context.push_synthetic_key(single, None);
+                    return ProcessResult::Accepted;
+                }
+                let mut sequence = KeySequence::new();
+                if sequence.parse(&send) && !sequence.is_empty() {
+                    for event in sequence.iter() {
+                        context.push_synthetic_key(*event, None);
+                    }
+                    return ProcessResult::Accepted;
+                }
+            }
+            if let Some(option) = map.get_value("toggle").map(|value| value.to_string_value()) {
+                let value = !context.get_option(&option);
+                context.set_option(&option, value);
+                return ProcessResult::Accepted;
+            }
+            if let Some(option) = map
+                .get_value("set_option")
+                .map(|value| value.to_string_value())
+            {
+                context.set_option(&option, true);
+                return ProcessResult::Accepted;
+            }
+            if let Some(option) = map
+                .get_value("unset_option")
+                .map(|value| value.to_string_value())
+            {
+                context.set_option(&option, false);
+                return ProcessResult::Accepted;
+            }
+        }
+        ProcessResult::Noop
+    }
+}
+
+/// `matcher`：按 `recognizer/patterns` 为完整输入打 tag。
+#[derive(Default)]
+pub struct Matcher;
+
+impl Segmentor for Matcher {
+    fn proceed(&mut self, segmentation: &mut Segmentation) -> bool {
+        let input = segmentation.input();
+        let start = segmentation.get_current_start_position();
+        if start >= input.len() {
+            return true;
+        }
+        let active = &input[start..];
+        // Config 在构造时不可得；由 Engine 通过 `with_config` 注入。
+        let _ = active;
+        true
+    }
+}
+
+/// 带配置的 matcher（Engine 的 Segmentor 工厂无法传 Config）。
+pub struct MatcherWithConfig {
+    patterns: Vec<(String, Regex)>,
+}
+
+impl MatcherWithConfig {
+    pub fn from_config(config: &Config) -> Self {
+        let mut patterns = Vec::new();
+        if let Some(map) = config.get_map("recognizer/patterns") {
+            for (tag, value) in map.iter() {
+                let Some(value) = value.as_value().map(|value| value.to_string_value()) else {
+                    continue;
+                };
+                if let Ok(regex) = Regex::new(&value) {
+                    patterns.push((tag.clone(), regex));
+                }
+            }
+        }
+        Self { patterns }
+    }
+}
+
+impl Segmentor for MatcherWithConfig {
+    fn proceed(&mut self, segmentation: &mut Segmentation) -> bool {
+        let input = segmentation.input().to_string();
+        let start = segmentation.get_current_start_position();
+        if start >= input.len() {
+            return true;
+        }
+        let active = &input[start..];
+        for (tag, pattern) in &self.patterns {
+            if let Ok(Some(found)) = pattern.find(active)
+                && found.start() == 0
+                && start + found.end() == input.len()
+            {
+                let mut segment = Segment::new(start, input.len());
+                segment.tags.insert(tag.clone());
+                segmentation.add_segment(segment);
+                break;
+            }
+        }
+        true
+    }
+}

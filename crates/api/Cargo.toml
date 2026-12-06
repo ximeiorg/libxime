@@ -1,0 +1,21 @@
+[package]
+name = "api"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+plugin-lua = { path = "../plugin-lua" }
+plugin-correction = { path = "../plugin-correction" }
+plugin-predict = { path = "../plugin-predict" }
+plugin-t9 = { path = "../plugin-t9" }
+plugin-octagram = { path = "../plugin-octagram" }
+gears = { path = "../gears" }
+storage = { path = "../storage" }
+config = { path = "../config" }
+dict = { path = "../dict" }
+regex = "1"
+algo = { path = "../algo" }
+engine = { path = "../engine" }
