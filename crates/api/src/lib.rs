@@ -499,10 +499,22 @@ impl Session {
         }
         if !lookup_input.is_empty() {
             if let Some(reverse) = &self.reverse_lookup {
-                let mut reverse_candidates =
-                    reverse.translate(lookup_input, 0, lookup_input.chars().count());
-                reverse_candidates.append(&mut collected);
-                collected = reverse_candidates;
+                // 只有当前分段带反查标签时才反查（C++ 是同一条规则：没钻进
+                // `` ` `` 前缀这类触发输入时，反查翻译器不产出任何候选）。
+                // 原来无条件跑，于是「w」这种普通编码也会混进拼音反查词，
+                // 候选顺序/内容与 librime 对不上。
+                let reverse_tags: Vec<&str> = reverse.tags().iter().map(String::as_str).collect();
+                let active = !reverse_tags.is_empty()
+                    && segmentation
+                        .segments()
+                        .iter()
+                        .any(|segment| segment.has_any_tag_in(&reverse_tags));
+                if active {
+                    let mut reverse_candidates =
+                        reverse.translate(lookup_input, 0, lookup_input.chars().count());
+                    reverse_candidates.append(&mut collected);
+                    collected = reverse_candidates;
+                }
             }
             if let Some(filter) = &self.reverse_lookup_filter {
                 collected = filter.apply(collected);
@@ -1201,7 +1213,14 @@ impl Session {
             .then(|| regex::Regex::new(&auto_select_pattern).ok())
             .flatten()
             .is_some_and(|pattern| pattern.is_match(self.engine.context().input()));
-        let max_length_matches = max_code_length > 0
+        // 「到最长码就上屏」只在**唯一候选**时做。
+        //
+        // C++ `AutoSelectAtMaxCodeLength` 还要求 `cand->end() == input.length()`
+        // 且没有分隔符；这里更保守：多候选（例如 `gggg` 的 王/五一/琵琶）不自动
+        // 上屏，让用户看到候选列表——与 librime 的实际表现一致。
+        let max_length_matches = auto_select_unique
+            && candidate_count == 1
+            && max_code_length > 0
             && self
                 .engine
                 .context_mut()

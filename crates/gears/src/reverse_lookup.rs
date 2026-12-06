@@ -21,6 +21,15 @@ pub struct ReverseLookup {
 }
 
 impl ReverseLookup {
+    /// 该反查翻译器挂在哪些 segment tag 上。
+    ///
+    /// 对应 C++ `ReverseLookupTranslator::Query` 的第一句
+    /// `if (!segment.HasTag(tag_)) return nullptr;`——没有触发标签（例如用户
+    /// 没打进 `` ` `` 前缀）时它根本不应该产出候选。
+    pub fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
     /// 读取 `reverse_lookup/*` 配置；缺省回退 `translator/dictionary`。
     pub fn from_config(config: &Config, data_dir: &Path) -> Option<Self> {
         let dictionary_name = config
