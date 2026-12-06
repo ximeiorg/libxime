@@ -23,7 +23,7 @@ use crate::dictionary::Dictionary;
 pub struct ScriptTranslator {
     /// 与其它会话共用同一份码表（见 `dictionary::open_shared`）。
     dictionary: Arc<Dictionary>,
-    prism: Prism<'static>,
+    prism: Arc<Prism<'static>>,
     initial_quality: f64,
     enable_completion: bool,
     strict_spelling: bool,
@@ -43,9 +43,7 @@ impl ScriptTranslator {
     pub fn open(table_path: &Path, prism_path: &Path) -> Result<Self, std::io::Error> {
         // 码表与镜像都走进程级缓存：多会话共享，不再每会话重复加载/泄漏一份。
         let dictionary = crate::dictionary::open_shared(table_path, prism_path)?;
-        let bytes = crate::dictionary::shared_prism_bytes(prism_path)?;
-        let prism =
-            Prism::from_bytes(bytes).map_err(|error| std::io::Error::other(error.to_string()))?;
+        let prism = crate::dictionary::open_shared_prism(prism_path)?;
         Ok(Self {
             dictionary,
             prism,

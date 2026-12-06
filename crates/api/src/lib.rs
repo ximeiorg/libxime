@@ -1582,6 +1582,11 @@ pub struct XimeApi {
     next_session_id: u64,
     sessions: BTreeMap<u64, Session>,
     user_dicts: BTreeMap<String, UserDictionary>,
+    /// 已经装好（码表音节表 + `.userdb` 全量）的用户词典名。
+    ///
+    /// 对齐 librime：用户词典是常驻对象，打开一次就复用；原来每次 `switch_schema`
+    /// 都 `load_from_leveldb` 全扫一遍 userdb，实测占切换耗时的一半以上。
+    loaded_user_dicts: BTreeSet<String>,
     user_config: BTreeMap<String, ConfigValue>,
     options: BTreeMap<String, bool>,
     data_dir: Option<std::path::PathBuf>,
@@ -1958,17 +1963,14 @@ impl XimeApi {
         });
         let loaded = schema_path
             .as_ref()
-            .and_then(|path| Self::load_schema_config(path).ok());
+            .and_then(|path| Self::load_schema_config_cached(path).ok());
         let data_dir = self.data_dir.clone();
         let user_dict_name = loaded
             .as_ref()
             .and_then(|config| config.get_string("translator/dictionary"));
-        let user_dict = user_dict_name.as_ref().map(|name| {
-            self.user_dicts
-                .entry(name.clone())
-                .or_default()
-                .shared_clone()
-        });
+        let user_dict = user_dict_name
+            .as_ref()
+            .map(|name| self.ensure_user_dict(name, data_dir.as_deref()));
         let correction_user = user_dict.as_ref().map(UserDictionary::shared_clone);
         let correction_freq_path = self.correction_freq_path.clone();
         let correction_channel_path = self.correction_channel_path.clone();
@@ -2213,11 +2215,8 @@ impl XimeApi {
                         {
                             let table = dir.join(format!("{dictionary}.table.bin"));
                             let prism = dir.join(format!("{dictionary}.prism.bin"));
-                            if let Ok(dict) = Dictionary::open(&table, &prism) {
-                                lua.set_dictionary(
-                                    std::sync::Arc::new(dict),
-                                    correction_user.clone(),
-                                );
+                            if let Ok(dict) = dict::dictionary::open_shared(&table, &prism) {
+                                lua.set_dictionary(dict, correction_user.clone());
                                 lua.set_data_dir(dir.clone());
                                 if let Some(path) = &lua_user_db_path {
                                     lua.set_user_db_path(path.clone());
@@ -2540,7 +2539,7 @@ impl XimeApi {
             {
                 let table = dir.join(format!("{dictionary}.table.bin"));
                 let prism = dir.join(format!("{dictionary}.prism.bin"));
-                if let Ok(dict) = Dictionary::open(&table, &prism) {
+                if let Ok(dict) = dict::dictionary::open_shared(&table, &prism) {
                     let config = session.engine.schema().config();
                     let patch_version = config.get_int("correction/patch_version").unwrap_or(0);
                     // C++ `correction_translator.cc:330-348`：patch_version < 2 时
@@ -2613,7 +2612,7 @@ impl XimeApi {
                     let mut freq = plugin_correction::geometry::FreqTable::new();
                     freq.load(&freq_path);
                     let mut translator = CorrectionTranslator::new(
-                        std::sync::Arc::new(dict),
+                        dict,
                         correction_user.clone(),
                         correction_config,
                         freq.loaded().then_some(freq),
@@ -2700,25 +2699,13 @@ impl XimeApi {
                     ));
                 }
             }
-            if let Some(mut user_dict) = user_dict {
-                if let (Some(dir), Some(name)) = (data_dir.as_ref(), user_dict_name.as_ref()) {
-                    let table_path = dir.join(format!("{name}.table.bin"));
-                    let prism_path = dir.join(format!("{name}.prism.bin"));
-                    if let Ok(dictionary) = Dictionary::open(&table_path, &prism_path) {
-                        let syllabary = (0..dictionary.table().num_syllables())
-                            .map(|id| dictionary.table().get_syllable_by_id(id as i32))
-                            .collect();
-                        user_dict.set_syllabary(syllabary);
-                    }
-                }
+            if let Some(user_dict) = user_dict {
+                // 词典内容由 `ensure_user_dict` 一次性装好（与 librime 的常驻用户
+                // 词典一致），这里只把句柄交给会话。
                 let db_path = data_dir
                     .as_ref()
                     .zip(user_dict_name.as_ref())
                     .map(|(dir, name)| dir.join(format!("{name}.userdb")));
-                if let Some(path) = db_path.as_ref().filter(|path| path.exists()) {
-                    let mut db = dict::user_db::LevelDbUserDb::new(path);
-                    user_dict.load_from_leveldb(&mut db);
-                }
                 match db_path {
                     Some(path) => session.attach_user_dict_with_path(user_dict, path),
                     None => session.attach_user_dict(user_dict),
@@ -2824,6 +2811,48 @@ impl XimeApi {
             Some(ConfigValue::Bool(value)) => Some(*value),
             _ => None,
         }
+    }
+
+    /// 解析并缓存方案配置。
+    ///
+    /// 对齐 librime 的 `Deployer::GetSchema()`：`Schema`（含解析好的 `Config`）由
+    /// 部署器持有、跨会话复用；原来每次 `switch_schema` 都重新读 YAML 并重放
+    /// `*.custom.yaml`，采样里 serde_saphyr 反序列化占了相当一块。
+    ///
+    /// 用文件 mtime + 长度做签名，文件被重写（重新部署）后自动失效。
+    pub fn load_schema_config_cached(schema_path: &Path) -> std::io::Result<config::Config> {
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<std::collections::HashMap<std::path::PathBuf, (u64, u64, config::Config)>>> =
+            OnceLock::new();
+
+        let signature = |path: &Path| -> Option<(u64, u64)> {
+            let meta = std::fs::metadata(path).ok()?;
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|delta| delta.as_secs())
+                .unwrap_or(0);
+            Some((mtime, meta.len()))
+        };
+        let Some((mtime, len)) = signature(schema_path) else {
+            // 文件都不在，交给原实现报错。
+            return Self::load_schema_config(schema_path);
+        };
+
+        let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        {
+            let cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((cached_mtime, cached_len, config)) = cache.get(schema_path) {
+                if (*cached_mtime, *cached_len) == (mtime, len) {
+                    return Ok(config.clone());
+                }
+            }
+        }
+        let config = Self::load_schema_config(schema_path)?;
+        let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.insert(schema_path.to_path_buf(), (mtime, len, config.clone()));
+        Ok(config)
     }
 
     pub fn load_schema_config(schema_path: &Path) -> std::io::Result<config::Config> {
@@ -3161,6 +3190,36 @@ impl XimeApi {
     pub fn load_user_dict_from_leveldb(&mut self, name: &str, path: impl AsRef<Path>) -> usize {
         let mut db = dict::user_db::LevelDbUserDb::new(path.as_ref()).with_name(name);
         self.user_dict(name).load_from_leveldb(&mut db)
+    }
+
+    /// 取（必要时装上）某本用户词典。
+    ///
+    /// 对齐 librime 的 `Schema`/`UserDictionary` 常驻模型：音节表与 `.userdb`
+    /// 只读一次，之后各会话 `shared_clone()` 共用；不再每次切方案重扫。
+    fn ensure_user_dict(&mut self, name: &str, data_dir: Option<&Path>) -> UserDictionary {
+        let already_loaded = self.loaded_user_dicts.contains(name);
+        let entry = self.user_dicts.entry(name.to_string()).or_default();
+        if already_loaded {
+            return entry.shared_clone();
+        }
+        if let Some(dir) = data_dir {
+            let table_path = dir.join(format!("{name}.table.bin"));
+            let prism_path = dir.join(format!("{name}.prism.bin"));
+            // 码表本身也走进程级共享（见 dict::dictionary::open_shared）。
+            if let Ok(dictionary) = dict::dictionary::open_shared(&table_path, &prism_path) {
+                let syllabary = (0..dictionary.table().num_syllables())
+                    .map(|id| dictionary.table().get_syllable_by_id(id as i32))
+                    .collect();
+                entry.set_syllabary(syllabary);
+            }
+            let db_path = dir.join(format!("{name}.userdb"));
+            if db_path.exists() {
+                let mut db = dict::user_db::LevelDbUserDb::new(&db_path);
+                entry.load_from_leveldb(&mut db);
+            }
+        }
+        self.loaded_user_dicts.insert(name.to_string());
+        entry.shared_clone()
     }
 
     fn recover_user_dicts(&self, dir: &Path) {

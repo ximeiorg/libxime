@@ -748,7 +748,7 @@ fn collect_dict_file(
 
 pub struct Dictionary {
     table: Table,
-    prism: Prism<'static>,
+    prism: Arc<Prism<'static>>,
 }
 
 /// 进程内共享的 `.prism.bin` 字节。
@@ -761,6 +761,30 @@ static PRISM_BYTES: OnceLock<Mutex<HashMap<PathBuf, &'static [u8]>>> = OnceLock:
 /// 进程内共享的字典（同一份码表只加载一次，多个会话共用）。
 static DICTIONARIES: OnceLock<Mutex<HashMap<(PathBuf, PathBuf), Arc<Dictionary>>>> =
     OnceLock::new();
+
+/// 进程内共享的 `Prism`。
+///
+/// `Darts::from_bytes` 会把整个双数组**拷贝**成 `Vec<u32>`（librime 是直接在
+/// mmap 上零拷贝查的）；每个会话各建一份 Prism 就是几十 MB。这里按文件共享，
+/// 与码表字典一样只解析一次。
+static PRISMS: OnceLock<Mutex<HashMap<PathBuf, Arc<Prism<'static>>>>> = OnceLock::new();
+
+/// 打开（或复用）进程级的 `Prism`。
+pub fn open_shared_prism(prism_path: &Path) -> Result<Arc<Prism<'static>>, std::io::Error> {
+    let cache = PRISMS.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(prism) = cache.get(prism_path) {
+            return Ok(Arc::clone(prism));
+        }
+    }
+    let bytes = shared_prism_bytes(prism_path)?;
+    let prism = Prism::from_bytes(bytes)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let prism = Arc::new(prism);
+    let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Ok(Arc::clone(cache.entry(prism_path.to_path_buf()).or_insert(prism)))
+}
 
 /// 读入（并缓存）码表镜像字节；同一个文件只泄漏一次。
 pub fn shared_prism_bytes(prism_path: &Path) -> Result<&'static [u8], std::io::Error> {
@@ -806,10 +830,8 @@ impl Dictionary {
     pub fn open(table_path: &Path, prism_path: &Path) -> Result<Self, std::io::Error> {
         let table =
             Table::load(table_path).map_err(|error| std::io::Error::other(error.to_string()))?;
-        // 镜像字节进程内共用：同一份 .prism.bin 只泄漏一次。
-        let prism_bytes = shared_prism_bytes(prism_path)?;
-        let prism = Prism::from_bytes(prism_bytes)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        // 镜像与解析结果都进程内共用（见 open_shared_prism）。
+        let prism = open_shared_prism(prism_path)?;
         Ok(Self { table, prism })
     }
 
