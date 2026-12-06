@@ -5,6 +5,7 @@
 //! 单层语义与 C++ 保持一致。
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub type CandidatePtr = Arc<dyn Candidate>;
@@ -388,11 +389,18 @@ pub fn compare_candidates(a: &dyn Candidate, b: &dyn Candidate) -> i32 {
 
 /// 对应 C++ `uniquifier.cc`：同文本候选合并为 `UniquifiedCandidate`，
 /// 保留首次出现的位置与类型，后续候选追加到其 items。
+/// 按候选文本去重，重复的合并成一个 `UniquifiedCandidate`。
+///
+/// 用 `HashMap<文本, 下标>` 定位重复项，**不要**两两比对：`result.iter().position(..)`
+/// 是 O(n²)，配合 `text()` 比较（里面还有 `to_string` 和虚调用），候选一多就是灾难。
+/// 实测在 macOS 输入法里，`set_input` 生成上万条候选时这一处会把主线程钉死几秒以上
+/// ——用户看到的就是「卡死」。C++ 版 librime 用的是 `set<text>`，同样是 O(n)。
 pub fn uniquify_candidates(candidates: Vec<CandidatePtr>) -> Vec<CandidatePtr> {
     let mut result: Vec<CandidatePtr> = Vec::new();
+    let mut positions: HashMap<String, usize> = HashMap::new();
     for candidate in candidates {
         let text = candidate.text().to_string();
-        if let Some(position) = result.iter().position(|existing| existing.text() == text) {
+        if let Some(&position) = positions.get(&text) {
             let existing = result[position].clone();
             let mut items = existing
                 .as_any()
@@ -402,6 +410,7 @@ pub fn uniquify_candidates(candidates: Vec<CandidatePtr>) -> Vec<CandidatePtr> {
             items.push(candidate);
             result[position] = Arc::new(UniquifiedCandidate::from_items(items, "uniquified"));
         } else {
+            positions.insert(text, result.len());
             result.push(candidate);
         }
     }
