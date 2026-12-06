@@ -61,8 +61,12 @@ def main() -> int:
         print(f"可选编码只有 {len(codes)} 条，少于要求的 {count}", file=sys.stderr)
         return 1
 
-    random.Random(SEED).shuffle(codes)
-    picked = sorted(codes[:count])
+    # 单字母编码（一级简码）永远纳入：它们只有 26 个，随机抽样很容易漏掉，
+    # 而恰恰是这类输入最容易暴露排序/补全差异（例如 `q` → 我）。
+    single = [code for code in codes if len(code) == 1]
+    pool = [code for code in codes if len(code) > 1]
+    random.Random(SEED).shuffle(pool)
+    picked = sorted(set(single) | set(pool[: max(0, count - len(single))]))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(picked) + "\n", encoding="utf-8")
     print(f"已抽样 {len(picked)} 条编码 → {out}")
