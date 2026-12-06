@@ -1439,21 +1439,27 @@ impl Session {
 static SYNC_DIRTY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static SYNC_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// 后台写手的句柄：`flush_user_dict` 要能等它退出，避免同进程两个 LevelDB 连接打架。
+static SYNC_WORKER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(None);
+
 fn schedule_user_dict_sync(
     user_dict: dict::user_dictionary::UserDictionary,
     path: std::path::PathBuf,
 ) {
     use std::sync::atomic::Ordering;
     SYNC_DIRTY.fetch_add(1, Ordering::SeqCst);
-    if SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+    let mut worker = SYNC_WORKER.lock().expect("sync worker");
+    if worker.is_some() {
         // 已经有写手在跑：它结束时会看到脏标记，自动补写一轮。
         return;
     }
-    std::thread::spawn(move || {
+    let handle = std::thread::spawn(move || {
         loop {
             let target = SYNC_DIRTY.load(Ordering::SeqCst);
             let mut db = dict::user_db::LevelDbUserDb::new(&path);
             user_dict.sync_to_leveldb(&mut db);
+            drop(db);
             if SYNC_DIRTY.load(Ordering::SeqCst) == target {
                 SYNC_RUNNING.store(false, Ordering::SeqCst);
                 // 收尾前再确认一次：刚落地的写入可能又置脏了。
@@ -1463,7 +1469,20 @@ fn schedule_user_dict_sync(
                 SYNC_RUNNING.store(true, Ordering::SeqCst);
             }
         }
+        // 写手退出后把自己从登记表里摘掉，下次写入重新拉起。
+        if let Ok(mut slot) = SYNC_WORKER.lock() {
+            *slot = None;
+        }
     });
+    *worker = Some(handle);
+}
+
+/// 等后台写手彻底退出（如有），保证接下来可以独占 LevelDB 连接。
+fn wait_user_dict_sync() {
+    let handle = SYNC_WORKER.lock().expect("sync worker").take();
+    if let Some(handle) = handle {
+        let _ = handle.join();
+    }
 }
 
 /// 把 `patch:` 节点应用到配置；`/+`、`+key` 追加，其余覆盖。
@@ -1932,6 +1951,8 @@ impl XimeApi {
     /// 正常情况下写盘由后台合并写手完成，按键不等 I/O；但「测试断言落盘结果」
     /// 和「进程退出前」需要确定性，所以留一个同步入口。
     pub fn flush_user_dict(&mut self, session_id: u64) -> bool {
+        // 先等后台写手退出：同一进程里两个 LevelDB 连接会抢 LOCK 文件。
+        wait_user_dict_sync();
         let Some(session) = self.session(session_id) else {
             return false;
         };

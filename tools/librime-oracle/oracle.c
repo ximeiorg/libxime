@@ -105,7 +105,7 @@ int main(int argc, char **argv) {
     typedef struct {
         char *code;
         char *commit;
-        char *candidates[5];
+        char *candidates[64];
         int candidate_count;
     } Result;
     Result *results = calloc((size_t)code_count, sizeof(Result));
@@ -130,9 +130,16 @@ int main(int argc, char **argv) {
         result->code = strdup(code);
         if (api->get_context(session, &ctx)) {
             int total = ctx.menu.num_candidates;
-            int page = total < 5 ? total : 5;
+            int limit = 5;
+            const char *page_env = getenv("ORACLE_PAGE");
+            if (page_env) limit = atoi(page_env);
+            if (limit > 64) limit = 64;
+            int page = total < limit ? total : limit;
             for (int c = 0; c < page; ++c)
-                result->candidates[c] = strdup(ctx.menu.candidates[c].text);
+                if (ctx.menu.candidates[c].comment)
+                    result->candidates[c] = strdup(ctx.menu.candidates[c].comment);
+                else
+                    result->candidates[c] = strdup(ctx.menu.candidates[c].text);
             result->candidate_count = page;
             api->free_context(&ctx);
         }
