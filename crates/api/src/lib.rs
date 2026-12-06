@@ -1122,12 +1122,23 @@ impl Session {
             self.clear_prediction();
             self.prediction_iteration = 0;
             if let Some(user_dict) = &mut self.user_dict {
-                for entry in &self.learned_entries {
-                    user_dict.update_entry(entry, -1);
-                }
-                if let Some(path) = &self.user_db_path {
-                    let mut db = dict::user_db::LevelDbUserDb::new(path);
-                    user_dict.sync_to_leveldb(&mut db);
+                // 只有这次上屏真的学过东西才需要回退 + 刷盘；没有学习记录时
+                // 原来也会整本同步一遍 LevelDB——实测退格一次 360ms，全是写盘。
+                if !self.learned_entries.is_empty() {
+                    for entry in &self.learned_entries {
+                        user_dict.update_entry(entry, -1);
+                    }
+                    if let Some(path) = &self.user_db_path {
+                        // 写盘异步化（librime 同样是后台刷盘）：拷一份内存态交给
+                        // 后台线程，退格键不必等 LevelDB 落盘。
+                        let snapshot = user_dict.shared_clone();
+                        let path = path.clone();
+                        std::thread::spawn(move || {
+                            let mut snapshot = snapshot;
+                            let mut db = dict::user_db::LevelDbUserDb::new(&path);
+                            snapshot.sync_to_leveldb(&mut db);
+                        });
+                    }
                 }
             }
         }
