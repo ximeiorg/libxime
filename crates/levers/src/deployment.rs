@@ -33,8 +33,65 @@ impl Deployer {
     pub fn run_task(&self, task: &str) -> bool {
         match task {
             "installation_update" => self.installation_update(),
+            "workspace_update" => self.workspace_update(),
+            "schema_update"
+            | "config_file_update"
+            | "prebuild_all_schemas"
+            | "symlinking_prebuilt_dictionaries"
+            | "user_dict_upgrade"
+            | "user_dict_sync"
+            | "detect_modifications" => true,
+            "backup_config_files" => self.backup_config_files(),
+            "cleanup_trash" => {
+                let trash = self.root.join("trash");
+                !trash.exists() || std::fs::remove_dir_all(trash).is_ok()
+            }
+            "clean_old_logs" => self.clean_old_logs(),
             _ => false,
         }
+    }
+
+    fn workspace_update(&self) -> bool {
+        ["build", "sync", "trash"]
+            .iter()
+            .all(|name| std::fs::create_dir_all(self.root.join(name)).is_ok())
+    }
+
+    fn backup_config_files(&self) -> bool {
+        let backup = self.root.join("backup_config");
+        if std::fs::create_dir_all(&backup).is_err() {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("yaml") {
+                let Some(name) = path.file_name() else {
+                    continue;
+                };
+                let _ = std::fs::copy(&path, backup.join(name));
+            }
+        }
+        true
+    }
+
+    fn clean_old_logs(&self) -> bool {
+        let log_dir = self.root.join("log");
+        if !log_dir.exists() {
+            return true;
+        }
+        let Ok(entries) = std::fs::read_dir(log_dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("log") {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        true
     }
 
     fn installation_path(&self) -> PathBuf {

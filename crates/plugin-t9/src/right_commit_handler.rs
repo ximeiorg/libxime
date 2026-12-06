@@ -5,7 +5,6 @@
 use crate::buffer::T9Buffer;
 use crate::pinyin_map::first_syllable_options;
 use crate::state_machine::{T9State, T9StateMachine};
-use crate::syllable_alignment::SyllableAlignment;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RouteType {
@@ -524,11 +523,12 @@ impl T9RightCommitHandler {
         }
         let consumed = if rime_consumed_digits >= 0 {
             (rime_consumed_digits as usize).min(unassigned_len)
-        } else if let Some(candidate_pinyin) = candidate_pinyin {
-            let alignment = SyllableAlignment::from_candidate_pinyin(Some(candidate_pinyin));
-            alignment
-                .align_with_buffer(&context.input_buffer)
-                .unassigned_consumed
+        } else if let Some(_candidate_pinyin) = candidate_pinyin {
+            crate::digit_segment_strategy::compute_consumed_count(
+                &context.input_buffer,
+                candidate_pinyin,
+                rime_consumed_digits,
+            ) as usize
         } else {
             first_syllable_options(context.input_buffer.unassigned(), 1)
                 .first()

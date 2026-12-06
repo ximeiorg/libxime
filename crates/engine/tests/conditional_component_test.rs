@@ -310,7 +310,11 @@ fn unknown_condition_key_does_not_enable_component() {
 struct CountingSegmentor;
 
 impl engine::segmentor::Segmentor for CountingSegmentor {
-    fn proceed(&mut self, _segmentation: &mut engine::segmentation::Segmentation) -> bool {
+    fn proceed(
+        &mut self,
+        _segmentation: &mut engine::segmentation::Segmentation,
+        _context: &engine::context::Context,
+    ) -> bool {
         CALLS.fetch_add(1, Ordering::SeqCst);
         true
     }
@@ -348,7 +352,11 @@ fn segmentor_can_be_skipped_by_option() {
 struct TestAbcSegmentor;
 
 impl engine::segmentor::Segmentor for TestAbcSegmentor {
-    fn proceed(&mut self, segmentation: &mut engine::segmentation::Segmentation) -> bool {
+    fn proceed(
+        &mut self,
+        segmentation: &mut engine::segmentation::Segmentation,
+        _context: &engine::context::Context,
+    ) -> bool {
         let input = segmentation.input().to_string();
         if !input.is_empty() {
             segmentation.add_segment(engine::segmentation::Segment::new(0, input.len()));

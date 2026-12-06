@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+dict = { path = "../dict" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 config = { path = "../config" }
 engine = { path = "../engine" }

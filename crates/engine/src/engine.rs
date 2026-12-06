@@ -170,15 +170,42 @@ impl Engine {
         self.context.set_input(input);
         let mut segmentation = Segmentation::new();
         segmentation.reset(self.context.input());
-        for spec in &self.segmentors {
-            if !condition_matches(spec.when.as_ref(), &self.context) {
-                continue;
+        // C++ `ConcreteEngine::CalculateSegmentation` 的多轮循环。
+        while !segmentation.has_finished_segmentation() {
+            let start_pos = segmentation.get_current_start_position();
+            for spec in &self.segmentors {
+                if !condition_matches(spec.when.as_ref(), &self.context) {
+                    continue;
+                }
+                let Some(factory) = self.segmentor_factories.get(&spec.name) else {
+                    continue;
+                };
+                let mut segmentor = factory();
+                if !segmentor.proceed(&mut segmentation, &self.context) {
+                    break;
+                }
             }
-            let Some(factory) = self.segmentor_factories.get(&spec.name) else {
-                continue;
-            };
-            let mut segmentor = factory();
-            segmentor.proceed(&mut segmentation);
+            if start_pos == segmentation.get_current_end_position() {
+                break;
+            }
+            if start_pos >= self.context.caret_pos() {
+                break;
+            }
+            if !segmentation.has_finished_segmentation() {
+                segmentation.forward();
+            }
+        }
+        if segmentation
+            .back()
+            .is_some_and(|segment| !segment.has_tag("placeholder"))
+        {
+            segmentation.trim();
+        }
+        if segmentation
+            .back()
+            .is_some_and(|segment| segment.status >= crate::segmentation::SegmentStatus::Selected)
+        {
+            segmentation.forward();
         }
         let input = self.context.input().to_string();
         let mut translations: Vec<Box<dyn Translation>> = Vec::new();

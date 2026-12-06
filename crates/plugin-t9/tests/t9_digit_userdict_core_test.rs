@@ -283,3 +283,27 @@ fn storage_text_roundtrip() {
     assert_eq!(other.import_storage(&text), 1);
     assert_eq!(other.export_storage(), text);
 }
+
+#[test]
+fn leveldb_digit_userdict_persists() {
+    use plugin_t9::digit_userdict::T9DigitUserDict;
+    let dir = std::env::temp_dir().join(format!("xime-t9-userdb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t9_digit_user.userdb");
+    let mut dict = T9DigitUserDict::new(&path);
+    dict.set_path(&path);
+    assert!(dict.memorize("546", "ji", "ji"));
+    assert!(!dict.lookup("546", 10).is_empty());
+    dict.compact();
+    drop(dict);
+
+    let mut reopened = T9DigitUserDict::new(&path);
+    reopened.set_path(&path);
+    let entries = reopened.lookup("546", 10);
+    assert!(
+        entries.iter().any(|entry| entry.text == "ji"),
+        "{entries:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -8,4 +8,8 @@ ferrous-opencc = "0.4"
 engine = { path = "../engine" }
 algo = { path = "../algo" }
 config = { path = "../config" }
+dict = { path = "../dict" }
+storage = { path = "../storage" }
 fancy-regex = "0.16"
+
+regex = "1"

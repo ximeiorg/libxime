@@ -29,6 +29,13 @@ pub struct XimeContext {
     pub highlighted_candidate: usize,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryTranslatorConfig {
+    pub input: String,
+    pub size: usize,
+    pub quality: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitRecord {
     pub text: String,
@@ -83,6 +90,18 @@ pub struct Session {
     /// `engine/filters` 声明 `t9_filter` 时转换候选 preedit。
     t9_filter: bool,
     t9_display_original_preedit: bool,
+    reverse_lookup: Option<gears::reverse_lookup::ReverseLookup>,
+    reverse_lookup_filter: Option<gears::reverse_lookup::ReverseLookupFilter>,
+    charset_filter: bool,
+    single_char_filter: bool,
+    history_translator: Option<HistoryTranslatorConfig>,
+    echo_translator: bool,
+    switch_translator: bool,
+    schema_list_translator: bool,
+    schema_list: Vec<(String, String)>,
+    enable_encoder: bool,
+    encode_commit_history: bool,
+    max_encode_phrase_length: usize,
 }
 
 impl Session {
@@ -235,6 +254,87 @@ impl Session {
             })
             .map(|(index, _)| index)
             .collect();
+        if self.schema_list_translator && input.is_empty() && !self.schema_list.is_empty() {
+            let mut schemas: Vec<engine::candidate::CandidatePtr> = Vec::new();
+            for (id, name) in &self.schema_list {
+                schemas.push(std::sync::Arc::new(
+                    engine::candidate::SimpleCandidate::new("schema", 0, 0, name.clone())
+                        .with_code(id.clone())
+                        .with_comment(if *id == self.schema_id {
+                            "✓".to_string()
+                        } else {
+                            String::new()
+                        }),
+                ));
+            }
+            schemas.append(&mut collected);
+            collected = schemas;
+        }
+        if self.switch_translator {
+            let config = self.engine.schema().config().clone();
+            let mut switches: Vec<engine::candidate::CandidatePtr> = Vec::new();
+            if let Some(list) = config.get_list("switches") {
+                for item in list.iter() {
+                    let Some(map) = item.as_map() else {
+                        continue;
+                    };
+                    let Some(name) = map.get_value("name").map(|value| value.to_string_value())
+                    else {
+                        let options = map.get("options").and_then(config::ConfigItem::as_list);
+                        if let Some(options) = options {
+                            for option in options.iter() {
+                                let Some(option) =
+                                    option.as_value().map(|value| value.to_string_value())
+                                else {
+                                    continue;
+                                };
+                                let enabled = self.engine.context().get_option(&option);
+                                switches.push(std::sync::Arc::new(
+                                    engine::candidate::SimpleCandidate::new(
+                                        "switch",
+                                        0,
+                                        0,
+                                        option.clone(),
+                                    )
+                                    .with_code(option)
+                                    .with_comment(if enabled { "✓" } else { "" }),
+                                ));
+                            }
+                        }
+                        continue;
+                    };
+                    let states = map
+                        .get("states")
+                        .and_then(config::ConfigItem::as_list)
+                        .map(|states| {
+                            states
+                                .iter()
+                                .filter_map(|item| {
+                                    item.as_value().map(|value| value.to_string_value())
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    let current = self.engine.context().get_option(&name);
+                    let index = usize::from(current).min(states.len().saturating_sub(1));
+                    let text = states.get(index).cloned().unwrap_or_else(|| name.clone());
+                    let next = states.get(1 - index).cloned().unwrap_or_default();
+                    switches.push(std::sync::Arc::new(
+                        engine::candidate::SimpleCandidate::new("switch", 0, 0, text)
+                            .with_code(name)
+                            .with_comment(if next.is_empty() {
+                                String::new()
+                            } else {
+                                format!("→ {next}")
+                            }),
+                    ));
+                }
+            }
+            if !switches.is_empty() {
+                switches.append(&mut collected);
+                collected = switches;
+            }
+        }
         for translator in &mut self.translators {
             if let Some(mut translation) =
                 Translator::translate(translator, &translator_input, &segmentation)
@@ -255,6 +355,31 @@ impl Session {
                     translation.next();
                 }
             }
+        }
+        if let Some(history) = &self.history_translator
+            && !history.input.is_empty()
+            && history.input == lookup_input
+        {
+            let mut history_candidates: Vec<engine::candidate::CandidatePtr> = Vec::new();
+            for record in self.commit_history.iter().rev() {
+                if record.commit_type == "thru" {
+                    continue;
+                }
+                history_candidates.push(std::sync::Arc::new(
+                    engine::candidate::SimpleCandidate::new(
+                        &record.commit_type,
+                        0,
+                        lookup_input.chars().count(),
+                        record.text.clone(),
+                    )
+                    .with_quality(history.quality),
+                ));
+                if history_candidates.len() >= history.size {
+                    break;
+                }
+            }
+            history_candidates.append(&mut collected);
+            collected = history_candidates;
         }
         let user_dict_allowed = self
             .translators
@@ -312,10 +437,27 @@ impl Session {
             }
         }
         if let Some((text, weight)) = self.sentence_candidate(lookup_input) {
-            collected.push(std::sync::Arc::new(
+            let sentence = std::sync::Arc::new(
                 engine::candidate::SimpleCandidate::new("sentence", 0, lookup_input.len(), text)
                     .with_quality(weight),
-            ));
+            );
+            collected.push(sentence);
+        }
+        if self
+            .engine
+            .schema()
+            .config()
+            .get_bool("translator/sentence_over_completion")
+            .unwrap_or(false)
+            && collected
+                .first()
+                .is_some_and(|candidate| candidate.candidate_type() == "completion")
+            && let Some(index) = collected
+                .iter()
+                .position(|candidate| candidate.candidate_type() == "sentence")
+        {
+            let sentence = collected.remove(index);
+            collected.insert(0, sentence);
         }
         for translator in &mut self.lua_translators {
             let segmentation = engine::segmentation::Segmentation::default();
@@ -355,6 +497,45 @@ impl Session {
                 .with_preedit(candidate.preedit);
                 collected.insert(insert_at + offset, std::sync::Arc::new(cand));
             }
+        }
+        if !lookup_input.is_empty() {
+            if let Some(reverse) = &self.reverse_lookup {
+                let mut reverse_candidates =
+                    reverse.translate(lookup_input, 0, lookup_input.chars().count());
+                reverse_candidates.append(&mut collected);
+                collected = reverse_candidates;
+            }
+            if let Some(filter) = &self.reverse_lookup_filter {
+                collected = filter.apply(collected);
+            }
+        }
+        if self
+            .engine
+            .schema()
+            .config()
+            .get_bool("translator/contextual_suggestions")
+            .unwrap_or(false)
+            && let Some(grammar) = &self.grammar
+        {
+            let preceding = self.last_committed.clone().unwrap_or_default();
+            collected = rerank_contextual(collected, grammar, &preceding);
+        }
+        if self.charset_filter && !self.engine.context().get_option("extended_charset") {
+            collected = gears::charset_filter::filter_candidates(collected);
+        }
+        if self.single_char_filter {
+            collected = gears::single_char_filter::reorder(collected);
+        }
+        if self.echo_translator && collected.is_empty() && !lookup_input.is_empty() {
+            collected.push(std::sync::Arc::new(
+                engine::candidate::SimpleCandidate::new(
+                    "raw",
+                    0,
+                    lookup_input.chars().count(),
+                    lookup_input.to_string(),
+                )
+                .with_quality(-100.0),
+            ));
         }
         if self.t9_filter {
             collected = collected
@@ -741,10 +922,76 @@ impl Session {
     }
 
     /// C++ `Memory::Memorize`：按键选词与 API 选词共用同一学习入口。
+    /// 对应 C++ `TableTranslator::Memorize` 的 `encode_commit_history`。
+    fn encode_commit_history(&mut self) {
+        if !self.enable_encoder || !self.encode_commit_history {
+            return;
+        }
+        let max_length = if self.max_encode_phrase_length == 0 {
+            usize::MAX
+        } else {
+            self.max_encode_phrase_length
+        };
+        let records: Vec<CommitRecord> = self.commit_history.clone();
+        let mut iter = records.iter().rev().peekable();
+        if iter
+            .peek()
+            .is_some_and(|record| record.commit_type == "punct")
+        {
+            iter.next();
+        }
+        let mut phrase = String::new();
+        for record in iter {
+            if !matches!(
+                record.commit_type.as_str(),
+                "table" | "user_table" | "sentence" | "uniquified"
+            ) {
+                break;
+            }
+            if phrase.is_empty() {
+                phrase = record.text.clone();
+                continue;
+            }
+            phrase = format!("{}{}", record.text, phrase);
+            if phrase.chars().count() > max_length {
+                break;
+            }
+            let Some(reverse) = &self.reverse else {
+                continue;
+            };
+            let Some(reverse_code) = reverse.lookup(&phrase) else {
+                continue;
+            };
+            let entry = dict::user_dictionary::DictEntry {
+                text: phrase.clone(),
+                custom_code: reverse_code,
+                ..dict::user_dictionary::DictEntry::default()
+            };
+            if let Some(user_dict) = &mut self.user_dict {
+                user_dict.update_entry_with_prefix(&entry, 0, "\x7fenc\x1f");
+            }
+        }
+    }
+
     fn learn_selected_entry(&mut self, text: &str, code: Option<&str>, candidate_type: &str) {
         if !self.user_dict_enabled || candidate_type == "prediction" || candidate_type == "sentence"
         {
             return;
+        }
+        if self.enable_encoder
+            && text.chars().count() > 1
+            && code.is_none()
+            && let Some(reverse) = &self.reverse
+            && let Some(reverse_code) = reverse.lookup(text)
+        {
+            let entry = dict::user_dictionary::DictEntry {
+                text: text.to_string(),
+                custom_code: reverse_code,
+                ..dict::user_dictionary::DictEntry::default()
+            };
+            if let Some(user_dict) = &mut self.user_dict {
+                user_dict.update_entry_with_prefix(&entry, 1, "\x7fenc\x1f");
+            }
         }
         let Some(code) = code.filter(|code| !code.is_empty()) else {
             return;
@@ -777,6 +1024,16 @@ impl Session {
         let text = candidate.text().to_string();
         let candidate_code = candidate.code().map(str::to_string);
         let candidate_type = candidate.candidate_type().to_string();
+        if candidate_type == "switch"
+            && let Some(option) = candidate.code().map(str::to_string)
+        {
+            let enabled = self.engine.context().get_option(&option);
+            self.engine.context_mut().set_option(&option, !enabled);
+            self.option_state.insert(option, !enabled);
+            self.page_no = 0;
+            self.engine.set_input("");
+            return true;
+        }
         self.engine.context_mut().notify_select();
         self.learn_selected_entry(&text, candidate_code.as_deref(), &candidate_type);
         self.run_lua_select();
@@ -1066,6 +1323,7 @@ impl Session {
         self.last_commit_type = Some(commit_type.to_string());
         self.engine.context_mut().notify_commit();
         self.push_commit_history(text, commit_type);
+        self.encode_commit_history();
         self.run_lua_memorize(text);
         self.refresh_prediction();
     }
@@ -1303,6 +1561,12 @@ fn standard_engine() -> Engine {
         "key_binder",
         Arc::new(|| Box::new(gears::KeyBinder) as Box<dyn engine::processor::Processor>),
     );
+    engine.register_processor(
+        "shape",
+        Arc::new(|| {
+            Box::new(gears::shape::ShapeProcessor) as Box<dyn engine::processor::Processor>
+        }),
+    );
     engine.apply_schema();
     engine
 }
@@ -1362,6 +1626,18 @@ impl XimeApi {
                 t9_date: None,
                 t9_filter: false,
                 t9_display_original_preedit: false,
+                reverse_lookup: None,
+                reverse_lookup_filter: None,
+                charset_filter: false,
+                single_char_filter: false,
+                history_translator: None,
+                echo_translator: false,
+                switch_translator: false,
+                schema_list_translator: false,
+                schema_list: Vec::new(),
+                enable_encoder: false,
+                encode_commit_history: false,
+                max_encode_phrase_length: 0,
             },
         );
         // C++ session options 默认全关；`set_option` 只作用于已存在的 session。
@@ -1578,6 +1854,19 @@ impl XimeApi {
     }
 
     pub fn select_candidate(&mut self, session_id: u64, index: usize) -> bool {
+        let schema = self.session(session_id).and_then(|session| {
+            let candidate = session
+                .engine
+                .context_mut()
+                .menu_mut()
+                .and_then(|menu| menu.get_candidate_at(index))?;
+            (candidate.candidate_type() == "schema")
+                .then(|| candidate.code().map(str::to_string))
+                .flatten()
+        });
+        if let Some(schema_id) = schema {
+            return self.switch_schema(session_id, &schema_id);
+        }
         self.session(session_id)
             .is_some_and(|session| session.select_candidate(index))
     }
@@ -1677,9 +1966,31 @@ impl XimeApi {
         let correction_user = user_dict.as_ref().map(UserDictionary::shared_clone);
         let correction_freq_path = self.correction_freq_path.clone();
         let correction_channel_path = self.correction_channel_path.clone();
+        let schema_list: Vec<(String, String)> = data_dir.as_ref().map_or_else(Vec::new, |dir| {
+            let mut list = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                        continue;
+                    };
+                    let Some(id) = name.strip_suffix(".schema.yaml") else {
+                        continue;
+                    };
+                    let display = config::Config::load_from_file(&path)
+                        .ok()
+                        .and_then(|config| config.get_string("schema/name"))
+                        .unwrap_or_else(|| id.to_string());
+                    list.push((id.to_string(), display));
+                }
+            }
+            list.sort();
+            list
+        });
         self.session(session_id).is_some_and(|session| {
             session.engine.context_mut().clear_unhandled_key_notifier();
             session.switch_schema(schema_id);
+            session.schema_list = schema_list.clone();
             // C++ 切换 schema 会重建 Engine/Context，选项回到默认关闭。
             session.engine.context_mut().clear_options();
             session.option_state.clear();
@@ -1696,6 +2007,16 @@ impl XimeApi {
                     .get_bool("t9/isDisplayOriginalPreedit")
                     .unwrap_or(false);
                 let translators = config.get_list("engine/translators");
+                session.enable_encoder = config
+                    .get_bool("translator/enable_encoder")
+                    .unwrap_or(false);
+                session.encode_commit_history = config
+                    .get_bool("translator/encode_commit_history")
+                    .unwrap_or(false);
+                session.max_encode_phrase_length = config
+                    .get_int("translator/max_phrase_length")
+                    .unwrap_or(0)
+                    .max(0) as usize;
                 session.table_translator = translators.is_some_and(|list| {
                     list.iter().any(|item| {
                         item.as_value()
@@ -1703,6 +2024,42 @@ impl XimeApi {
                             .is_some_and(|name| name == "table_translator")
                     })
                 });
+                session.schema_list_translator = translators.is_some_and(|list| {
+                    list.iter().any(|item| {
+                        item.as_value()
+                            .and_then(|value| value.as_str())
+                            .is_some_and(|name| name == "schema_list_translator")
+                    })
+                });
+                session.switch_translator = translators.is_some_and(|list| {
+                    list.iter().any(|item| {
+                        item.as_value()
+                            .and_then(|value| value.as_str())
+                            .is_some_and(|name| name == "switch_translator")
+                    })
+                });
+                session.echo_translator = translators.is_some_and(|list| {
+                    list.iter().any(|item| {
+                        item.as_value()
+                            .and_then(|value| value.as_str())
+                            .is_some_and(|name| name == "echo_translator")
+                    })
+                });
+                session.history_translator = translators
+                    .is_some_and(|list| {
+                        list.iter().any(|item| {
+                            item.as_value()
+                                .and_then(|value| value.as_str())
+                                .is_some_and(|name| name == "history_translator")
+                        })
+                    })
+                    .then(|| HistoryTranslatorConfig {
+                        input: config.get_string("history/input").unwrap_or_default(),
+                        size: config.get_int("history/size").unwrap_or(1).max(1) as usize,
+                        quality: config
+                            .get_double("history/initial_quality")
+                            .unwrap_or(1000.0),
+                    });
                 session.t9_date = translators
                     .is_some_and(|list| {
                         list.iter().any(|item| {
@@ -1716,6 +2073,45 @@ impl XimeApi {
                     });
                 *session.engine.schema_mut().config_mut() = config;
                 session.engine.apply_schema();
+                let reverse_translator = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/translators")
+                    .is_some_and(|list| {
+                        list.iter().any(|item| {
+                            item.as_value()
+                                .and_then(|value| value.as_str())
+                                .is_some_and(|name| name == "reverse_lookup_translator")
+                        })
+                    });
+                let reverse_filter = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/filters")
+                    .is_some_and(|list| {
+                        list.iter().any(|item| {
+                            item.as_value()
+                                .and_then(|value| value.as_str())
+                                .is_some_and(|name| name == "reverse_lookup_filter")
+                        })
+                    });
+                if let Some(dir) = data_dir.as_ref() {
+                    if reverse_translator {
+                        session.reverse_lookup = gears::reverse_lookup::ReverseLookup::from_config(
+                            session.engine.schema().config(),
+                            dir,
+                        );
+                    }
+                    if reverse_filter {
+                        session.reverse_lookup_filter =
+                            gears::reverse_lookup::ReverseLookupFilter::from_config(
+                                session.engine.schema().config(),
+                                dir,
+                            );
+                    }
+                }
                 Self::apply_schema_switches(session);
                 plugin_t9::processor::reset_shared_state();
                 session.ascii_switch_enabled = session
@@ -1869,6 +2265,43 @@ impl XimeApi {
                         }),
                     );
                 }
+                if segmentor_names.iter().any(|name| name == "ascii_segmentor") {
+                    session.engine.register_segmentor(
+                        "ascii_segmentor",
+                        std::sync::Arc::new(|| Box::new(engine::segmentor::AsciiSegmentor)),
+                    );
+                }
+                if segmentor_names
+                    .iter()
+                    .any(|name| name == "fallback_segmentor")
+                {
+                    session.engine.register_segmentor(
+                        "fallback_segmentor",
+                        std::sync::Arc::new(|| Box::new(engine::segmentor::FallbackSegmentor)),
+                    );
+                }
+                let affix_segmentors: Vec<String> = segmentor_names
+                    .iter()
+                    .filter(|name| {
+                        *name == "affix_segmentor" || name.starts_with("affix_segmentor@")
+                    })
+                    .cloned()
+                    .collect();
+                for name in affix_segmentors {
+                    let namespace = name
+                        .strip_prefix("affix_segmentor@")
+                        .unwrap_or("affix_segmentor")
+                        .to_string();
+                    let config = session.engine.schema().config().clone();
+                    session.engine.register_segmentor(
+                        name,
+                        std::sync::Arc::new(move || {
+                            Box::new(engine::segmentor::AffixSegmentor::from_config(
+                                &config, &namespace,
+                            ))
+                        }),
+                    );
+                }
                 if segmentor_names.iter().any(|name| name == "matcher") {
                     let schema_config = session.engine.schema().config().clone();
                     session.engine.register_segmentor(
@@ -1981,6 +2414,15 @@ impl XimeApi {
                             .collect()
                     })
                     .unwrap_or_default();
+                session.charset_filter = filter_names.iter().any(|name| name == "charset_filter")
+                    || session
+                        .engine
+                        .schema()
+                        .config()
+                        .get_bool("translator/enable_charset_filter")
+                        .unwrap_or(false);
+                session.single_char_filter =
+                    filter_names.iter().any(|name| name == "single_char_filter");
                 for name in filter_names {
                     if let Some(option) = name.strip_prefix("simplifier@") {
                         let key = format!("{option}/opencc_config");
@@ -2293,6 +2735,14 @@ impl XimeApi {
     pub fn schema_string(&mut self, session_id: u64, key: &str) -> Option<String> {
         self.session(session_id)
             .and_then(|session| session.engine.schema().config().get_string(key))
+    }
+
+    pub fn commit_text_typed(&mut self, session_id: u64, text: &str, commit_type: &str) -> bool {
+        let Some(session) = self.session(session_id) else {
+            return false;
+        };
+        session.commit_text_typed(text, commit_type);
+        true
     }
 
     pub fn commit_text(&mut self, session_id: u64, text: &str) -> bool {
@@ -2695,6 +3145,100 @@ impl XimeApi {
         self.user_dict(name).load_from_leveldb(&mut db)
     }
 
+    fn recover_user_dicts(&self, dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("userdb") {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let mut db = dict::user_db::LevelDbUserDb::new(&path).with_name(name);
+            if !db.open() {
+                let _ = db.remove();
+                if !db.open() {
+                    continue;
+                }
+            }
+            let has_records = db
+                .query_all()
+                .iter()
+                .any(|(key, _)| !key.starts_with('\u{1}') && !key.starts_with('/'));
+            if has_records {
+                continue;
+            }
+            let backup = dir
+                .join("sync")
+                .join("user_dict")
+                .join(format!("{name}.userdb.txt"));
+            let Ok(text) = std::fs::read_to_string(backup) else {
+                continue;
+            };
+            let mut dict = dict::user_dictionary::UserDictionary::new();
+            dict.import_tsv(&text);
+            dict.sync_to_leveldb(&mut db);
+        }
+    }
+
+    /// 对应 C++ `Deployer::RunTask` 的最小任务集。
+    pub fn run_task(&mut self, name: &str) -> bool {
+        let Some(dir) = self.data_dir.clone() else {
+            return false;
+        };
+        match name {
+            "prebuild" | "prebuild_all_schemas" => self.deploy(&dir).is_ok(),
+            "user_dict_sync" => true,
+            "user_dict_recovery" | "user_dict_upgrade" => {
+                self.recover_user_dicts(&dir);
+                true
+            }
+            "cleanup_trash" => {
+                let trash = dir.join("trash");
+                !trash.exists() || std::fs::remove_dir_all(trash).is_ok()
+            }
+            "clean_old_logs" => {
+                let log_dir = dir.join("log");
+                if !log_dir.exists() {
+                    return true;
+                }
+                let Ok(entries) = std::fs::read_dir(log_dir) else {
+                    return false;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|ext| ext.to_str()) == Some("log") {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+                true
+            }
+            "backup_config_files" => {
+                let backup = dir.join("backup_config");
+                if std::fs::create_dir_all(&backup).is_err() {
+                    return false;
+                }
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    return false;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|ext| ext.to_str()) == Some("yaml") {
+                        let Some(file_name) = path.file_name() else {
+                            continue;
+                        };
+                        let _ = std::fs::copy(&path, backup.join(file_name));
+                    }
+                }
+                true
+            }
+            other => levers::Deployer::new(&dir).run_task(other),
+        }
+    }
+
     pub fn read_user_dict_text(&mut self, name: &str) -> String {
         self.user_dict(name).export_text()
     }
@@ -2751,3 +3295,40 @@ impl XimeApi {
 
 pub mod c_api;
 pub mod c_api_table;
+
+pub mod c_api_levers;
+
+/// C++ `ContextualTranslation` 的近似：按 (end,type) 分组，用 grammar 重排。
+pub fn rerank_contextual(
+    candidates: Vec<engine::candidate::CandidatePtr>,
+    grammar: &dyn engine::poet::Grammar,
+    preceding: &str,
+) -> Vec<engine::candidate::CandidatePtr> {
+    let mut result: Vec<engine::candidate::CandidatePtr> = Vec::new();
+    let mut group: Vec<engine::candidate::CandidatePtr> = Vec::new();
+    let mut group_key: Option<(usize, String)> = None;
+    let flush = |group: &mut Vec<engine::candidate::CandidatePtr>,
+                 result: &mut Vec<engine::candidate::CandidatePtr>| {
+        if group.is_empty() {
+            return;
+        }
+        group.sort_by(|left, right| {
+            let left_score = grammar.query(preceding, left.text(), true);
+            let right_score = grammar.query(preceding, right.text(), true);
+            right_score
+                .partial_cmp(&left_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        result.append(group);
+    };
+    for candidate in candidates {
+        let key = (candidate.end(), candidate.candidate_type().to_string());
+        if group_key.as_ref().is_some_and(|current| *current != key) {
+            flush(&mut group, &mut result);
+        }
+        group_key = Some(key);
+        group.push(candidate);
+    }
+    flush(&mut group, &mut result);
+    result
+}

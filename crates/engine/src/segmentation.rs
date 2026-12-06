@@ -223,6 +223,18 @@ impl Segmentation {
         self.segments.last().map_or(0, |s| s.end) >= self.input.len()
     }
 
+    pub fn back(&self) -> Option<&Segment> {
+        self.segments.last()
+    }
+
+    pub fn back_mut(&mut self) -> Option<&mut Segment> {
+        self.segments.last_mut()
+    }
+
+    pub fn pop_back(&mut self) -> Option<Segment> {
+        self.segments.pop()
+    }
+
     pub fn get_current_start_position(&self) -> usize {
         self.segments.last().map_or(0, |s| s.start)
     }

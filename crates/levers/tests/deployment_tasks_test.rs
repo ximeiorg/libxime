@@ -97,3 +97,22 @@ fn custom_settings_bool() {
     assert_eq!(settings.get_bool("test_key"), Some(true));
     settings.destroy();
 }
+
+#[test]
+fn workspace_backup_and_cleanup_tasks() {
+    let root = root("tasks");
+    std::fs::write(root.join("default.yaml"), "config_version: 1\n").unwrap();
+    std::fs::create_dir_all(root.join("trash")).unwrap();
+    std::fs::write(root.join("trash/old"), "x").unwrap();
+    let deployer = Deployer::new(&root);
+    assert!(deployer.run_task("workspace_update"));
+    assert!(root.join("build").is_dir());
+    assert!(root.join("sync").is_dir());
+    assert!(deployer.run_task("backup_config_files"));
+    assert!(root.join("backup_config/default.yaml").is_file());
+    assert!(deployer.run_task("cleanup_trash"));
+    assert!(!root.join("trash").exists());
+    assert!(deployer.run_task("schema_update"));
+    assert!(!deployer.run_task("unknown-task"));
+    let _ = std::fs::remove_dir_all(root);
+}

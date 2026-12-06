@@ -19,3 +19,4 @@ dict = { path = "../dict" }
 regex = "1"
 algo = { path = "../algo" }
 engine = { path = "../engine" }
+levers = { path = "../levers" }

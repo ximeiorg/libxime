@@ -13,10 +13,9 @@ fn api() -> &'static Mutex<XimeApi> {
     API.get_or_init(|| Mutex::new(XimeApi::new()))
 }
 
-fn t9_dict() -> &'static Mutex<plugin_t9::digit_userdict_core::T9DigitUserDictCore> {
-    static DICT: OnceLock<Mutex<plugin_t9::digit_userdict_core::T9DigitUserDictCore>> =
-        OnceLock::new();
-    DICT.get_or_init(|| Mutex::new(plugin_t9::digit_userdict_core::T9DigitUserDictCore::new()))
+fn t9_dict() -> &'static Mutex<plugin_t9::digit_userdict::T9DigitUserDict> {
+    static DICT: OnceLock<Mutex<plugin_t9::digit_userdict::T9DigitUserDict>> = OnceLock::new();
+    DICT.get_or_init(|| Mutex::new(plugin_t9::digit_userdict::T9DigitUserDict::new("")))
 }
 
 fn undone_right_commit_count() -> &'static std::sync::atomic::AtomicI32 {
@@ -24,20 +23,8 @@ fn undone_right_commit_count() -> &'static std::sync::atomic::AtomicI32 {
     &COUNT
 }
 
-fn t9_storage_path() -> Option<std::path::PathBuf> {
-    let dir = user_data_dir().lock().expect("user dir").clone();
-    if dir.is_empty() {
-        return None;
-    }
-    Some(std::path::Path::new(&dir).join("t9_userdict.txt"))
-}
-
 fn save_t9_dict() {
-    let Some(path) = t9_storage_path() else {
-        return;
-    };
-    let text = t9_dict().lock().expect("t9 dict").export_storage();
-    let _ = std::fs::write(path, text);
+    t9_dict().lock().expect("t9 dict").compact();
 }
 
 fn t9_digits(pinyin: &str) -> String {
@@ -82,9 +69,15 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeInitializ
                 let _ = api.load_user_config(config_path);
             }
         }
-        let path = std::path::Path::new(&dir).join("t9_userdict.txt");
-        if let Ok(text) = std::fs::read_to_string(path) {
-            let _ = t9_dict().lock().expect("t9 dict").import_storage(&text);
+        let path = std::path::Path::new(&dir).join("t9_digit_user.userdb");
+        {
+            let mut dict = t9_dict().lock().expect("t9 dict");
+            dict.set_path(&path);
+            let legacy = std::path::Path::new(&dir).join("t9_userdict.txt");
+            if let Ok(text) = std::fs::read_to_string(&legacy) {
+                dict.import_text(&text);
+                let _ = std::fs::remove_file(legacy);
+            }
         }
     }
 }
@@ -1196,10 +1189,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9Forget(
     let text: String = text.into();
     let pinyin: String = pinyin.into();
     let digits = t9_digits(&pinyin);
-    let _ = t9_dict()
-        .lock()
-        .expect("t9 dict")
-        .memorize(&digits, &text, &pinyin);
+    let _ = t9_dict().lock().expect("t9 dict").forget(&digits, &text);
     save_t9_dict();
     JNI_TRUE
 }

@@ -25,10 +25,20 @@ cand_mt.__index = cand_mt
 __xime_candidate_mt = cand_mt
 
 function cand_mt:get_genuine()
+  local candidate = self
+  while candidate do
+    if candidate.shadowed then
+      candidate = candidate.shadowed
+    elseif candidate.uniquified and candidate.uniquified[1] then
+      candidate = candidate.uniquified[1]
+    else
+      return candidate
+    end
+  end
   return self
 end
 function cand_mt:get_genuiness()
-  return self
+  return self:get_genuine()
 end
 function cand_mt:get_dynamic_type()
   return self.type or "Simple"
@@ -40,6 +50,9 @@ function cand_mt:to_phrase()
   return self
 end
 function cand_mt:to_sentence()
+  if self.type == "sentence" or self.word_lengths then
+    return self
+  end
   return nil
 end
 function cand_mt:to_shadow_candidate(kind, text, comment)
@@ -367,6 +380,10 @@ local function __xime_make_menu()
     local kind = (__xime_context_candidate_types or {})[index + 1] or "context"
     return Candidate(kind, 0, #text, text, "")
   end
+  function menu:get_selected_candidate()
+    return menu:get_candidate_at(__xime_selected_index or 0)
+  end
+  function menu:empty() return menu:candidate_count() == 0 end
   return menu
 end
 
@@ -2606,7 +2623,11 @@ impl LuaSegmentor {
 }
 
 impl engine::segmentor::Segmentor for LuaSegmentor {
-    fn proceed(&mut self, segmentation: &mut engine::segmentation::Segmentation) -> bool {
+    fn proceed(
+        &mut self,
+        segmentation: &mut engine::segmentation::Segmentation,
+        _context: &engine::context::Context,
+    ) -> bool {
         let input = segmentation.input().to_string();
         let Ok(runtime) = self.runtime.lock() else {
             return true;

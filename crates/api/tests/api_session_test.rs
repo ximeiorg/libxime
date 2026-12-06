@@ -165,6 +165,330 @@ fn deploy_schema_compiles_declared_dictionary() {
 }
 
 #[test]
+fn history_translator_returns_recent_commits() {
+    let dir = std::env::temp_dir().join(format!("xime-history-translator-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - history_translator\nhistory:\n  input: hist\n  size: 3\n",
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.commit_text(id, "你好");
+    api.set_input(id, "hist");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.candidates.first().map(String::as_str), Some("你好"));
+    assert_eq!(api.candidate_types(id).unwrap()[0], "phrase");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn encoder_builds_phrase_from_commit_history() {
+    let dir = std::env::temp_dir().join(format!("xime-encode-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\ntranslator:\n  dictionary: test\n  enable_encoder: true\n  encode_commit_history: true\n  max_phrase_length: 5\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n好\thao\t10\n你好\tni hao\t8\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let api = api::XimeApi::new();
+    assert!(api.compile_reverse_dictionary("test", &dir).unwrap());
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.commit_text_typed(id, "你", "table");
+    api.commit_text_typed(id, "好", "table");
+    let words = api.user_dict("test").lookup_words("ni hao", false);
+    assert!(words.iter().any(|entry| entry.text == "你好"), "{words:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn unity_table_encoder_learns_phrase_from_reverse_code() {
+    let dir = std::env::temp_dir().join(format!("xime-unity-encoder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\ntranslator:\n  dictionary: test\n  enable_encoder: true\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n好\thao\t10\n你好\tni hao\t8\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let api = api::XimeApi::new();
+    assert!(api.compile_reverse_dictionary("test", &dir).unwrap());
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.add_candidate(id, "你好");
+    assert!(api.select_candidate(id, 0));
+    let words = api.user_dict("test").lookup_words("ni hao", false);
+    assert!(words.iter().any(|entry| entry.text == "你好"), "{words:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn schema_list_translator_lists_and_selects_schemas() {
+    let dir = std::env::temp_dir().join(format!("xime-schema-list-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.schema.yaml"),
+        "schema:\n  schema_id: a\n  name: 甲\nengine:\n  translators:\n    - schema_list_translator\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b.schema.yaml"),
+        "schema:\n  schema_id: b\n  name: 乙\n",
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "a"));
+    api.set_input(id, "");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.candidates, vec!["甲".to_string(), "乙".to_string()]);
+    assert_eq!(
+        context.candidate_comments.first().map(String::as_str),
+        Some("✓")
+    );
+    assert!(api.select_candidate(id, 1));
+    assert_eq!(api.get_status(id).unwrap().schema_id, "b");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn switch_translator_lists_and_toggles_options() {
+    let dir = std::env::temp_dir().join(format!("xime-switch-translator-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - switch_translator\nswitches:\n  - name: ascii_mode\n    states: [中, 西]\n",
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.candidates, vec!["中".to_string()]);
+    assert_eq!(
+        context.candidate_comments.first().map(String::as_str),
+        Some("→ 西")
+    );
+    assert!(api.select_candidate(id, 0));
+    assert!(api.get_option("ascii_mode"));
+    api.set_input(id, "");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.candidates.first().map(String::as_str), Some("西"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn echo_translator_returns_raw_input_when_empty() {
+    let dir = std::env::temp_dir().join(format!("xime-echo-translator-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - echo_translator\n",
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "abc");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.candidates, vec!["abc".to_string()]);
+    assert_eq!(api.candidate_types(id).unwrap()[0], "raw");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reverse_lookup_applies_comment_format() {
+    let dir = std::env::temp_dir().join(format!("xime-reverse-format-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - reverse_lookup_translator\nreverse_lookup:\n  dictionary: test\n  target: translator\n  comment_format:\n    - \"xform/^ni$/ni-2/\"\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let api = api::XimeApi::new();
+    assert!(api.compile_reverse_dictionary("test", &dir).unwrap());
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(
+        context.candidate_comments.first().map(String::as_str),
+        Some("ni-2")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reverse_lookup_respects_tags() {
+    let dir = std::env::temp_dir().join(format!("xime-reverse-tags-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - reverse_lookup_translator\nreverse_lookup:\n  dictionary: test\n  target: translator\n  tags: [reverse_lookup]\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let api = api::XimeApi::new();
+    assert!(api.compile_reverse_dictionary("test", &dir).unwrap());
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    let types = api.candidate_types(id).unwrap();
+    assert!(
+        !types.iter().any(|kind| kind == "reverse_lookup"),
+        "{types:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reverse_lookup_filter_annotates_existing_candidates() {
+    let dir = std::env::temp_dir().join(format!("xime-reverse-filter-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  filters:\n    - reverse_lookup_filter\nreverse_lookup_filter:\n  target: translator\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let api = api::XimeApi::new();
+    assert!(api.compile_reverse_dictionary("test", &dir).unwrap());
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    let context = api.get_context(id).unwrap();
+    let comment = context
+        .candidate_comments
+        .first()
+        .cloned()
+        .unwrap_or_default();
+    assert!(comment.contains("ni"), "{comment}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reverse_lookup_translator_adds_code_comments() {
+    let dir = std::env::temp_dir().join(format!("xime-reverse-lookup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - reverse_lookup_translator\nreverse_lookup:\n  dictionary: test\n  target: translator\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let api = api::XimeApi::new();
+    assert!(api.compile_reverse_dictionary("test", &dir).unwrap());
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.candidates.first().map(String::as_str), Some("你"));
+    assert_eq!(
+        context.candidate_comments.first().map(String::as_str),
+        Some("ni")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn reverse_dictionary_includes_multi_syllable_phrases() {
     let dir = std::env::temp_dir().join(format!("xime-reverse-phrase-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -4591,4 +4915,21 @@ chord_composer:
     assert!(!api.process_key(id, 0xff0d, 0));
     assert_eq!(api.get_context(id).unwrap().committed_text, "AS");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn contextual_rerank_orders_group_by_grammar() {
+    struct FakeGrammar;
+    impl engine::poet::Grammar for FakeGrammar {
+        fn query(&self, _context: &str, word: &str, _is_rear: bool) -> f64 {
+            if word == "乙" { 10.0 } else { 1.0 }
+        }
+    }
+    let candidates: Vec<engine::candidate::CandidatePtr> = vec![
+        std::sync::Arc::new(engine::candidate::SimpleCandidate::new("table", 0, 2, "甲")),
+        std::sync::Arc::new(engine::candidate::SimpleCandidate::new("table", 0, 2, "乙")),
+    ];
+    let reordered = api::rerank_contextual(candidates, &FakeGrammar, "上文");
+    assert_eq!(reordered[0].text(), "乙");
+    assert_eq!(reordered[1].text(), "甲");
 }

@@ -41,3 +41,9 @@ pub use right_commit_handler::{RightCommitContext, RouteType, T9RightCommitHandl
 
 pub mod undo_model;
 pub use undo_model::{SegmentPhase, T9Segment, T9UndoModel};
+
+pub mod string_utils;
+
+pub mod digit_segment_strategy;
+
+pub mod digit_userdict;

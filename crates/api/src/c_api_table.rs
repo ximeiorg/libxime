@@ -304,6 +304,26 @@ struct ConfigState {
     last: CString,
 }
 
+pub(crate) fn boxed_config(config: config::Config) -> *mut c_void {
+    Box::into_raw(Box::new(ConfigState {
+        config,
+        last: CString::new("").expect("cstring"),
+    })) as *mut c_void
+}
+
+pub(crate) fn clone_config(ptr: *mut c_void) -> Option<config::Config> {
+    if ptr.is_null() {
+        return None;
+    }
+    Some(unsafe { (*(ptr as *mut ConfigState)).config.clone() })
+}
+
+pub(crate) fn drop_config(ptr: *mut c_void) {
+    if !ptr.is_null() {
+        drop(unsafe { Box::from_raw(ptr as *mut ConfigState) });
+    }
+}
+
 struct ConfigIterState {
     keys: Vec<String>,
     key: CString,
@@ -318,6 +338,20 @@ struct RuntimeState {
     properties: HashMap<String, String>,
     label: CString,
     dir: CString,
+}
+
+#[repr(C)]
+struct RimeModuleHeader {
+    data_size: c_int,
+    module_name: *const c_char,
+    initialize: Option<unsafe extern "C" fn()>,
+    finalize: Option<unsafe extern "C" fn()>,
+    get_api: Option<unsafe extern "C" fn() -> *mut c_void>,
+}
+
+fn module_registry() -> &'static Mutex<HashMap<String, usize>> {
+    static MODULES: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    MODULES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn runtime() -> &'static Mutex<RuntimeState> {
@@ -1003,10 +1037,35 @@ unsafe extern "C" fn config_get_cstring(
 }
 
 unsafe extern "C" fn config_update_signature(
-    _config: *mut XimeConfig,
-    _signer: *const c_char,
+    config: *mut XimeConfig,
+    signer: *const c_char,
 ) -> c_int {
-    0
+    let Some(signer) = (unsafe { text(signer) }) else {
+        return 0;
+    };
+    let Some(state) = config_state(config) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
+    state
+        .config
+        .set_string(&format!("{signer}/generator"), "xime");
+    state
+        .config
+        .set_string(&format!("{signer}/modified_time"), &now.to_string());
+    state
+        .config
+        .set_string(&format!("{signer}/distribution_code_name"), "xime");
+    state.config.set_string(
+        &format!("{signer}/distribution_version"),
+        env!("CARGO_PKG_VERSION"),
+    );
+    state
+        .config
+        .set_string(&format!("{signer}/xime_version"), env!("CARGO_PKG_VERSION"));
+    1
 }
 
 unsafe extern "C" fn simulate_key_sequence(session_id: usize, sequence: *const c_char) -> c_int {
@@ -1412,16 +1471,40 @@ unsafe extern "C" fn set_notification_handler(
     runtime().lock().expect("runtime").notification = Some((handler, context_object as usize));
 }
 
-unsafe extern "C" fn register_module(_module: *mut c_void) -> c_int {
-    0
+unsafe extern "C" fn register_module(module: *mut c_void) -> c_int {
+    if module.is_null() {
+        return 0;
+    }
+    let header = unsafe { &*(module as *const RimeModuleHeader) };
+    if header.module_name.is_null() {
+        return 0;
+    }
+    let Ok(name) = (unsafe { CStr::from_ptr(header.module_name) }).to_str() else {
+        return 0;
+    };
+    module_registry()
+        .lock()
+        .expect("module registry")
+        .insert(name.to_string(), module as usize);
+    1
 }
 
-unsafe extern "C" fn find_module(_name: *const c_char) -> *mut c_void {
-    std::ptr::null_mut()
+unsafe extern "C" fn find_module(name: *const c_char) -> *mut c_void {
+    let Some(name) = (unsafe { text(name) }) else {
+        return std::ptr::null_mut();
+    };
+    module_registry()
+        .lock()
+        .expect("module registry")
+        .get(name)
+        .map_or(std::ptr::null_mut(), |pointer| *pointer as *mut c_void)
 }
 
-unsafe extern "C" fn run_task(_name: *const c_char) -> c_int {
-    0
+unsafe extern "C" fn run_task(name: *const c_char) -> c_int {
+    let Some(name) = (unsafe { text(name) }) else {
+        return 0;
+    };
+    with_api(|api| api.run_task(name)) as c_int
 }
 
 fn begin_config_iter(iterator: *mut XimeConfigIterator, keys: Vec<String>) -> c_int {

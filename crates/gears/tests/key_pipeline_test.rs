@@ -94,7 +94,7 @@ fn matcher_supports_lookahead_patterns() {
     let mut matcher = gears::MatcherWithConfig::from_config(&config);
     let mut segmentation = engine::segmentation::Segmentation::new();
     segmentation.reset("https://good.example");
-    assert!(matcher.proceed(&mut segmentation));
+    assert!(matcher.proceed(&mut segmentation, &Context::new()));
     assert!(
         segmentation
             .segments()

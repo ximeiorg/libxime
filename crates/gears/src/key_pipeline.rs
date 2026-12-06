@@ -1087,7 +1087,7 @@ impl Processor for KeyBinder {
 pub struct Matcher;
 
 impl Segmentor for Matcher {
-    fn proceed(&mut self, segmentation: &mut Segmentation) -> bool {
+    fn proceed(&mut self, segmentation: &mut Segmentation, _context: &Context) -> bool {
         let input = segmentation.input();
         let start = segmentation.get_current_start_position();
         if start >= input.len() {
@@ -1123,7 +1123,7 @@ impl MatcherWithConfig {
 }
 
 impl Segmentor for MatcherWithConfig {
-    fn proceed(&mut self, segmentation: &mut Segmentation) -> bool {
+    fn proceed(&mut self, segmentation: &mut Segmentation, _context: &Context) -> bool {
         let input = segmentation.input().to_string();
         let start = segmentation.get_current_start_position();
         if start >= input.len() {

@@ -122,3 +122,17 @@ fn loads_custom_opencc_config_file() {
     assert_eq!(converter.convert_text("微笑").as_deref(), Some("😊"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn text_dictionary_converts_words_and_text() {
+    let dir = std::env::temp_dir().join(format!("xime-opencc-text-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("custom.txt");
+    std::fs::write(&path, "# comment\n你\t您\n好\t佳\n").unwrap();
+    let opencc = gears::opencc::Opencc::from_text_file(&path).expect("text opencc");
+    assert_eq!(opencc.convert_text("你好"), Some("您佳".to_string()));
+    assert_eq!(opencc.convert_word("你"), Some(vec!["您".to_string()]));
+    assert_eq!(opencc.convert_text("abc"), None);
+    let _ = std::fs::remove_dir_all(dir);
+}

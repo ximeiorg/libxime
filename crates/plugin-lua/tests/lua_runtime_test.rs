@@ -447,3 +447,60 @@ fn lua_ctx_actions_are_queued_and_drained() {
     assert_eq!(actions[0].1, "2");
     assert!(lua.take_actions().is_empty());
 }
+
+#[test]
+fn lua_candidate_genuine_and_sentence_semantics() {
+    let lua = LuaRuntime::new();
+    lua.eval_text(
+        r#"
+        local original = Candidate("Simple", 0, 1, "你", "")
+        local shadow = ShadowCandidate(original, "Shadow", "您", "")
+        __xime_genuine_text = shadow:get_genuine().text
+        __xime_shadow_genuine = shadow:get_genuine() == original
+        local sentence = Candidate("sentence", 0, 2, "你好", "")
+        sentence.word_lengths = { 1, 1 }
+        __xime_to_sentence = sentence:to_sentence() == sentence
+        __xime_simple_sentence = original:to_sentence() == nil
+        return true
+        "#,
+    )
+    .unwrap();
+    assert_eq!(lua.eval_text("return __xime_genuine_text").unwrap(), "你");
+    assert_eq!(
+        lua.eval_text("return tostring(__xime_shadow_genuine)")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        lua.eval_text("return tostring(__xime_to_sentence)")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        lua.eval_text("return tostring(__xime_simple_sentence)")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn lua_menu_selected_candidate_and_empty() {
+    let lua = LuaRuntime::new();
+    lua.eval_text(
+        r#"
+        __xime_context_candidates = { "你", "尼" }
+        __xime_context_candidate_types = { "table", "table" }
+        __xime_selected_index = 1
+        local env = __xime_make_env("ni")
+        __xime_menu_text = env.engine.context.menu:get_selected_candidate().text
+        __xime_menu_empty = env.engine.context.menu:empty()
+        return true
+        "#,
+    )
+    .unwrap();
+    assert_eq!(lua.eval_text("return __xime_menu_text").unwrap(), "尼");
+    assert_eq!(
+        lua.eval_text("return tostring(__xime_menu_empty)").unwrap(),
+        "false"
+    );
+}

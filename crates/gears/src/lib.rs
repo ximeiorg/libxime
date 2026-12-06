@@ -16,3 +16,8 @@ pub use key_pipeline::{
     AsciiComposer, ExpressEditor, KeyBinder, Matcher, MatcherWithConfig, Navigator, Punctuator,
     Recognizer, Selector, Speller,
 };
+
+pub mod charset_filter;
+pub mod reverse_lookup;
+pub mod shape;
+pub mod single_char_filter;
