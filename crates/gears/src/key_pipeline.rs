@@ -433,7 +433,11 @@ impl Processor for AsciiComposer {
         }
 
         // 8. 中文态输入大写字母：进入临时西文。
-        if !context.input().is_empty()
+        // 账本清理：不在输入中（刚上过屏）且末位不是字母（例如刚落过一个空格），
+        // 说明上一次输入已经结算，账本要清空——否则每次上屏前的编码都会攒下来，
+        // 下次 Shift 上屏时一起带出来。
+        if context.input().is_empty()
+            && !self.raw_keys.is_empty()
             && self
                 .raw_keys
                 .chars()
