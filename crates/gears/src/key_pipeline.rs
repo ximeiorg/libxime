@@ -556,7 +556,14 @@ impl Processor for Selector {
         if key.release() || key.alt() || key.super_key() {
             return ProcessResult::Noop;
         }
-        if context.menu().is_none() {
+        // 当前段没有候选菜单、或当前段是 `raw` 时都不算选词键，
+        // 交给后面的处理器（否则数字键会被无声吞掉）。
+        if context.menu().is_none()
+            || context
+                .composition()
+                .back()
+                .is_some_and(|segment| segment.has_tag("raw"))
+        {
             return ProcessResult::Noop;
         }
         let Some(ch) = char::from_u32(key.keycode()) else {

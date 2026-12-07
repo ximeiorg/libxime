@@ -2,13 +2,13 @@
 # 编译候选基准生成器。
 #
 # 需要：clang/cc，以及参考实现的头文件与动态库。
-# 默认使用同级 libximecore 里预编译的库：
-#   ../../libximecore/librime/dist（参考实现）
+# 默认使用同级 libimedesktop 里预编译的库：
+#   ../../libimedesktop/librime/dist（参考实现）
 # 也可用 RIME_DIST 指定目录（含 include/ 与 lib/）。
 set -euo pipefail
 
 cd "$(dirname "$0")"
-RIME_DIST="${RIME_DIST:-$(cd ../../../libximecore/librime/dist 2>/dev/null && pwd || true)}"
+RIME_DIST="${RIME_DIST:-$(cd ../../../libimedesktop/librime/dist 2>/dev/null && pwd || true)}"
 
 if [ -z "${RIME_DIST}" ] || [ ! -d "${RIME_DIST}/include" ]; then
   echo "找不到 librime：请设置 RIME_DIST 指向含 include/ 与 lib/ 的目录" >&2

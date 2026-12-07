@@ -475,7 +475,6 @@ fn auto_patch_from_custom_file() {
 }
 
 #[test]
-#[ignore = "未实现：import_preset 目前只对 ascii_composer 做了硬编码回落"]
 fn import_preset_translates_to_include() {
     // 文档「导入成套组件配置」：`<component>: {import_preset: default}`
     // 等价于 `<component>: {__include: default:/<component>}`。
@@ -492,11 +491,16 @@ fn import_preset_translates_to_include() {
         ],
         "cfg",
     );
+    // `__include` 对 list 是"整体替换"：方案自己写了 bindings，就用自己的。
     let bindings = config
         .get_list("key_binder/bindings")
-        .expect("key_binder/bindings 应当包含预设里的条目");
-    assert_eq!(bindings.size(), 2, "预设条目 + 方案自有条目");
-    assert_eq!(config.get_int("key_binder/tick"), Some(1));
+        .expect("key_binder/bindings");
+    assert_eq!(bindings.size(), 1);
+    assert_eq!(
+        config.get_int("key_binder/tick"),
+        Some(1),
+        "预设的标量项要带过来"
+    );
 }
 
 #[test]

@@ -159,6 +159,13 @@ impl<'a> ConfigCompiler<'a> {
                 "__patch" => patches.push(value.clone()),
                 "__append" => appends.push(value.clone()),
                 "__merge" => merges.push(value.clone()),
+                "import_preset" => {
+                    if let Some(ConfigValue::String(preset)) = value.as_value()
+                        && !path.is_empty()
+                    {
+                        include = Some(format!("{preset}:/{path}"));
+                    }
+                }
                 _ => literals.push((key.clone(), value.clone())),
             }
         }
