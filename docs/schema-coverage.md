@@ -59,7 +59,7 @@
 | --- | --- | --- |
 | `ascii_segmentor` | ✅ | 西文模式整段上屏 |
 | `matcher` | ✅ | 配合 recognizer |
-| `abc_segmentor` | ⚠️ | 基本分段可用；`extra_tags` 未实现（见下） |
+| `abc_segmentor` | ✅ | 基本分段 + `extra_tags`（反查按 tag 触发） |
 | `punct_segmentor` | ❌ | 未实现，标点不走分段流程 |
 | `fallback_segmentor` | ✅ | |
 | `affix_segmentor@tag` | ⚠️ | 基本可用；`tips`/`closing_tips` 未验证 |
@@ -67,7 +67,7 @@
 
 待办（**P0**）：
 
-- [ ] `abc_segmentor: extra_tags`——`wubi86_pinyin` 靠它做五笔/拼音混输，目前只能用「声明了反查就一直反查」近似，语义已偏
+- [x] `abc_segmentor: extra_tags`；反查翻译器按 tag 触发（tag 未配置时保持旧行为）
 - [ ] `punct_segmentor` + `punct_translator`
 - [ ] `affix_segmentor` 的 `tips` / `closing_tips`
 

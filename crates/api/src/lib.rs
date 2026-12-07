@@ -498,14 +498,15 @@ impl Session {
             }
         }
         if !lookup_input.is_empty() {
-            // 反查是否参与，取决于**当前方案有没有声明它**（switch_schema 时装载/清空），
-            // 这等价于 里 `abc_segmentor: extra_tags: [reverse_lookup]` 把每个
-            // 分段都打上标签的效果——五笔拼音方案靠它做五笔/拼音混输。
+            // 只有分段带反查标签时才反查：方案用 `abc_segmentor: extra_tags`
+            // 决定哪些输入参与反查（五笔拼音方案靠它做五笔/拼音混输）。
             if let Some(reverse) = &self.reverse_lookup {
-                let mut reverse_candidates =
-                    reverse.translate(lookup_input, 0, lookup_input.chars().count());
-                reverse_candidates.append(&mut collected);
-                collected = reverse_candidates;
+                if reverse.matches(segmentation.segments()) {
+                    let mut reverse_candidates =
+                        reverse.translate(lookup_input, 0, lookup_input.chars().count());
+                    reverse_candidates.append(&mut collected);
+                    collected = reverse_candidates;
+                }
             }
             if let Some(filter) = &self.reverse_lookup_filter {
                 collected = filter.apply(collected);

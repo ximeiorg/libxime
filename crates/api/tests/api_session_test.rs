@@ -456,7 +456,7 @@ fn reverse_lookup_applies_comment_format() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - reverse_lookup_translator\nreverse_lookup:\n  dictionary: test\n  target: translator\n  comment_format:\n    - \"xform/^ni$/ni-2/\"\ntranslator:\n  dictionary: test\n",
+        "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - abc_segmentor\n  translators:\n    - reverse_lookup_translator\nabc_segmentor:\n  extra_tags: [reverse_lookup]\nreverse_lookup:\n  dictionary: test\n  target: translator\n  comment_format:\n    - \"xform/^ni$/ni-2/\"\ntranslator:\n  dictionary: test\n",
     )
     .unwrap();
     let dict_yaml = dir.join("test.dict.yaml");
@@ -493,7 +493,7 @@ fn reverse_lookup_respects_tags() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - reverse_lookup_translator\nreverse_lookup:\n  dictionary: test\n  target: translator\n  tags: [reverse_lookup]\ntranslator:\n  dictionary: test\n",
+        "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - abc_segmentor\n  translators:\n    - reverse_lookup_translator\nabc_segmentor:\n  extra_tags: [reverse_lookup]\nreverse_lookup:\n  dictionary: test\n  target: translator\n  tags: [reverse_lookup]\ntranslator:\n  dictionary: test\n",
     )
     .unwrap();
     let dict_yaml = dir.join("test.dict.yaml");
@@ -569,7 +569,7 @@ fn reverse_lookup_translator_adds_code_comments() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - reverse_lookup_translator\nreverse_lookup:\n  dictionary: test\n  target: translator\n\ntranslator:\n  dictionary: test\n",
+        "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - abc_segmentor\n  translators:\n    - reverse_lookup_translator\nabc_segmentor:\n  extra_tags: [reverse_lookup]\nreverse_lookup:\n  dictionary: test\n  target: translator\n\ntranslator:\n  dictionary: test\n",
     )
     .unwrap();
     let dict_yaml = dir.join("test.dict.yaml");
