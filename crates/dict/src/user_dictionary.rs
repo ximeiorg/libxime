@@ -61,6 +61,8 @@ pub struct UserDictionary {
     tick: Arc<AtomicU64>,
     /// syllable id -> spelling；由 API 在加载 table 后注入。
     syllabary: Arc<Mutex<Option<Arc<Vec<String>>>>>,
+    /// 自上次落盘以来改过的 key，`sync_to_leveldb` 只写这些（全量写要几百毫秒）。
+    dirty: Arc<Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl UserDictionary {
@@ -77,6 +79,7 @@ impl UserDictionary {
             transactions: Arc::clone(&self.transactions),
             tick: Arc::clone(&self.tick),
             syllabary: Arc::clone(&self.syllabary),
+            dirty: Arc::clone(&self.dirty),
         }
     }
 
@@ -144,6 +147,10 @@ impl UserDictionary {
             return false;
         }
         let tick = user_value.tick;
+        self.dirty
+            .lock()
+            .expect("user dictionary dirty")
+            .insert(key.to_string());
         self.entries.lock().expect("user dictionary").insert(
             key.to_string(),
             StoredEntry {
@@ -195,17 +202,27 @@ impl UserDictionary {
             return false;
         }
         let tick = self.tick();
+        // 只写自上次落盘以来改过的词条。全量写一遍是 O(词条数)，用户词典有几万条
+        // 时每次上屏都要几百毫秒，打字会周期性卡住。
+        let keys: Vec<String> = {
+            let mut dirty = self.dirty.lock().expect("user dictionary dirty");
+            std::mem::take(&mut *dirty).into_iter().collect()
+        };
         let entries = self.entries.lock().expect("user dictionary");
         let mut ok = true;
-        for (key, entry) in entries.iter() {
+        for key in keys {
+            let Some(entry) = entries.get(&key) else {
+                continue;
+            };
             let value = UserDbValue {
                 commits: entry.commits,
                 dee: entry.dee,
                 tick: entry.tick,
             }
             .pack();
-            ok &= db.update(key, &value);
+            ok &= db.update(&key, &value);
         }
+        drop(entries);
         ok &= db.meta_update("/tick", &tick.to_string());
         ok
     }
@@ -458,6 +475,10 @@ impl UserDictionary {
             dee: value.dee,
             tick: value.tick,
         };
+        self.dirty
+            .lock()
+            .expect("user dictionary dirty")
+            .insert(key.clone());
         self.entries
             .lock()
             .expect("user dictionary")

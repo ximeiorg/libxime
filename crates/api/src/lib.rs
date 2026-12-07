@@ -1658,13 +1658,20 @@ fn schedule_user_dict_sync(
         return;
     }
     let handle = std::thread::spawn(move || {
+        // LevelDB 开库要回放一次日志（几十万条用户词时是几百毫秒级），
+        // 所以整个写手只开一次、循环里复用它。之前每轮都新开一次，
+        // 打字时写手一直在开库，主线程就周期性卡住。
+        let mut db = if tabledb {
+            None
+        } else {
+            Some(dict::user_db::LevelDbUserDb::new(&path))
+        };
         loop {
             let target = SYNC_DIRTY.load(Ordering::SeqCst);
             if tabledb {
                 sync_tabledb(&user_dict, &path);
-            } else {
-                let mut db = dict::user_db::LevelDbUserDb::new(&path);
-                user_dict.sync_to_leveldb(&mut db);
+            } else if let Some(db) = db.as_mut() {
+                user_dict.sync_to_leveldb(db);
             }
             if SYNC_DIRTY.load(Ordering::SeqCst) == target {
                 SYNC_RUNNING.store(false, Ordering::SeqCst);
@@ -1674,6 +1681,9 @@ fn schedule_user_dict_sync(
                 }
                 SYNC_RUNNING.store(true, Ordering::SeqCst);
             }
+            // 连续打字时脏标记一直在涨：睡一小会儿把一批写入并到一轮里，
+            // 不然写手会空转抢 CPU。
+            std::thread::sleep(std::time::Duration::from_millis(200));
         }
         // 写手退出后把自己从登记表里摘掉，下次写入重新拉起。
         if let Ok(mut slot) = SYNC_WORKER.lock() {
