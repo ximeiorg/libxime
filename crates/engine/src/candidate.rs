@@ -13,6 +13,10 @@ pub type CandidatePtr = Arc<dyn Candidate>;
 /// 候选基类。
 pub trait Candidate: Any + Send + Sync {
     fn candidate_type(&self) -> &str;
+    /// 最内层候选的类型：`uniquified` 之类只是包装，自动上屏要看真实类型。
+    fn genuine_type(&self) -> &str {
+        self.candidate_type()
+    }
     fn start(&self) -> usize;
     fn end(&self) -> usize;
     fn quality(&self) -> f64;
@@ -270,6 +274,12 @@ impl UniquifiedCandidate {
 impl Candidate for UniquifiedCandidate {
     fn candidate_type(&self) -> &str {
         &self.candidate_type
+    }
+
+    fn genuine_type(&self) -> &str {
+        self.items
+            .first()
+            .map_or(self.candidate_type.as_str(), |item| item.genuine_type())
     }
 
     fn start(&self) -> usize {

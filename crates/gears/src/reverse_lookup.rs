@@ -138,11 +138,6 @@ impl ReverseLookupFilter {
     /// `name_space` 是组件实例名（`reverse_lookup_filter@rev` 里的 `rev`），
     /// 配置优先从这里读，其次回退到 `reverse_lookup_filter`。
     pub fn from_config(config: &Config, data_dir: &Path, name_space: &str) -> Option<Self> {
-        let get_string = |key: &str| {
-            config
-                .get_string(&format!("{name_space}/{key}"))
-                .or_else(|| config.get_string(&format!("reverse_lookup_filter/{key}")))
-        };
         let get_bool = |key: &str| {
             config
                 .get_bool(&format!("{name_space}/{key}"))

@@ -81,26 +81,39 @@ fn compiled(name: &str) -> Dictionary {
 }
 
 #[test]
-fn predictive_lookup_order() {
-    let dictionary = compiled("dict-order-z");
-    let entries = dictionary.lookup_words("z", true);
-    assert!(entries.len() >= 50);
-    for window in entries.windows(2).skip(1) {
-        if window[0].remaining_code_length == window[1].remaining_code_length {
-            assert!(window[0].weight >= window[1].weight);
-        } else {
-            assert!(window[0].remaining_code_length < window[1].remaining_code_length);
-        }
-    }
-
-    let dictionary = compiled("dict-order-empty");
-    let entries = dictionary.lookup_words("", true);
-    assert!(entries.len() >= 1000);
-    for window in entries.windows(2).skip(1) {
-        if window[0].remaining_code_length == window[1].remaining_code_length {
-            assert!(window[0].weight >= window[1].weight);
-        } else {
-            assert!(window[0].remaining_code_length < window[1].remaining_code_length);
+fn predictive_lookup_follows_prism_order() {
+    // 顺序 = prism 展开顺序：先精确码，再逐层加长，同层按字母序；
+    // 同一音节内部才按权重降序。不能整体按权重重排。
+    for (name, code) in [("dict-order-z", "z"), ("dict-order-empty", "")] {
+        let dictionary = compiled(name);
+        let entries = dictionary.lookup_words(code, true);
+        assert!(
+            entries.len() >= 50,
+            "{name}: 期望至少 50 条候选，实际 {}",
+            entries.len()
+        );
+        for window in entries.windows(2) {
+            let (left, right) = (&window[0], &window[1]);
+            assert!(
+                left.remaining_code_length <= right.remaining_code_length,
+                "{name}: 编码变长后又回头：{} -> {}",
+                left.remaining_code_length,
+                right.remaining_code_length
+            );
+            let left_code = dictionary.decode(&left.code).join(" ");
+            let right_code = dictionary.decode(&right.code).join(" ");
+            if left_code == right_code {
+                assert!(
+                    left.weight >= right.weight,
+                    "{name}: 同一音节 {left_code} 内权重没有降序"
+                );
+            } else {
+                assert!(
+                    left.remaining_code_length < right.remaining_code_length
+                        || left_code <= right_code,
+                    "{name}: 同一层没有按字母序：{left_code} 排在 {right_code} 之前"
+                );
+            }
         }
     }
 }

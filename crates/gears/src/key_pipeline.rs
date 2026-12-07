@@ -676,17 +676,6 @@ fn next_syllable_end(context: &Context, caret: usize) -> usize {
         .map_or_else(|| context.input().chars().count(), |(_, end)| *end)
 }
 
-fn next_word_end(chars: &[char], caret: usize) -> usize {
-    let mut index = caret;
-    while index < chars.len() && chars[index].is_whitespace() {
-        index += 1;
-    }
-    while index < chars.len() && !chars[index].is_whitespace() {
-        index += 1;
-    }
-    index
-}
-
 /// `editor` 的动作（express_editor / fluid_editor 共用）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EditorAction {

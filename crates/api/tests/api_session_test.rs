@@ -479,9 +479,13 @@ fn reverse_lookup_applies_comment_format() {
     assert!(api.switch_schema(id, "xime"));
     api.set_input(id, "ni");
     let context = api.get_context(id).unwrap();
-    assert_eq!(
-        context.candidate_comments.first().map(String::as_str),
-        Some("ni-2")
+    assert!(
+        context
+            .candidate_comments
+            .iter()
+            .any(|comment| comment == "ni-2"),
+        "{:?}",
+        context.candidate_comments
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -493,7 +497,7 @@ fn reverse_lookup_respects_tags() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - abc_segmentor\n  translators:\n    - reverse_lookup_translator\nabc_segmentor:\n  extra_tags: [reverse_lookup]\nreverse_lookup:\n  dictionary: test\n  target: translator\n  tags: [reverse_lookup]\ntranslator:\n  dictionary: test\n",
+        "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - abc_segmentor\n  translators:\n    - reverse_lookup_translator\n  filters:\n    - uniquifier\nabc_segmentor:\n  extra_tags: [reverse_lookup]\nreverse_lookup:\n  dictionary: test\n  target: translator\n  tags: [reverse_lookup]\ntranslator:\n  dictionary: test\n",
     )
     .unwrap();
     let dict_yaml = dir.join("test.dict.yaml");
@@ -593,9 +597,14 @@ fn reverse_lookup_translator_adds_code_comments() {
     api.set_input(id, "ni");
     let context = api.get_context(id).unwrap();
     assert_eq!(context.candidates.first().map(String::as_str), Some("你"));
-    assert_eq!(
-        context.candidate_comments.first().map(String::as_str),
-        Some("ni")
+    // 反查候选排在系统精确候选之后，注释可能出现在后续候选上。
+    assert!(
+        context
+            .candidate_comments
+            .iter()
+            .any(|comment| comment == "ni"),
+        "{:?}",
+        context.candidate_comments
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -4510,9 +4519,10 @@ fn speller_auto_selects_at_max_code_length() {
     let dir = std::env::temp_dir().join(format!("xime-auto-select-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // 只有 `table` 类候选会到最长码自动上屏；脚本翻译的 `phrase` 不在此列。
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nspeller:\n  auto_select: true\n  max_code_length: 2\ntranslator:\n  dictionary: test\n",
+        "schema:\n  schema_id: xime\nspeller:\n  auto_select: true\n  max_code_length: 2\nengine:\n  translators:\n    - table_translator\ntranslator:\n  dictionary: test\n",
     )
     .unwrap();
     std::fs::write(
@@ -5518,5 +5528,104 @@ fn affix_segmentor_shows_tips_and_closing_tips() {
     api.set_input(id, "pnie");
     let context = api.get_context(id).unwrap();
     assert_eq!(context.preedit, "ni【结束】");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn commit_serial_increments_for_repeated_commits() {
+    let dir = std::env::temp_dir().join(format!("xime-commit-serial-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    write_simple_dictionary(&dir, "test", &[("你", "ni")]);
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+
+    for ch in "ni".chars() {
+        api.process_key(id, ch as u32, 0);
+    }
+    assert!(api.process_key(id, 0x20, 0));
+    let first = api.commit_serial(id).unwrap();
+    assert_eq!(api.committed_text(id).as_deref(), Some("你"));
+
+    // 连着上屏同一个词，序号必须继续递增（不能按文本去重）。
+    for ch in "ni".chars() {
+        api.process_key(id, ch as u32, 0);
+    }
+    assert!(api.process_key(id, 0x20, 0));
+    let second = api.commit_serial(id).unwrap();
+    assert!(second > first, "{first} -> {second}");
+    assert_eq!(api.committed_text(id).as_deref(), Some("你"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn space_selection_keeps_first_candidate_on_next_input() {
+    // 场景固定：空格选第一候选上屏后，再输入同一编码，候选不能变。
+    let dir = std::env::temp_dir().join(format!("xime-space-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - table_translator\n  processors:\n    - key_binder\n    - speller\n    - selector\n    - express_editor\nkey_binder:\n  bindings:\n    - { when: has_menu, accept: space, send: 1 }\nspeller:\n  alphabet: \"abcdefghijklmnopqrstuvwxyz\"\n  max_code_length: 4\ntranslator:\n  dictionary: test\n  enable_user_dict: true\n  enable_completion: true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: by_weight\n...\n你\tni\t20\n尼\tni\t10\n呢\tni\t5\n",
+    )
+    .unwrap();
+    let api = api::XimeApi::new();
+    assert!(
+        api.deploy_schema(dir.join("xime.schema.yaml"), &dir)
+            .unwrap()
+    );
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+
+    let type_code = |api: &mut api::XimeApi| {
+        api.set_input(id, "");
+        for ch in "ni".chars() {
+            api.process_key(id, ch as u32, 0);
+        }
+    };
+    type_code(&mut api);
+    let before: Vec<String> = api
+        .get_context(id)
+        .unwrap()
+        .candidates
+        .into_iter()
+        .take(3)
+        .collect();
+    assert_eq!(before.first().map(String::as_str), Some("你"), "{before:?}");
+
+    assert!(api.process_key(id, 0x20, 0), "空格没有被处理");
+    assert_eq!(
+        api.get_context(id).unwrap().committed_text,
+        "你",
+        "空格没有上屏第一候选"
+    );
+
+    type_code(&mut api);
+    let after: Vec<String> = api
+        .get_context(id)
+        .unwrap()
+        .candidates
+        .into_iter()
+        .take(3)
+        .collect();
+    assert_eq!(
+        after, before,
+        "上屏第一候选后，再输入同一编码候选变了：before={before:?} after={after:?}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

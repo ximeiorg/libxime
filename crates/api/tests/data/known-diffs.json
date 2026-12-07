@@ -1,5 +1,30 @@
 {
-  "commit": 28,
-  "order": 10,
-  "candidate-set": 40
+  "candidate-set": [
+    "a",
+    "dqa",
+    "e",
+    "efe",
+    "efi",
+    "iyx",
+    "jhq",
+    "lty",
+    "m",
+    "nan",
+    "pyu",
+    "udd",
+    "wqg",
+    "wwg"
+  ],
+  "order": [
+    "aql",
+    "gux",
+    "kfw",
+    "klg",
+    "lkb",
+    "odn",
+    "qln",
+    "sad",
+    "wl",
+    "yef"
+  ]
 }

@@ -102,11 +102,24 @@ int main(int argc, char **argv) {
 
     // 结果先收集：上屏文本要等下一次 process_key 之后才可读
     // （观察到的行为），所以 commit 归因到“上一条编码”。
+    // `ORACLE_ROUNDS` > 1 时每轮之间按空格选第一候选上屏，用来比对
+    // 「连续上屏之后」的候选变化（用户词典学习会改变下一轮结果）。
+    int rounds = 1;
+    const char *rounds_env = getenv("ORACLE_ROUNDS");
+    if (rounds_env) {
+        rounds = atoi(rounds_env);
+        if (rounds < 1) rounds = 1;
+        if (rounds > 8) rounds = 8;
+    }
+
     typedef struct {
         char *code;
         char *commit;
         char *candidates[64];
         int candidate_count;
+        char *round_candidates[8][64];
+        int round_count[8];
+        char *round_commit[8];
     } Result;
     Result *results = calloc((size_t)code_count, sizeof(Result));
     int previous = -1;
@@ -136,11 +149,43 @@ int main(int argc, char **argv) {
             if (limit > 64) limit = 64;
             int page = total < limit ? total : limit;
             for (int c = 0; c < page; ++c)
-                result->candidates[c] = strdup(ctx.menu.candidates[c].text);
+                if (getenv("ORACLE_COMMENTS") && ctx.menu.candidates[c].comment) {
+                    char buf[512];
+                    snprintf(buf, sizeof(buf), "%s|%s", ctx.menu.candidates[c].text,
+                             ctx.menu.candidates[c].comment);
+                    result->candidates[c] = strdup(buf);
+                } else {
+                    result->candidates[c] = strdup(ctx.menu.candidates[c].text);
+                }
             result->candidate_count = page;
             api->free_context(&ctx);
         }
         previous = i;
+
+        // 多轮：每轮重新输入同一编码并记下候选，再按空格选第一候选上屏。
+        for (int round = 0; round < rounds; ++round) {
+            api->clear_composition(session);
+            RIME_STRUCT(RimeCommit, stale);
+            if (api->get_commit(session, &stale)) api->free_commit(&stale);
+            api->simulate_key_sequence(session, code);
+            RIME_STRUCT(RimeContext, rctx);
+            int captured = 0;
+            if (api->get_context(session, &rctx)) {
+                captured = rctx.menu.num_candidates;
+                if (captured > 5) captured = 5;
+                for (int c = 0; c < captured; ++c)
+                    result->round_candidates[round][c] = strdup(rctx.menu.candidates[c].text);
+                api->free_context(&rctx);
+            }
+            result->round_count[round] = captured;
+            api->simulate_key_sequence(session, " ");
+            RIME_STRUCT(RimeCommit, rcommit);
+            if (api->get_commit(session, &rcommit)) {
+                if (rcommit.text) result->round_commit[round] = strdup(rcommit.text);
+                api->free_commit(&rcommit);
+            }
+        }
+        api->clear_composition(session);
     }
 
     // 最后一条的上屏要再取一次。
@@ -165,7 +210,24 @@ int main(int argc, char **argv) {
             if (c) fputs(",", stdout);
             json_escape(result->candidates[c], stdout);
         }
-        fputs("]}", stdout);
+        fputs("]", stdout);
+        if (rounds > 1) {
+            fputs(",\"rounds\":[", stdout);
+            for (int round = 0; round < rounds; ++round) {
+                if (round) fputs(",", stdout);
+                fputs("{\"commit\":", stdout);
+                if (result->round_commit[round]) json_escape(result->round_commit[round], stdout);
+                else fputs("null", stdout);
+                fputs(",\"candidates\":[", stdout);
+                for (int c = 0; c < result->round_count[round]; ++c) {
+                    if (c) fputs(",", stdout);
+                    json_escape(result->round_candidates[round][c], stdout);
+                }
+                fputs("]}", stdout);
+            }
+            fputs("]", stdout);
+        }
+        fputs("}", stdout);
     }
     fputs("]}\n", stdout);
 

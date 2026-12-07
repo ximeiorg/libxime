@@ -397,7 +397,7 @@ fn versioned_api_table_end_to_end() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("xime.schema.yaml"),
-            "schema:\n  schema_id: xime\n  name: Xime\ntranslator:\n  dictionary: test\n",
+            "schema:\n  schema_id: xime\n  name: Xime\nengine:\n  filters:\n    - uniquifier\ntranslator:\n  dictionary: test\n",
         )
         .unwrap();
         std::fs::write(

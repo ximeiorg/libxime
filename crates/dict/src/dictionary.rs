@@ -923,24 +923,8 @@ impl Dictionary {
                 }
             }
         }
-        let first = if predictive {
-            result.first().cloned()
-        } else {
-            None
-        };
-        result.sort_by(|a, b| {
-            a.remaining_code_length
-                .cmp(&b.remaining_code_length)
-                .then_with(|| {
-                    b.weight
-                        .partial_cmp(&a.weight)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-        });
-        if let Some(first) = first {
-            result.retain(|entry| entry.text != first.text || entry.code != first.code);
-            result.insert(0, first);
-        }
+        // 顺序即 prism 展开顺序（精确码在前，其余按 BFS 逐层），码表内部按权重排。
+        // 这里不能再按权重重排，否则补全候选会插到更短编码的候选前面。
         result
     }
 

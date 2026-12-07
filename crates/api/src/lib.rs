@@ -57,6 +57,8 @@ pub struct Session {
     schema_id: String,
     schema_name: String,
     last_committed: Option<String>,
+    /// 每次上屏递增；调用方靠它区分「新的一次上屏」和「还没变的上屏结果」。
+    commit_serial: u64,
     page_size: usize,
     page_no: usize,
     translators: Vec<dict::translator::ScriptTranslator>,
@@ -99,6 +101,8 @@ pub struct Session {
     reverse_lookup_filter: Option<gears::reverse_lookup::ReverseLookupFilter>,
     charset_filter: bool,
     single_char_filter: bool,
+    /// `engine/filters` 声明 `uniquifier` 时合并同文本候选。
+    uniquifier: bool,
     history_translator: Option<HistoryTranslatorConfig>,
     echo_translator: bool,
     switch_translator: bool,
@@ -214,6 +218,8 @@ impl Session {
 
     pub fn set_input(&mut self, input: &str) {
         self.page_no = 0;
+        // 重建候选前先清空旧菜单，否则候选会跨输入累积。
+        self.engine.context_mut().clear_menu();
         if !input.is_empty()
             && let Some(predictor) = &mut self.predictor
         {
@@ -386,15 +392,17 @@ impl Session {
             history_candidates.append(&mut collected);
             collected = history_candidates;
         }
+        let mut user_candidates: Vec<engine::candidate::CandidatePtr> = Vec::new();
+        let mut user_completions: Vec<engine::candidate::CandidatePtr> = Vec::new();
         let user_dict_allowed = self
             .translators
             .iter()
             .all(|translator| !translator.user_dict_disabled_for(lookup_input));
         if self.user_dict_enabled
             && user_dict_allowed
+            && !lookup_input.is_empty()
             && let Some(user_dict) = &mut self.user_dict
         {
-            let mut user_candidates: Vec<engine::candidate::CandidatePtr> = Vec::new();
             for entry in user_dict.lookup_words(lookup_input, false) {
                 user_candidates.push(std::sync::Arc::new(
                     engine::candidate::SimpleCandidate::new(
@@ -407,11 +415,13 @@ impl Session {
                     .with_quality(entry.weight.exp() + 0.5),
                 ));
             }
-            // 用户词交错：精确词在前，补全词排到系统候选之后。
-            let mut user_completions: Vec<engine::candidate::CandidatePtr> = Vec::new();
+            // 用户词补全：排在反查之后、码表补全之前，条数按首轮搜索上限截断。
             for entry in user_dict.lookup_words(lookup_input, true) {
                 if entry.custom_code == lookup_input {
                     continue;
+                }
+                if user_completions.len() >= USER_COMPLETION_LIMIT {
+                    break;
                 }
                 user_completions.push(std::sync::Arc::new(
                     engine::candidate::SimpleCandidate::new(
@@ -423,22 +433,6 @@ impl Session {
                     .with_code(entry.custom_code)
                     .with_quality(entry.weight.exp() + 0.5),
                 ));
-            }
-            if !user_candidates.is_empty() {
-                user_candidates.append(&mut collected);
-                collected = user_candidates;
-            }
-            if !user_completions.is_empty() {
-                // `kNumExactMatchOnTop`：用户补全排在首个系统精确候选之后。
-                let input_len = lookup_input.chars().count();
-                let insert_at = collected
-                    .iter()
-                    .position(|candidate| {
-                        candidate.candidate_type() != "user_dict"
-                            && candidate.end().saturating_sub(candidate.start()) >= input_len
-                    })
-                    .map_or(collected.len(), |index| index + 1);
-                collected.splice(insert_at..insert_at, user_completions);
             }
         }
         if let Some((text, weight)) = self.sentence_candidate(lookup_input) {
@@ -507,11 +501,42 @@ impl Session {
             // 决定哪些输入参与反查（五笔拼音方案靠它做五笔/拼音混输）。
             if let Some(reverse) = &self.reverse_lookup {
                 if reverse.matches(segmentation.segments()) {
-                    let mut reverse_candidates =
+                    let reverse_candidates =
                         reverse.translate(lookup_input, 0, lookup_input.chars().count());
-                    reverse_candidates.append(&mut collected);
-                    collected = reverse_candidates;
+                    // 反查候选排在系统精确候选之后、补全候选之前。
+                    let insert_at = collected
+                        .iter()
+                        .position(|candidate| {
+                            matches!(candidate.candidate_type(), "completion" | "sentence")
+                        })
+                        .unwrap_or(collected.len());
+                    collected.splice(insert_at..insert_at, reverse_candidates);
                 }
+            }
+            // 用户词：精确词跟码表精确候选并列，码表已有精确命中时排在其后
+            // （`PreferUserPhrase`）；补全词排在反查之后、码表补全之前。
+            let has_user_words = !user_candidates.is_empty() || !user_completions.is_empty();
+            if !user_candidates.is_empty() {
+                let table_exact = collected
+                    .iter()
+                    .take_while(|candidate| candidate.genuine_type() == "table")
+                    .count();
+                collected.splice(table_exact..table_exact, user_candidates);
+            }
+            if !user_completions.is_empty() {
+                let insert_at = collected
+                    .iter()
+                    .position(|candidate| {
+                        matches!(candidate.genuine_type(), "completion" | "sentence")
+                    })
+                    .unwrap_or(collected.len());
+                collected.splice(insert_at..insert_at, user_completions);
+            }
+            if has_user_words {
+                // 用户词和码表里的同一条会各出一份，合并成一条再展示，
+                // 否则学过的词上屏后候选列表会多出一个重复项。
+                let mut seen = std::collections::BTreeSet::new();
+                collected.retain(|candidate| seen.insert(candidate.text().to_string()));
             }
             if let Some(filter) = &self.reverse_lookup_filter {
                 collected = filter.apply(collected);
@@ -580,9 +605,14 @@ impl Session {
                     .collect();
             }
         }
-        // 保持一致：按文本合并同文本候选，而不是丢弃。
+        // 只有方案声明 `uniquifier` 时才合并同文本候选。
         let mut filtered = engine::translation::FifoTranslation::new();
-        for candidate in engine::candidate::uniquify_candidates(collected) {
+        let unique = if self.uniquifier {
+            engine::candidate::uniquify_candidates(collected)
+        } else {
+            collected
+        };
+        for candidate in unique {
             filtered.append(candidate);
         }
         if filtered.size() > 0 || !self.lua_filters.is_empty() {
@@ -851,8 +881,8 @@ impl Session {
     }
 
     pub fn attach_reverse(&mut self, data_dir: &Path, name: &str) {
-        self.reverse =
-            storage::reverse::ReverseDb::load(data_dir.join(format!("{name}.reverse.bin"))).ok();
+        let path = artifact_path(data_dir, &format!("{name}.reverse.bin"));
+        self.reverse = storage::reverse::ReverseDb::load(path).ok();
     }
 
     pub fn lookup_text(&self, text: &str) -> Option<String> {
@@ -907,8 +937,8 @@ impl Session {
     pub fn add_dictionary(&mut self, data_dir: &Path, name: &str) {
         let started = std::time::Instant::now();
         let _timing = std::env::var("XIME_DICT_TIMING").ok().map(|_| ());
-        let table = data_dir.join(format!("{name}.table.bin"));
-        let prism = data_dir.join(format!("{name}.prism.bin"));
+        let table = artifact_path(data_dir, &format!("{name}.table.bin"));
+        let prism = artifact_path(data_dir, &format!("{name}.prism.bin"));
         let opened = if self.table_translator {
             dict::translator::ScriptTranslator::open_table(&table, &prism)
         } else {
@@ -1246,7 +1276,7 @@ impl Session {
     /// `Speller` 的 auto_select / auto_select_pattern / auto_clear。
     fn maybe_auto_select(&mut self) -> bool {
         // 每个按键都会走这里，配置只借用不 clone；先取值再改 context。
-        let (max_code_length, auto_clear, auto_select, auto_select_unique, auto_select_pattern) = {
+        let (max_code_length, auto_clear, auto_select, auto_select_pattern, delimiters) = {
             let config = self.engine.schema().config();
             (
                 config
@@ -1256,11 +1286,9 @@ impl Session {
                 config.get_string("speller/auto_clear").unwrap_or_default(),
                 config.get_bool("speller/auto_select").unwrap_or(false),
                 config
-                    .get_bool("speller/auto_select_unique_candidate")
-                    .unwrap_or(false),
-                config
                     .get_string("speller/auto_select_pattern")
                     .unwrap_or_default(),
+                config.get_string("speller/delimiter").unwrap_or_default(),
             )
         };
         let input_length = self.engine.context().input().chars().count();
@@ -1279,23 +1307,47 @@ impl Session {
         if !auto_select {
             return false;
         }
-        let unique = auto_select_unique;
-        let pattern_matches = (!auto_select_pattern.is_empty())
+        // librime 的自动上屏由 auto_select 一项控制，唯一候选即上屏，没有单独的开关。
+        let pattern = (!auto_select_pattern.is_empty())
             .then(|| regex::Regex::new(&auto_select_pattern).ok())
-            .flatten()
-            .is_some_and(|pattern| pattern.is_match(self.engine.context().input()));
-        // 到最长码只有在唯一候选时才自动上屏，多候选留给用户选。
-        let max_length_matches = candidate_count == 1
-            && max_code_length > 0
-            && self
-                .engine
-                .context_mut()
-                .menu_mut()
-                .and_then(|menu| menu.get_candidate_at(0))
-                .is_some_and(|candidate| {
-                    candidate.end().saturating_sub(candidate.start()) >= max_code_length
-                });
-        if (unique && candidate_count == 1) || pattern_matches || max_length_matches {
+            .flatten();
+        let input = self.engine.context().input().to_string();
+        let input_length = input.chars().count();
+        let Some(candidate) = self
+            .engine
+            .context_mut()
+            .menu_mut()
+            .and_then(|menu| menu.get_candidate_at(0))
+        else {
+            return false;
+        };
+        let candidate_length = candidate.end().saturating_sub(candidate.start());
+        // 自动上屏只认「吃掉整个输入、不是补全/造句、输入里没有分隔符」的候选。
+        // `phrase` 系（`completion`/`phrase`/`user_phrase`/`sentence`）一律不自动上屏。
+        let tail: String = input.chars().skip(candidate.start()).collect();
+        let auto_selectable = candidate.end() == input_length
+            && !matches!(
+                candidate.genuine_type(),
+                "completion" | "phrase" | "user_phrase" | "sentence"
+            )
+            && !tail.chars().any(|ch| delimiters.contains(ch));
+        if !auto_selectable {
+            return false;
+        }
+        let reached_max = max_code_length > 0 && candidate_length >= max_code_length;
+        let matches_input = match &pattern {
+            Some(pattern) => {
+                let code: String = input
+                    .chars()
+                    .skip(candidate.start())
+                    .take(candidate_length)
+                    .collect();
+                pattern.is_match(&code)
+            }
+            // 没配 auto_select_pattern 时，必须到最长码才自动上屏。
+            None => max_code_length == 0 || reached_max,
+        };
+        if candidate_count == 1 && matches_input {
             return self.select_candidate(0);
         }
         false
@@ -1420,7 +1472,10 @@ impl Session {
     pub fn commit_text_typed(&mut self, text: &str, commit_type: &str) {
         self.page_no = 0;
         self.engine.set_input("");
+        // 上屏即清空组合与候选，否则旧菜单会留到下一次输入里。
+        self.engine.context_mut().clear_menu();
         self.last_committed = Some(text.to_string());
+        self.commit_serial = self.commit_serial.wrapping_add(1);
         self.last_commit_type = Some(commit_type.to_string());
         self.engine.context_mut().notify_commit();
         self.push_commit_history(text, commit_type);
@@ -1439,7 +1494,9 @@ impl Session {
             .map_or(input.clone(), |(prefix, _)| prefix.to_string());
         self.page_no = 0;
         self.engine.set_input("");
+        self.engine.context_mut().clear_menu();
         self.last_committed = Some(text.clone());
+        self.commit_serial = self.commit_serial.wrapping_add(1);
         self.last_commit_type = Some("raw".to_string());
         self.push_commit_history(&text, "raw");
         self.run_lua_memorize(&text);
@@ -1497,6 +1554,9 @@ impl Session {
         }
     }
 }
+
+/// 用户词典补全候选首轮取多少条（参考实现首轮搜索上限 10）。
+const USER_COMPLETION_LIMIT: usize = 10;
 
 /// 用户词典后台刷盘：按键只更新内存，写盘交给合并写手，避免阻塞输入。
 static SYNC_DIRTY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1626,6 +1686,30 @@ fn apply_default_preset_fallback(config: &mut config::Config, preset_yaml: Optio
 pub enum ConfigValue {
     String(String),
     Bool(bool),
+}
+
+/// 部署产物路径：`build/` 子目录优先（rime 的布局），退回数据目录本身。
+///
+/// 两边都有时取较新的那份，避免读到旧产物。
+fn artifact_path(dir: &Path, file: &str) -> std::path::PathBuf {
+    let plain = dir.join(file);
+    let built = dir.join("build").join(file);
+    let modified = |path: &Path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+    match (modified(&plain), modified(&built)) {
+        (Some(plain_time), Some(built_time)) => {
+            if built_time > plain_time {
+                built
+            } else {
+                plain
+            }
+        }
+        (None, Some(_)) => built,
+        _ => plain,
+    }
 }
 
 fn is_up_to_date(source: &Path, artifact: &Path) -> bool {
@@ -1800,6 +1884,7 @@ impl XimeApi {
                 schema_id: String::new(),
                 schema_name: String::new(),
                 last_committed: None,
+                commit_serial: 0,
                 page_size: 5,
                 page_no: 0,
                 translators: Vec::new(),
@@ -1833,6 +1918,7 @@ impl XimeApi {
                 reverse_lookup_filter: None,
                 charset_filter: false,
                 single_char_filter: false,
+                uniquifier: false,
                 history_translator: None,
                 echo_translator: false,
                 switch_translator: false,
@@ -2482,8 +2568,8 @@ impl XimeApi {
                         if let Some(dictionary) = &lua_dictionary
                             && let Some(dir) = &data_dir
                         {
-                            let table = dir.join(format!("{dictionary}.table.bin"));
-                            let prism = dir.join(format!("{dictionary}.prism.bin"));
+                            let table = artifact_path(dir, &format!("{dictionary}.table.bin"));
+                            let prism = artifact_path(dir, &format!("{dictionary}.prism.bin"));
                             if let Ok(dict) = dict::dictionary::open_shared(&table, &prism) {
                                 lua.set_dictionary(dict, correction_user.clone());
                                 lua.set_data_dir(dir.clone());
@@ -2506,7 +2592,7 @@ impl XimeApi {
                         }
                         if let Some(dir) = &data_dir {
                             for name in reverse_names {
-                                let path = dir.join(format!("{name}.reverse.bin"));
+                                let path = artifact_path(dir, &format!("{name}.reverse.bin"));
                                 if let Ok(db) = storage::reverse::ReverseDb::load(&path) {
                                     lua.set_reverse_db(&name, db);
                                 }
@@ -2733,6 +2819,7 @@ impl XimeApi {
                     .unwrap_or(false);
                 session.single_char_filter =
                     filter_names.iter().any(|name| name == "single_char_filter");
+                session.uniquifier = filter_names.iter().any(|name| name == "uniquifier");
                 for name in filter_names {
                     if let Some(option) = name.strip_prefix("simplifier@") {
                         let key = format!("{option}/opencc_config");
@@ -2842,8 +2929,8 @@ impl XimeApi {
                         .is_some_and(|name| name == "correction_translator" || name == "correction")
                 })
             {
-                let table = dir.join(format!("{dictionary}.table.bin"));
-                let prism = dir.join(format!("{dictionary}.prism.bin"));
+                let table = artifact_path(dir, &format!("{dictionary}.table.bin"));
+                let prism = artifact_path(dir, &format!("{dictionary}.prism.bin"));
                 if let Ok(dict) = dict::dictionary::open_shared(&table, &prism) {
                     let config = session.engine.schema().config();
                     let patch_version = config.get_int("correction/patch_version").unwrap_or(0);
@@ -3215,8 +3302,8 @@ impl XimeApi {
         data_dir: impl AsRef<Path>,
     ) -> std::io::Result<bool> {
         let data_dir = data_dir.as_ref();
-        let table_path = data_dir.join(format!("{name}.table.bin"));
-        let prism_path = data_dir.join(format!("{name}.prism.bin"));
+        let table_path = artifact_path(data_dir, &format!("{name}.table.bin"));
+        let prism_path = artifact_path(data_dir, &format!("{name}.prism.bin"));
         if !table_path.is_file() || !prism_path.is_file() {
             return Ok(false);
         }
@@ -3325,10 +3412,13 @@ impl XimeApi {
         let mut compiled = false;
         for dictionary in dictionaries {
             let dict_yaml = data_dir.join(format!("{dictionary}.dict.yaml"));
+            // 已编译产物可能在 `build/` 里，先看现成的再决定是否重编。
+            let built_table = artifact_path(data_dir, &format!("{dictionary}.table.bin"));
+            let built_prism = artifact_path(data_dir, &format!("{dictionary}.prism.bin"));
             let table = data_dir.join(format!("{dictionary}.table.bin"));
             let prism = data_dir.join(format!("{dictionary}.prism.bin"));
             if !dict_yaml.is_file() {
-                if table.is_file() && prism.is_file() {
+                if built_table.is_file() && built_prism.is_file() {
                     compiled = true;
                     continue;
                 }
@@ -3339,10 +3429,10 @@ impl XimeApi {
             }
             // prism 还依赖 schema 的 `speller/algebra`，schema 更新后必须重建。
             let default_custom = data_dir.join("default.custom.yaml");
-            if is_up_to_date(&dict_yaml, &table)
-                && is_up_to_date(&dict_yaml, &prism)
-                && is_up_to_date(schema_path, &prism)
-                && (!default_custom.is_file() || is_up_to_date(&default_custom, &prism))
+            if is_up_to_date(&dict_yaml, &built_table)
+                && is_up_to_date(&dict_yaml, &built_prism)
+                && is_up_to_date(schema_path, &built_prism)
+                && (!default_custom.is_file() || is_up_to_date(&default_custom, &built_prism))
             {
                 compiled = true;
                 continue;
@@ -3528,8 +3618,8 @@ impl XimeApi {
             return entry.shared_clone();
         }
         if let Some(dir) = data_dir {
-            let table_path = dir.join(format!("{name}.table.bin"));
-            let prism_path = dir.join(format!("{name}.prism.bin"));
+            let table_path = artifact_path(dir, &format!("{name}.table.bin"));
+            let prism_path = artifact_path(dir, &format!("{name}.prism.bin"));
             // 码表本身也走进程级共享（见 dict::dictionary::open_shared）。
             if let Ok(dictionary) = dict::dictionary::open_shared(&table_path, &prism_path) {
                 let syllabary = (0..dictionary.table().num_syllables())
@@ -3705,6 +3795,12 @@ impl XimeApi {
     pub fn committed_text(&mut self, session_id: u64) -> Option<String> {
         self.session(session_id)
             .and_then(|session| session.last_committed.clone())
+    }
+
+    /// 上屏序号：每次上屏递增，调用方用它判断是否出现了新的上屏。
+    pub fn commit_serial(&mut self, session_id: u64) -> Option<u64> {
+        self.session(session_id)
+            .map(|session| session.commit_serial)
     }
 
     pub fn get_context(&mut self, session_id: u64) -> Option<XimeContext> {
