@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/reverse_lookup_delimiter_test.cc` 的
+//! 移植自上游同名测试 的
 //! `HonorsSchemaDelimiter`：反查/查询链路必须使用 schema 声明的分词符。
 
 use std::path::PathBuf;

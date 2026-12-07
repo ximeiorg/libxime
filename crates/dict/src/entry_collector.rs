@@ -1,4 +1,4 @@
-//! 词典条目收集，对应 `src/rime/dict/entry_collector.{h,cc}` 的核心路径。
+//! 词典条目收集。
 //!
 //! 当前覆盖：YAML 表格行解析、显式 code、空 code 按字符编码、去重、
 //! word -> codes 查询。preset vocabulary、Encoder 注入与 stem 后续补。

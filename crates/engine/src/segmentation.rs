@@ -1,4 +1,4 @@
-//! 分词段与分词结果，对应 `src/rime/segmentation.{h,cc}`。
+//! 分词段与分词结果。
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use crate::candidate::CandidatePtr;
 use crate::menu::Menu;
 
-/// 段状态，顺序与 C++ `Segment::Status` 一致。
+/// 段状态，顺序保持一致。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum SegmentStatus {

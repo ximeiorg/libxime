@@ -1,4 +1,4 @@
-//! `Rime::Table/4.0` 只读实现，对应 `src/rime/dict/table.{h,cc}`。
+//! `Rime::Table/4.0` 只读实现。
 //!
 //! 覆盖：Metadata、Syllabary、HeadIndex/TrunkIndex/TailIndex、
 //! `QueryWords` / `QueryPhrases` / `TableAccessor`。
@@ -208,7 +208,7 @@ pub struct Vocabulary {
     pub pages: BTreeMap<i32, VocabularyPage>,
 }
 
-/// Compact 词条列表（对应 `compact_entries.h` 的 `CompactDictEntryList`）。
+/// Compact 词条列表（。
 #[derive(Clone, Debug, Default)]
 pub struct CompactEntry {
     pub text_offset: usize,
@@ -492,7 +492,7 @@ impl Table {
     }
 }
 
-/// 可重试的 Table 构建器，模拟 C++ `Table` 的 Build 状态。
+/// 可重试的 Table 构建器，模拟 `Table` 的 Build 状态。
 pub struct TableBuilder {
     syllabary: Vec<String>,
     num_entries: u32,

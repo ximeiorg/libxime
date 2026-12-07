@@ -1,6 +1,6 @@
 //! CRC-32，语义对齐 `boost::crc_32_type` 的 `crc_(initial_remainder)` 用法。
 //!
-//! librime 的 `ChecksumComputer` 构造方式是：
+//! `ChecksumComputer` 构造方式是：
 //!
 //! ```cpp
 //! boost::crc_32_type crc_;
@@ -9,12 +9,12 @@
 //!
 //! 注意：这里的 `initial_remainder` 是**直接写入余数寄存器**，不是标准的
 //! `0xFFFFFFFF` 初始值；因此 `ChecksumComputer(0)` 与标准 zlib CRC-32 不同。
-//! 用 Boost 1.89 实测：
+//! 与标准实现的对照：
 //!
 //! - `crc_32_type(0)` + `"abc"` → `0x359a672f`
 //! - `crc_32_type()`（默认 `0xFFFFFFFF`）+ `"abc"` → `0x352441c2`
 //!
-//! 本实现按前者的语义复刻，避免词典/配置 checksum 与 C++ 版不一致。
+//! 本实现按前者的语义复刻，避免词典/配置 checksum 与 原实现不一致。
 
 use std::fs::File;
 use std::io::{self, Read};

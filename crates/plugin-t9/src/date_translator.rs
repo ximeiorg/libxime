@@ -1,6 +1,6 @@
 //! `t9_date_translator`：日期/时间/星期/时间戳快捷码。
 //!
-//! 对应 `librime-t9/src/t9_date_translator.cc` 的公历与中文触发词部分；
+//!
 //! 农历（`nl`）尚未移植。
 
 use chrono::{DateTime, Datelike, Local};
@@ -44,7 +44,7 @@ impl Default for DateTranslatorConfig {
 }
 
 impl DateTranslatorConfig {
-    /// 与 C++ `T9DateTranslator::InitTriggers` 相同的键与默认值。
+    /// 与 `T9DateTranslator::InitTriggers` 相同的键与默认值。
     pub fn from_config(config: &Config) -> Self {
         let mut result = Self {
             enabled: config.get_bool("t9/enable_date_translator").unwrap_or(true),
@@ -243,7 +243,7 @@ fn generate(kind: DateKind, preedit: &str, now: DateTime<Local>) -> Vec<DateCand
     result
 }
 
-/// 对应 C++ `T9DateTranslator::Query`；`now` 显式传入以便测试。
+///；`now` 显式传入以便测试。
 pub fn query(
     config: &DateTranslatorConfig,
     input: &str,
@@ -432,7 +432,7 @@ fn diff_date(date1: i32, date2: i32) -> i32 {
     }
 }
 
-/// 公历转农历，支持 1899–2100，对应 C++ `GregorianToLunar`。
+/// 公历转农历，支持 1899–2100。
 fn gregorian_to_lunar(year: i32, month: i32, day: i32) -> Option<LunarDate> {
     if !(1899..=2100).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;

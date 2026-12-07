@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/dictionary_test.cc` 的 compact 查询用例。
+//! 移植自上游同名测试 的 compact 查询用例。
 
 use std::path::PathBuf;
 

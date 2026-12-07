@@ -1,4 +1,4 @@
-//! 反查 translator/filter，对应 C++ `gear/reverse_lookup_{translator,filter}.cc`。
+//! 反查 translator/filter。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -23,7 +23,7 @@ pub struct ReverseLookup {
 impl ReverseLookup {
     /// 该反查翻译器挂在哪些 segment tag 上。
     ///
-    /// 对应 C++ `ReverseLookupTranslator::Query` 的第一句
+    /// 的第一句
     /// `if (!segment.HasTag(tag_)) return nullptr;`——没有触发标签（例如用户
     /// 没打进 `` ` `` 前缀）时它根本不应该产出候选。
     pub fn tags(&self) -> &[String] {

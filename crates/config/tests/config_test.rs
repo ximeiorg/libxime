@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/config_test.cc` 的只读部分。
+//! 移植自上游同名测试 的只读部分。
 
 use config::Config;
 

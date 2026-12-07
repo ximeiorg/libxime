@@ -1,6 +1,6 @@
 //! 自相对偏移（`OffsetPtr`）与内联结构的读取工具。
 //!
-//! C++ 侧：
+//! 侧：
 //! ```cpp
 //! template <class T, class Offset = int32_t>
 //! class OffsetPtr {

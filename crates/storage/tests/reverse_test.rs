@@ -1,4 +1,4 @@
-//! 按 C++ `ReverseDb::Build` 的布局构造 fixture，验证只读反查。
+//! 按 `ReverseDb::Build` 的布局构造 fixture，验证只读反查。
 
 use std::collections::HashMap;
 

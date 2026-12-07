@@ -1,5 +1,3 @@
-//! 移植自 `librime-t9/test/t9_right_commit_utils_test.cc`。
-
 use plugin_t9::buffer::SyllableOption;
 use plugin_t9::right_commit_utils::{
     compute_consumed_digits_from_pinyin, is_all_selected_consumed,

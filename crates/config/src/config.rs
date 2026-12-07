@@ -1,7 +1,7 @@
-//! `Config` 的只读实现，对应 `src/rime/config/config.{h,cc}` 的读取部分。
+//! `Config` 的只读实现。
 //!
 //! 当前支持：
-//! - YAML -> `ConfigItem`（标量统一存字符串，与 C++ `ConvertFromYaml` 一致）
+//! - YAML -> `ConfigItem`
 //! - `/` 路径导航（map 键、list 数字下标）
 //! - `GetBool/GetInt/GetDouble/GetString/GetList/GetMap/IsNull`
 //!
@@ -225,7 +225,7 @@ impl Config {
         self.get_list(path).map_or(0, ConfigList::size)
     }
 
-    /// 与 C++ 一致：缺失或 Null 都视为 null。
+    /// 保持一致：缺失或 Null 都视为 null。
     pub fn has_key(&self, path: &str) -> bool {
         self.get_item(path).is_some()
     }
@@ -243,7 +243,7 @@ impl Config {
 fn convert_json(node: &Value) -> ConfigItem {
     match node {
         Value::Null => ConfigItem::Null,
-        // C++ `ConvertFromYaml` 把所有标量都当字符串保存。
+        // `ConvertFromYaml` 把所有标量都当字符串保存。
         Value::Bool(value) => ConfigItem::Value(ConfigValue::String(value.to_string())),
         Value::Number(value) => ConfigItem::Value(ConfigValue::String(value.to_string())),
         Value::String(value) => ConfigItem::Value(ConfigValue::String(value.clone())),

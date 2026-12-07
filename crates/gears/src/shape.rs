@@ -1,4 +1,4 @@
-//! `shape`：全角形态转换，对应 C++ `gear/shape.cc`。
+//! `shape`：全角形态转换。
 
 use config::Config;
 use engine::context::Context;

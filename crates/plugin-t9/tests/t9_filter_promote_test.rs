@@ -1,5 +1,3 @@
-//! 移植自 `librime-t9/test/t9_filter_promote_test.cc`。
-
 use plugin_t9::filter::build_single_char_promotion_order;
 
 fn marks(text: &str) -> Vec<bool> {

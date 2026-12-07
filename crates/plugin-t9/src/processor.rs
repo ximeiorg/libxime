@@ -1,6 +1,6 @@
 //! `t9_processor`：九键数字缓冲到 Rime 输入的桥接。
 //!
-//! 对应 `librime-t9/src/t9_processor.cc` 的按键主链（数字、分词、退格）；
+//!
 //! 左栏选择/撤销由后续步骤补齐。
 
 use config::Config;

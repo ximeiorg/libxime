@@ -1,4 +1,4 @@
-//! 按 C++ `Table::Build` 的布局手工构造 `table_test.bin`，验证只读查询。
+//! 按 `Table::Build` 的布局手工构造 `table_test.bin`，验证只读查询。
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -301,9 +301,9 @@ fn query_with_syllable_graph() {
 
 #[test]
 fn reads_cpp_built_table() {
-    // 由 C++ `Table::Build`（librime 1.18.0 + marisa 0.3.1）生成。
+    // 由 `Table::Build`生成。
     let table =
-        Table::from_bytes(include_bytes!("data/table_cpp.bin").to_vec()).expect("C++ table");
+        Table::from_bytes(include_bytes!("data/table_cpp.bin").to_vec()).expect("table fixture");
     assert_eq!(table.get_syllable_by_id(0), "0");
     assert_eq!(table.get_syllable_by_id(4), "4");
     assert_eq!(table.num_syllables(), 5);

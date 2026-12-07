@@ -116,6 +116,6 @@ fn multibyte_encoding_advances_payload_bits() {
     let payload_len = usize::from(encoded[0] & 0x0F);
     assert_eq!(payload_len + 1, encoded.len());
     assert!(payload_len >= 2);
-    // 每个后续字节应来自不同的 7 位段；C++ fork 的漏移位会写出相同字节。
+    // 每个后续字节应来自不同的 7 位段；fork 的漏移位会写出相同字节。
     assert_ne!(encoded[1], encoded[2]);
 }

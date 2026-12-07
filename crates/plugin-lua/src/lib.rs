@@ -1,7 +1,7 @@
 //! Pure-Rust Lua plugin runtime.
 //!
 //! The VM is `luna-core`, a zero-dependency Lua 5.4/5.5 interpreter.  The
-//! librime-compatible `rime_api` bindings and `lua_translator` /
+//! `rime_api`-compatible bindings and `lua_translator` /
 //! `lua_filter` / `lua_processor` adapters are layered on top of this module.
 
 use std::collections::HashMap;
@@ -884,7 +884,7 @@ local function __xime_component(module)
   return parts[1] or module, mode, sub
 end
 
--- C++ `lua_gears.cc`：`*name` 走 require，普通名字取 `rime.lua` 里的全局。
+-- `*name` 走 require，普通名字取 `rime.lua` 里的全局。
 local function __xime_resolve(module_name)
   if module_name:sub(1, 1) == "*" then
     return require(module_name:sub(2))
@@ -1185,7 +1185,7 @@ function __xime_init_component(module)
     component = component[mode] or component
   end
   if type(component) == "table" and type(component.init) == "function" then
-    -- C++ `lua_gears.cc` 用 pcall 包住 init，失败仍保留组件。
+    -- init 用 pcall 包住，失败仍保留组件。
     local ok, err = pcall(component.init, env)
     if not ok then
       env.init_error = tostring(err)
@@ -2113,7 +2113,7 @@ impl LuaRuntime {
         self.vm.eval(source)
     }
 
-    /// 对应 C++ `Context::unhandled_key_notifier`：通知 Lua 侧订阅者。
+    /// 通知 Lua 侧订阅者。
     pub fn notify_unhandled_key(&self, keycode: u32, modifier: i32) {
         let _ = self.eval(&format!(
             "return __xime_fire_unhandled_key({keycode}, {modifier})"
@@ -2471,7 +2471,7 @@ impl LuaFilter {
         }
     }
 
-    /// 对应 C++ `TagMatching`：为空表示匹配所有段。
+    /// 为空表示匹配所有段。
     pub fn with_tags(mut self, tags: Vec<String>) -> Self {
         self.tags = tags;
         self
@@ -2558,7 +2558,7 @@ impl LuaFilter {
             );
         }
         if output.is_err() {
-            // C++ LuaFilter 出错时保留原 translation，不能把候选清空。
+            // LuaFilter 出错时保留原 translation，不能把候选清空。
             return Box::new(fifo_from(original));
         }
         let mut result = FifoTranslation::new();

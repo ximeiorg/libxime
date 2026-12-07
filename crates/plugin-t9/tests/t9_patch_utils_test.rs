@@ -1,5 +1,3 @@
-//! 移植自 `librime-t9/test/t9_patch_utils_test.cc`。
-
 use plugin_t9::patch_utils::{
     PacksState, evaluate_packs_state, has_preedit_lua_filter, normalize_imported_dicts_block,
     read_managed_block, replace_managed_block, sanitize_pack_name, strip_packs_lines,

@@ -1,4 +1,4 @@
-//! 部署任务的最小实现，对应 `src/rime/lever/deployment_tasks.cc`
+//! 部署任务的最小实现
 //! 的 `InstallationUpdate`。
 
 use std::path::{Path, PathBuf};

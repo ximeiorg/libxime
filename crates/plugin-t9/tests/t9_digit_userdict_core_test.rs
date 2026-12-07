@@ -1,4 +1,3 @@
-//! 移植自 `librime-t9/test/t9_digit_userdict_core_test.cc`。
 #![allow(clippy::approx_constant)]
 
 use plugin_t9::digit_userdict_core::{Entry, StorageOpKind, T9DigitUserDictCore};

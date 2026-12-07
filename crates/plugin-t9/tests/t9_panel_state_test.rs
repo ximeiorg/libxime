@@ -1,5 +1,3 @@
-//! 移植自 `librime-t9/test/t9_panel_state_test.cc`。
-
 use plugin_t9::buffer::{SyllableOption, T9Buffer};
 use plugin_t9::panel_state::{
     LeftPanelMode, LeftPanelState, LeftPanelStateData, T9PanelStateContext, get_left_panel_state,

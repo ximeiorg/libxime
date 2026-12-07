@@ -1,4 +1,4 @@
-//! 近邻纠错，对应 `src/rime/dict/corrector.{h,cc}` 的 `NearSearchCorrector`。
+//! 近邻纠错。
 //!
 //! 简化实现：对输入前缀做一次键盘邻键替换/相邻换位，再查询 Prism。
 

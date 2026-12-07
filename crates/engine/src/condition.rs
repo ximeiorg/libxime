@@ -1,4 +1,4 @@
-//! 组件条件（`when`），对应 `src/rime/gear/conditional_component.cc` 及
+//! 组件条件（`when`）
 //! 相关逻辑。
 
 use config::{ConfigItem, ConfigValue};

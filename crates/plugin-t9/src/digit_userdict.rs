@@ -1,4 +1,4 @@
-//! `T9DigitUserDict` 的 LevelDB 持久化，对应 `t9_digit_userdict.cc`。
+//! `T9DigitUserDict` 的 LevelDB 持久化。
 
 use std::path::{Path, PathBuf};
 
@@ -109,7 +109,7 @@ impl T9DigitUserDict {
         self.core.lookup(digits, limit)
     }
 
-    /// 对应 C++ `Compact`：关闭再打开，flush memtable。
+    /// 关闭再打开，flush memtable。
     pub fn compact(&mut self) {
         if !self.db.loaded() {
             return;

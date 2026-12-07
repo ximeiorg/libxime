@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/entry_collector_test.cc` 的前三个用例。
+//! 移植自上游同名测试 的前三个用例。
 
 use std::io::Write;
 

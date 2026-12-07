@@ -1,4 +1,4 @@
-//! 简化候选过滤器，对应 `src/rime/gear/simplifier.{h,cc}` 的 Convert 部分。
+//! 简化候选过滤器。
 //!
 //! OpenCC 具体转换通过 `Converter` trait 注入；当前测试覆盖 FakeOpencc
 //! 路径，真实 OpenCC 词典后续接入。

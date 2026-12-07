@@ -1,16 +1,16 @@
-//! 与 librime 的候选对齐测试（rime-wubi 方案包）。
+//! 候选对齐测试（rime-wubi 方案包）。
 //!
-//! 基准文件 `tests/data/rime-wubi-2.2.2.librime.json` 由 C++ 版 librime 生成：
+//! 基准文件 `tests/data/rime-wubi-2.2.2.baseline.json` 由基准生成器产出：
 //!
 //! ```text
-//! tools/librime-oracle/build.sh                      # 编译基准生成器
-//! tools/align/update-golden.sh <rime-wubi-2.2.2 目录> # 重新生成基准
+//! tools/baseline-oracle/build.sh                     # 编译基准生成器
+//! tools/align/update-baseline.sh <rime-wubi-2.2.2 目录> # 重新生成基准
 //! ```
 //!
 //! 方案包来自 <https://github.com/kingzcheung/rime-wubi/releases>；测试用环境变量
 //! `RIME_WUBI_DIR` 指向解压后的目录（未设置时跳过，便于本地无包环境跑全量测试）。
 //!
-//! 比较内容：同一串编码下，**上屏文本**与**当前页前 5 条候选**都要和 librime 一致。
+//! 比较内容：同一串编码下，**上屏文本**与**当前页前 5 条候选**都要和 一致。
 
 use std::path::{Path, PathBuf};
 
@@ -70,17 +70,14 @@ fn copy_tree(from: &Path, to: &Path) {
             std::fs::create_dir_all(&dest).expect("mkdir");
             copy_tree(&src, &dest);
         } else {
-            // 全量复制：除了 build/ 与隐藏文件，方案包里的东西一样都不能少。
-            // 尤其是 `lua/`（lua_translator 的模块）与 `opencc/`（简繁转换表）——
-            // 之前只拷 yaml/txt/json，Lua 模块缺失导致满屏 “module 'uuid' not found”，
-            // 而测试却照样绿。
+            // 全量复制：缺了 lua/ 或 opencc/，方案里的翻译器会静默失效。
             std::fs::copy(&src, &dest).expect("copy fixture");
         }
     }
 }
 
 #[test]
-fn candidates_align_with_librime() {
+fn candidates_align_with_baseline() {
     let Ok(pkg) = std::env::var("RIME_WUBI_DIR") else {
         eprintln!("跳过：未设置 RIME_WUBI_DIR（指向解压后的 rime-wubi 方案包目录）");
         return;
@@ -88,7 +85,7 @@ fn candidates_align_with_librime() {
     let pkg = PathBuf::from(pkg);
     assert!(pkg.is_dir(), "RIME_WUBI_DIR 不是目录: {}", pkg.display());
 
-    let golden: Golden = serde_json::from_str(include_str!("data/rime-wubi-2.2.2.librime.json"))
+    let golden: Golden = serde_json::from_str(include_str!("data/rime-wubi-2.2.2.baseline.json"))
         .expect("golden json");
 
     let user = prepare_user_dir(&pkg);
@@ -150,7 +147,7 @@ fn candidates_align_with_librime() {
         let bucket = samples.entry(category).or_default();
         if bucket.len() < 3 {
             bucket.push(format!(
-                "{}: 得到 {:?}（上屏 {:?}），librime 是 {:?}（上屏 {:?}）",
+                "{}: 得到 {:?}（上屏 {:?}），基准是 {:?}（上屏 {:?}）",
                 entry.code, candidates, commit, entry.candidates, entry.commit
             ));
         }
@@ -176,7 +173,7 @@ fn candidates_align_with_librime() {
     }
     assert!(
         over_budget.is_empty(),
-        "与 librime 的差异超出预算：\n{}",
+        "与基准的差异超出预算：\n{}",
         over_budget.join("\n")
     );
 }

@@ -1,4 +1,4 @@
-//! 用 C++ librime 预编译的 rime_ice 产物跑完整 API 路径。
+//! 用 预编译的 rime_ice 产物跑完整 API 路径。
 //! 设置 `XIME_CPP_BUILD_DIR=/path/to/full_compiled/build` 后运行。
 
 use api::XimeApi;

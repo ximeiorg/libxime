@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/segmentor_test.cc`。
+//! 移植自上游同名测试。
 
 use engine::context::Context;
 use engine::engine::Engine;

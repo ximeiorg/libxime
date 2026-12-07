@@ -1,5 +1,5 @@
-//! 标准按键处理器，对应 `src/rime/gear/{ascii_composer,speller,punctuator,
-//! selector,navigator,editor}.cc` 的核心行为。
+//! 标准按键处理器（ascii_composer / speller / punctuator /
+//! selector / navigator / editor）。
 //!
 //! 这些组件只修改 `Context`（输入/选项/待上屏/翻页请求），不直接持有
 //! Session 的翻译器或菜单构建逻辑；API 层在 `Engine::process_key` 之后
@@ -36,7 +36,7 @@ fn alphabet(config: &Config) -> String {
         .unwrap_or_else(|| "zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQPONMLKJIHGFEDCBA".to_string())
 }
 
-/// `ascii_composer` 的 `switch_key` 样式，对应 C++ `AsciiModeSwitchStyle`。
+/// `ascii_composer` 的 `switch_key` 样式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 enum AsciiSwitchStyle {
     #[default]
@@ -578,7 +578,7 @@ impl Processor for Selector {
         let Some(index) = index else {
             return ProcessResult::Noop;
         };
-        // C++ `Selector::SelectCandidateAt` 按当前页起点偏移；越界也消费按键。
+        // `Selector::SelectCandidateAt` 按当前页起点偏移；越界也消费按键。
         let index = context.page_start() + index;
         let _ = context.select_menu_candidate(index);
         ProcessResult::Accepted
@@ -606,7 +606,7 @@ impl Processor for Navigator {
         let vertical = context.get_option("_vertical");
         let code = key.keycode();
         if key.ctrl() {
-            // C++ Navigator: Ctrl+Left/Right 按音节移动光标。
+            // Navigator: Ctrl+Left/Right 按音节移动光标。
             if code == XK_LEFT {
                 let caret = context.caret_pos();
                 let target = previous_syllable_start(context, caret);
@@ -922,7 +922,7 @@ impl Processor for Punctuator {
             context.request_commit(format!("{prefix}{symbol}"), "punct");
             return ProcessResult::Accepted;
         }
-        // 无 `commit`：按 C++ 语义生成 punct 候选，由 selector/editor 确认。
+        // 无 `commit`：按 语义生成 punct 候选，由 selector/editor 确认。
         let mut rotated = Vec::with_capacity(values.len());
         for index in 0..values.len() {
             rotated.push(values[(index + offset) % values.len()].clone());
@@ -1020,7 +1020,7 @@ impl Processor for KeyBinder {
         if key.release() {
             return ProcessResult::Noop;
         }
-        // C++ `redirecting_`：合成键回放时不再匹配绑定，避免递归。
+        // `redirecting_`：合成键回放时不再匹配绑定，避免递归。
         if context.is_synthetic_key() {
             return ProcessResult::Noop;
         }

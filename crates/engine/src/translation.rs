@@ -1,4 +1,4 @@
-//! 翻译器（候选生成器），对应 `src/rime/translation.{h,cc}`。
+//! 翻译器（候选生成器）。
 //!
 //! 只实现菜单/测试需要的基础类型：`Translation` trait、Unique/Fifo/Union/
 //! Merged。Filter 相关的 Cache/Distinct/Prefetch 留到 P5。
@@ -15,7 +15,7 @@ pub trait Translation: Send {
     fn exhausted(&self) -> bool;
     fn set_exhausted(&mut self, exhausted: bool);
 
-    /// 默认比较规则：与 C++ `Translation::Compare` 一致。
+    /// 默认比较规则：保持一致。
     fn compare(&mut self, other: Option<&mut dyn Translation>, _previous: &[CandidatePtr]) -> i32 {
         let Some(other) = other else {
             return -1;

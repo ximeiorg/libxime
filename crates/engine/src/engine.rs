@@ -1,4 +1,4 @@
-//! Engine，对应 `src/rime/engine.h` 的最小可测试实现。
+//! Engine。
 //!
 //! 当前支持 `engine/processors` 列表、`when` 条件与 Processor 调用；
 //! Segmentor/Translator/Filter 管道随后续测试补齐。
@@ -170,7 +170,7 @@ impl Engine {
         self.context.set_input(input);
         let mut segmentation = Segmentation::new();
         segmentation.reset(self.context.input());
-        // C++ `ConcreteEngine::CalculateSegmentation` 的多轮循环。
+        // `ConcreteEngine::CalculateSegmentation` 的多轮循环。
         while !segmentation.has_finished_segmentation() {
             let start_pos = segmentation.get_current_start_position();
             for spec in &self.segmentors {
@@ -262,7 +262,7 @@ impl Engine {
         self.process_key_impl(key, false)
     }
 
-    /// 对应 C++ `Engine::ProcessSyntheticKey`：内部合成键。
+    /// 内部合成键。
     pub fn process_synthetic_key(&mut self, key: &KeyEvent) -> bool {
         self.process_key_impl(key, true)
     }
@@ -275,15 +275,8 @@ impl Engine {
     }
 
     fn process_key_inner(&mut self, key: &KeyEvent) -> bool {
-        // 关键：**不要** clone schema 配置。
-        //
-        // 原来是 `self.schema.config().clone()`——每个按键都把整份方案配置深拷贝
-        // 一遍（rime-ice 那套配置有几百个键、含 punctuator/translator/filter 全量
-        // 数据），一次按键十几毫秒里有一大半花在这上面。C++ 版 librime 的
-        // `ConcreteEngine::ProcessKey` 传给 processor 的是 `Config*`，不复制。
-        //
-        // 这里把 `self` 拆成几个独立字段借用：`schema` 只读、`context` 与
-        // `processor_instances` 各自可变，借用检查器才能接受「一边读配置一边处理按键」。
+        // 按引用传配置，不要每个按键都 clone 整份方案配置。
+        // 拆开字段借用，让「读配置 + 改 context」能同时成立。
         let Engine {
             processors,
             processor_instances,
@@ -311,7 +304,7 @@ impl Engine {
                 .expect("processor instance")
                 .process_key(key, context, config);
             match result {
-                // C++ 只跳出 processor 链，仍会跑 post_processors 并通知未处理键。
+                // 只跳出 processor 链，仍会跑 post_processors 并通知未处理键。
                 ProcessResult::Rejected => break,
                 ProcessResult::Accepted => return true,
                 ProcessResult::Noop => {}

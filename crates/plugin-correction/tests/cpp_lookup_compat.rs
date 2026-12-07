@@ -1,4 +1,4 @@
-//! 用 C++ 预编译的 rime_ice.table.bin 验证纠错的完整码查询路径
+//! 用 预编译的 rime_ice.table.bin 验证纠错的完整码查询路径
 //! （Syllabifier + LookupAll，而不是单音节 LookupWords）。
 //!
 //! 设置 `XIME_CPP_BUILD_DIR` 后运行；未设置时跳过。

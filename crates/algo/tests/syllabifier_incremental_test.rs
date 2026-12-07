@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/syllabifier_incremental_test.cc`。
+//! 移植自上游同名测试。
 //!
 //! 当前 `build_syllable_graph_cached` 复用全量 BFS（缓存只记录元信息），
 //! 因此增量与全量必然一致；后续再把缓存扩展换成真正的增量 BFS。

@@ -1,4 +1,4 @@
-//! 资源路径解析，对应 `src/rime/resource.{h,cc}`。
+//! 资源路径解析。
 
 use std::path::{Path, PathBuf};
 

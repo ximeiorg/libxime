@@ -1,4 +1,4 @@
-//! 用同一份 `rime_ice.dict.yaml` 编译 Rust table/prism，与 C++ 预编译产物
+//! 用同一份 `rime_ice.dict.yaml` 编译 Rust table/prism，与 预编译产物
 //! 对比候选与权重。
 //!
 //! 设置 `XIME_CPP_FULL_DIR=/path/to/full_compiled` 后运行；未设置时跳过。

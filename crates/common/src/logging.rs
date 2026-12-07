@@ -1,4 +1,4 @@
-//! 日志子系统，对应 `src/rime/logging.{h,cc}` 的核心行为。
+//! 日志子系统。
 //!
 //! 每个 severity 一个文件、阈值文件、`<app>.<SEVERITY>` 符号链接；
 //! 无目录时写 stderr。VLOG 默认关闭。

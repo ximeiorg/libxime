@@ -1,9 +1,9 @@
-//! 版本字符串比较，对应 librime `algo/utilities.cc` 的
+//! 版本字符串比较，
 //! `CompareVersionString`。
 //!
-//! 行为与 C++ 保持一致（包括对非数字字符按 `c - '0'` 处理的历史行为）。
+//! 行为与 保持一致（包括对非数字字符按 `c - '0'` 处理的历史行为）。
 
-/// 按 librime 的规则比较两个版本字符串。
+/// 比较两个版本字符串。
 ///
 /// 返回 `-1` / `0` / `1`。
 pub fn compare_version_string(x: &str, y: &str) -> i32 {

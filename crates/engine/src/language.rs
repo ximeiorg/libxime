@@ -1,5 +1,3 @@
-//! 对应 `src/rime/language.{h,cc}`。
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Language {
     name: String,

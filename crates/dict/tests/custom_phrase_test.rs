@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/custom_phrase_test.cc`。
+//! 移植自上游同名测试。
 
 use dict::UserDictionary;
 

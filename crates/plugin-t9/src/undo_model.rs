@@ -1,4 +1,4 @@
-//! T9 段模型回退（起步），对应 `librime-t9/src/t9_undo_model.{h,cc}`。
+//! T9 段模型回退（起步）。
 //!
 //! 当前覆盖数字/左选/右选/派生 buffer 与基础 Backspace；完整场景栈仍在移植。
 

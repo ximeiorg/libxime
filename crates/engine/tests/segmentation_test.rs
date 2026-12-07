@@ -1,5 +1,5 @@
 //! Segmentation / Composition 的基础行为测试。
-//! C++ 侧 `segmentor_test` 依赖 Engine/AbcSegmentor，这里先覆盖数据模型。
+//! 侧 `segmentor_test` 依赖 Engine/AbcSegmentor，这里先覆盖数据模型。
 
 use std::cell::RefCell;
 use std::sync::Arc;

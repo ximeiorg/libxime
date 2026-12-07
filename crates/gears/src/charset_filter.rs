@@ -1,4 +1,4 @@
-//! `charset_filter`：过滤扩展 CJK 字符，对应 C++ `gear/charset_filter.cc`。
+//! `charset_filter`：过滤扩展 CJK 字符。
 
 use engine::candidate::CandidatePtr;
 

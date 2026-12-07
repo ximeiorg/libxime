@@ -1,4 +1,4 @@
-//! `Projection` / `Script`，对应 `src/rime/algo/algebra.{h,cc}`。
+//! `Projection` / `Script`。
 
 use std::collections::BTreeMap;
 
@@ -9,7 +9,7 @@ use crate::spelling::{Spelling, SpellingProperties};
 
 /// 拼写脚本：音节 -> 可能拼写列表。
 ///
-/// C++ 侧是 `map<string, vector<Spelling>>`；这里用 `BTreeMap` 保持有序。
+/// `map<string, vector<Spelling>>`；这里用 `BTreeMap` 保持有序。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Script {
     map: BTreeMap<String, Vec<Spelling>>,
@@ -76,7 +76,7 @@ impl Projection {
         Self::default()
     }
 
-    /// 从 `ConfigList` 载入公式；与 C++ 一致，任一公式失败则整体失败并清空。
+    /// 从 `ConfigList` 载入公式；保持一致，任一公式失败则整体失败并清空。
     pub fn load(&mut self, settings: &ConfigList) -> bool {
         let mut calculations = Vec::with_capacity(settings.size());
         let calculus = Calculus::new();

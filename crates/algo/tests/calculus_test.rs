@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/calculus_test.cc`（12 个用例）。
+//! 移植自上游同名测试（12 个用例）。
 
 use algo::calculus::{ABBREVIATION_PENALTY, CORRECTION_PENALTY, Calculus};
 use algo::spelling::{Spelling, SpellingType};

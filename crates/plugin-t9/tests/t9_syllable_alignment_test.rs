@@ -1,5 +1,3 @@
-//! 移植自 `librime-t9/test/t9_syllable_alignment_test.cc`。
-
 use plugin_t9::buffer::{SyllableOption, T9Buffer};
 use plugin_t9::syllable_alignment::{MatchType, SyllableAlignment};
 

@@ -1,4 +1,4 @@
-//! 流式和弦双功能键处理器，对应 `src/rime/gear/streaming_chord_processor.cc` 的
+//! 流式和弦双功能键处理器
 //! 双功能键状态机（semicolon / space 暂存、超时回放、并击解冻）。
 
 use std::time::Instant;
@@ -34,7 +34,7 @@ fn mapped_key(config: &Config, name: &str) -> Option<String> {
 }
 
 fn replay_solo_key(context: &mut Context, keycode: u32, native: &str) {
-    // C++ `ReplayPendingKey`：空闲态直接把原生字符上屏，组词态交回处理器链。
+    // `ReplayPendingKey`：空闲态直接把原生字符上屏，组词态交回处理器链。
     let fallback = if context.input().is_empty() && !native.is_empty() {
         Some(native.to_string())
     } else {
@@ -70,7 +70,7 @@ impl Processor for StreamingChordProcessor {
         context: &mut Context,
         config: &Config,
     ) -> ProcessResult {
-        // C++ `is_replaying_`：合成键回放期间不再进入并击状态机。
+        // `is_replaying_`：合成键回放期间不再进入并击状态机。
         if context.is_synthetic_key() {
             return ProcessResult::Noop;
         }
@@ -123,7 +123,7 @@ impl Processor for StreamingChordProcessor {
                 .pending_time
                 .map_or(u128::MAX, |started| now.duration_since(started).as_millis());
             if pending_keycode == key.keycode() {
-                // 同键连击：回放第一次，吞噬第二次（C++ 分支 A 不区分间隔）。
+                // 同键连击：回放第一次，吞噬第二次。
                 replay_solo_key(context, pending_keycode, &chord.pending_native);
                 let chord = context.chord_mut();
                 chord.pending_keycode = None;

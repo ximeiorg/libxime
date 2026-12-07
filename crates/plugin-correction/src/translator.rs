@@ -50,7 +50,7 @@ impl CorrectionLookup for DictionaryLookup<'_> {
                 });
             }
         }
-        // C++ `LookupExactCode`：完整码必须走 Syllabifier + LookupAll 的
+        // `LookupExactCode`：完整码必须走 Syllabifier + LookupAll 的
         // 完整匹配桶；`LookupWords(exact)` 对拼音多音节码永远查不到。
         let mut syllabifier = Syllabifier::new("");
         let mut graph = SyllableGraph::default();

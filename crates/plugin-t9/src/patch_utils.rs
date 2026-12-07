@@ -1,4 +1,4 @@
-//! T9 方案补丁工具，对应 `librime-t9/src/t9_patch_utils.{h,cc}`。
+//! T9 方案补丁工具。
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PacksState {

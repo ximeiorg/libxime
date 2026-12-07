@@ -1,4 +1,4 @@
-//! Versioned C API table (`XimeApi`) mirroring librime's `RimeApi` shape.
+//! Versioned C API table (`XimeApi`).
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};

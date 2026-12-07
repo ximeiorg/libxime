@@ -1,4 +1,4 @@
-//! 用户词典基础类型，对应 `src/rime/dict/user_db.{h,cc}` 与 `text_db.cc`。
+//! 用户词典基础类型。
 //!
 //! 先实现 `UserDbValue`、内存/文本后端 `TextDb`、`UserDb` 包装；
 //! LevelDB 后端与 RepairDB 留到后续。
@@ -51,7 +51,7 @@ impl UserDbValue {
     }
 }
 
-/// 简单的 TSV 文本后端；对应 C++ `TextDb`。
+/// 简单的 TSV 文本后端。
 #[derive(Debug, Default)]
 pub struct TextDb {
     path: PathBuf,
@@ -227,7 +227,7 @@ impl UserDb {
     }
 }
 
-/// LevelDB 后端；对应 C++ `UserDbWrapper<LevelDb>`。
+/// LevelDB 后端。
 /// 与上游 `RIME_VERSION` 对齐，userdb 元数据写入该值。
 pub const RIME_VERSION: &str = "1.18.0";
 
@@ -246,7 +246,7 @@ impl LevelDbUserDb {
         }
     }
 
-    /// 关联 userdb 名称；open 成功时写入 C++ `CreateMetadata` 的三个元数据键。
+    /// 关联 userdb 名称；open 成功时写入 `CreateMetadata` 的三个元数据键。
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
         self.db_name = Some(name.into());
         self
@@ -287,7 +287,7 @@ impl LevelDbUserDb {
                 true
             }
             Err(_) => {
-                // 模拟 C++ `RepairDB`：CURRENT 指向丢失的 manifest 时，
+                // 模拟 `RepairDB`：CURRENT 指向丢失的 manifest 时，
                 // 找回目录中最新的 MANIFEST-* 并重写 CURRENT，再试一次。
                 if repair_current_file(&self.path)
                     && let Ok(db) = rusty_leveldb::DB::open(&self.path, options())
@@ -328,7 +328,7 @@ impl LevelDbUserDb {
         db.delete(key.as_bytes()).is_ok()
     }
 
-    /// 对应 C++ `Db::CreateMetadata` + `LevelDb::CreateMetadata`。
+    /// + `LevelDb::CreateMetadata`。
     fn create_metadata(&mut self) {
         let Some(name) = self.db_name.clone() else {
             return;
@@ -338,12 +338,12 @@ impl LevelDbUserDb {
         let _ = self.meta_update("/db_type", "userdb");
     }
 
-    /// 元数据键使用 `\x01` 前缀；对应 C++ `LevelDb::MetaFetch`。
+    /// 元数据键使用 `\x01` 前缀。
     pub fn meta_fetch(&mut self, key: &str) -> Option<String> {
         self.fetch(&format!("\u{1}{key}"))
     }
 
-    /// 元数据键使用 `\x01` 前缀；对应 C++ `LevelDb::MetaUpdate`。
+    /// 元数据键使用 `\x01` 前缀。
     pub fn meta_update(&mut self, key: &str, value: &str) -> bool {
         self.update(&format!("\u{1}{key}"), value)
     }

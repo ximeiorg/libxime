@@ -1,4 +1,4 @@
-//! 全局组件注册表，对应 `src/rime/registry.{h,cc}`。
+//! 全局组件注册表。
 
 use std::any::Any;
 use std::collections::HashMap;

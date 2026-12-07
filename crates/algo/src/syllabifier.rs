@@ -1,4 +1,4 @@
-//! 音节切分，对应 `src/rime/algo/syllabifier.{h,cc}`。
+//! 音节切分。
 //!
 //! 实现 BFS、剪枝、补全、歧义标记与 Transpose；canonicalizer 复用
 //! `Projection` 的 reorder 规则。T9 增量缓存留待后续。
@@ -53,7 +53,7 @@ impl<'a> Syllabifier<'a> {
         self.corrector = Some(corrector);
     }
 
-    /// 返回 `farthest`（对应 C++ `BuildSyllableGraph` 返回值）。
+    /// 返回 `farthest`。
     pub fn build_syllable_graph(
         &mut self,
         input: &str,

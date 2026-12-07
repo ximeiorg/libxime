@@ -1,4 +1,4 @@
-//! `XimeLeversApi` C ABI，对应 `rime_levers_api.h` 的最小完整实现。
+//! `XimeLeversApi` C ABI。
 
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
 use std::path::PathBuf;

@@ -1,4 +1,4 @@
-//! 拼写代数（spelling algebra），对应 `src/rime/algo/`。
+//! 拼写代数（spelling algebra）。
 //!
 //! - [`spelling`]：`Spelling` / `SpellingProperties`
 //! - [`calculus`]：`xlit` / `xform` / `erase` / `derive` / `fuzz` / `abbrev` / `reorder`

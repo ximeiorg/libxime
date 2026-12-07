@@ -74,7 +74,7 @@ impl ScriptTranslator {
         self.table_mode
     }
 
-    /// 读取 `translator/...` 配置，与 C++ Script/TableTranslator 构造函数一致。
+    /// 读取 `translator/...` 配置，与 Script/TableTranslator 构造函数一致。
     pub fn configure(&mut self, config: &Config) {
         let get_int = |key: &str, default: i64| {
             config
@@ -128,7 +128,6 @@ impl ScriptTranslator {
         }
     }
 
-    /// 对应 C++ `TranslatorOptions::IsUserDictDisabledFor`。
     pub fn user_dict_disabled_for(&self, input: &str) -> bool {
         self.disable_user_dict_patterns
             .iter()
@@ -157,7 +156,7 @@ impl ScriptTranslator {
         }
     }
 
-    /// C++ `table_translator.cc`：编码精确查询 + 前缀补全，候选类型 table/completion。
+    /// ：编码精确查询 + 前缀补全，候选类型 table/completion。
     fn translate_table(&mut self, input: &str, offset: usize) -> Option<Box<dyn Translation>> {
         let code = input
             .trim_end_matches(|ch| self.delimiters.contains(ch))
@@ -245,13 +244,13 @@ impl Translator for ScriptTranslator {
             });
             let full_code_length = end.max(1) as f64;
             for entry in entries {
-                // C++ `script_translator.cc:714`：
+                // 脚本翻译器：
                 //   quality = exp(weight) + initial_quality + quality_len / full_code_length
                 let quality = entry.weight.exp()
                     + self.initial_quality
                     + entry.quality_len / full_code_length;
                 let code = self.dictionary.decode(&entry.code).join(" ");
-                // C++ preedit 是格式化后的输入；注释在拼写与 preedit 不同、
+                // preedit 是格式化后的输入；注释在拼写与 preedit 不同、
                 // `spelling_hints` 开启或 `always_show_comments` 时显示。
                 let preedit = input.to_string();
                 let comment =

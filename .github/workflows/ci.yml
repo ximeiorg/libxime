@@ -26,12 +26,12 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
-  # 与 C++ 版 librime 的候选对齐测试（rime-wubi 方案包）。
+  # 与参考实现的候选对齐测试（rime-wubi 方案包）。
   #
-  # 基准 tests/data/rime-wubi-2.2.2.librime.json 由 tools/librime-oracle（C 程序，
-  # 链接 librime）生成；CI 里只跑纯 Rust 侧并比对，不编译 librime。
+  # 基准 tests/data/rime-wubi-2.2.2.baseline.json 由 tools/baseline-oracle 生成；
+  # CI 只跑纯 Rust 侧并比对，不编译参考实现。
   align-rime-wubi:
-    name: 候选对齐（librime vs libxime）
+    name: 候选对齐（基准 vs libxime）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

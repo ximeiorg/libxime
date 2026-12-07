@@ -1,6 +1,5 @@
 //! 纯 Rust OpenCC 封装，基于 `ferrous-opencc`。
 //!
-//! 对应 `src/rime/gear/opencc.{h,cc}` 的 ConvertWord / ConvertText 子集。
 
 use std::path::Path;
 

@@ -1,4 +1,4 @@
-//! 规则编码器，对应 `src/rime/algo/encoder.{h,cc}`。
+//! 规则编码器。
 
 use config::{Config, ConfigItem, ConfigValue};
 use regex::Regex;

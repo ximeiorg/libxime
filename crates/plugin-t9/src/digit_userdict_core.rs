@@ -1,4 +1,4 @@
-//! 九键数字用户词典核心，对应 `librime-t9/src/t9_digit_userdict_core.{h,cc}`。
+//! 九键数字用户词典核心。
 
 use std::collections::BTreeMap;
 

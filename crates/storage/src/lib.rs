@@ -8,7 +8,7 @@
 //! TODO（P3）：
 //! - `OffsetPtr`/`Array`/`List`/`String`（自相对偏移）
 //! - Prism / Table / ReverseDb / UserDb
-//! - 写入路径与 C++ 互读
+//! - 写入路径与 互读
 
 pub mod darts;
 pub mod mapped_file;

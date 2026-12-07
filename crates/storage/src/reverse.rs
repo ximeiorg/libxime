@@ -1,5 +1,4 @@
 //! `Rime::Reverse/3.1` 只读实现，对应
-//! `src/rime/dict/reverse_lookup_dictionary.{h,cc}`。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -149,7 +148,7 @@ impl ReverseDb {
         })
     }
 
-    /// 从词条与词干构建反查表（对应 C++ `ReverseDb::Build`）。
+    /// 从词条与词干构建反查表。
     pub fn build(
         syllabary: &[String],
         entries: &[ReverseEntry],
@@ -266,7 +265,7 @@ impl ReverseDb {
         Self::from_bytes(&data)
     }
 
-    /// 从 `Vocabulary` 构建（兼容 C++ 的 Vocabulary 重载）。
+    /// 从 `Vocabulary` 构建。
     pub fn build_vocabulary(
         syllabary: &[String],
         vocabulary: &Vocabulary,

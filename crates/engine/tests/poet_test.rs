@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/poet_test.cc` 的增量/全量等价性测试。
+//! 移植自上游同名测试 的增量/全量等价性测试。
 #![allow(clippy::needless_range_loop)]
 
 use std::collections::BTreeMap;

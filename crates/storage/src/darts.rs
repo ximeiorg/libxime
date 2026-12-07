@@ -1,9 +1,9 @@
 //! Darts-clone double-array 的只读 Rust 实现。
 //!
-//! 对应 `librime/include/darts.h`（DARTS_VERSION 0.32）的查询部分：
+//!
 //! `exactMatchSearch` / `commonPrefixSearch` / `traverse`。
 //!
-//! 二进制布局与 C++ 相同：每个 unit 是 32 位整数，按宿主字节序存放；
+//! 二进制布局与 相同：每个 unit 是 32 位整数，按宿主字节序存放；
 //! Android 的 arm64/armv7/x86/x86_64 都是小端，host 测试也按小端解析。
 //! 构建（`build`）尚未实现，见 TODO P3。
 
@@ -38,7 +38,7 @@ pub struct Darts {
 }
 
 impl Darts {
-    /// 从 C++ `DoubleArray::array()` 的原始字节镜像构造。
+    /// 从 `DoubleArray::array()` 的原始字节镜像构造。
     pub fn from_bytes(data: &[u8]) -> Result<Self, DartsError> {
         if data.is_empty() {
             return Err(DartsError::Empty);
@@ -55,12 +55,12 @@ impl Darts {
         Ok(Self { units })
     }
 
-    /// unit 数量（对应 C++ `size()`）。
+    /// unit 数量。
     pub fn size(&self) -> usize {
         self.units.len()
     }
 
-    /// 镜像字节数（对应 C++ `total_size()`，即 `size() * 4`）。
+    /// 镜像字节数。
     pub fn total_size(&self) -> usize {
         self.units.len() * 4
     }
@@ -139,7 +139,7 @@ impl Darts {
         results
     }
 
-    /// 从任意节点开始做前缀搜索（对应 C++ `commonPrefixSearch(..., node_pos)`）。
+    /// 从任意节点开始做前缀搜索。
     pub fn common_prefix_search_from(&self, key: &[u8], node_pos: usize) -> Vec<(usize, i32)> {
         let mut results = Vec::new();
         let mut id = node_pos;
@@ -165,7 +165,7 @@ impl Darts {
 
     /// 从 `node_pos`/`key_pos` 继续遍历。
     ///
-    /// 返回值与 C++ 一致：
+    /// 返回值保持一致：
     /// - `-2`：无法继续（label 不匹配）
     /// - `-1`：走完 key 但没有叶子
     /// - 其他：叶子 value
@@ -202,7 +202,7 @@ impl Darts {
 
 /// 简易 double-array 构建器：生成与 Darts-clone 查询兼容的 32 位 unit 镜像。
 ///
-/// 不追求与 C++ builder 字节一致，只保证 `exact_match` /
+/// 不追求与 builder 字节一致，只保证 `exact_match` /
 /// `common_prefix_search` / `traverse` 语义一致；供 Prism::Build 使用。
 pub struct DartsBuilder;
 
@@ -342,7 +342,7 @@ fn ensure_units(units: &mut Vec<u32>, used: &mut Vec<bool>, position: usize) {
 mod tests {
     use super::*;
 
-    // 由 C++ `darts.h`（0.32）生成：keys = a, ab, abc, b, ba, 中文
+    // 由 （0.32）生成：keys = a, ab, abc, b, ba, 中文
     // values = 1,2,3,4,5,6
     const FIXTURE: &[u8] = include_bytes!("../tests/data/darts.bin");
 

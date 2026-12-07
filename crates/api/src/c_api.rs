@@ -1,6 +1,6 @@
-//! 最小 C ABI：供后续 JNI / C++ 薄适配层调用。
+//! 最小 C ABI：供后续 JNI / 薄适配层调用。
 //!
-//! 这是 Xime 自有 ABI，不声称与上游 `rime_api.h` 结构体二进制兼容；
+//! 这是 Xime 自有 ABI，不声称与上游 结构体二进制兼容；
 //! 完整 `data_size` 函数表在后续里程碑补齐。
 
 use std::ffi::{CStr, CString, c_char};

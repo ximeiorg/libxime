@@ -1,4 +1,4 @@
-//! Correction plugin, ported from `librime-correction`.
+//! Corner correction plugin.
 //!
 //! The dependency-free geometry/frequency layer and the core candidate
 //! scoring live here; the MNN channel and dictionary adapter build on top.

@@ -1,5 +1,3 @@
-//! 移植自 `librime-t9/test/t9_pinyin_map_test.cc`。
-
 use plugin_t9::buffer::SyllableOption;
 use plugin_t9::pinyin_map::{
     are_digit_codes_matching, candidates, first_syllable_options, greedy_split,

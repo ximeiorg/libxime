@@ -147,14 +147,14 @@ fn deploy_schema_compiles_declared_dictionary() {
     assert!(dir.join("testdict.table.bin").is_file());
     assert!(dir.join("testdict.prism.bin").is_file());
     assert!(dir.join("testdict.reverse.bin").is_file());
-    // C++ 用 schema 文件 CRC 判断 prism 是否过期。
+    // 用 schema 文件 CRC 判断 prism 是否过期。
     let prism = std::fs::read(dir.join("testdict.prism.bin")).unwrap();
     let expected = dict::dictionary::checksum_file(&dir.join("xime.schema.yaml")).unwrap();
     assert_eq!(
         u32::from_le_bytes(prism[36..40].try_into().unwrap()),
         expected
     );
-    // reverse.bin 必须记录 table 的 dict checksum，C++ 才能判断是否过期。
+    // reverse.bin 必须记录 table 的 dict checksum，才能判断是否过期。
     let table = std::fs::read(dir.join("testdict.table.bin")).unwrap();
     let reverse = std::fs::read(dir.join("testdict.reverse.bin")).unwrap();
     assert_eq!(
@@ -1996,7 +1996,7 @@ fn backspace_clears_prediction_candidates() {
     api.set_option("prediction", true);
     api.commit_text(id, "你");
     assert!(!api.get_context(id).unwrap().candidates.is_empty());
-    // C++ Predictor 清空预测但返回 kNoop；空组合的 BackSpace 最终走 notifier。
+    // Predictor 清空预测但返回 kNoop；空组合的 BackSpace 最终走 notifier。
     assert!(!api.process_key(id, 0xff08, 0));
     assert!(api.get_context(id).unwrap().candidates.is_empty());
     let _ = std::fs::remove_dir_all(dir);

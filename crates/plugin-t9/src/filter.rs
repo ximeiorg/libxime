@@ -1,4 +1,4 @@
-//! T9 filter 纯函数，对应 `librime-t9/src/t9_filter.cc` 的提权排序。
+//! T9 filter 纯函数。
 #![allow(clippy::needless_range_loop)]
 
 /// 首音节单字提权排序。

@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/component_test.cc`。
+//! 移植自上游同名测试。
 
 use std::sync::Arc;
 

@@ -1,4 +1,4 @@
-//! Octagram grammar plugin, ported from `librime-octagram`.
+//! Octagram grammar plugin.
 //!
 //! Reads `Rime::Grammar/1.0` mapped files and scores collocations used by
 //! the poet/grammar layer.
@@ -29,8 +29,8 @@ pub mod encoding {
                     out.push((u & 0xFF) as u8);
                 }
             } else {
-                // 注意：C++ fork 的 `grammar.cc` 在循环里漏了 `u <<= 7`，
-                // 多字节字符会写成重复的 7 位；上游 librime 与本实现按位左移。
+                // 注意：fork 的 在循环里漏了 `u <<= 7`，
+                // 多字节字符会写成重复的 7 位；上游 与本实现按位左移。
                 // 这里保留上游/可解码格式，不复制该 bug。
                 let mut bits = 32;
                 while bits > 0 && (u & 0xFE00_0000) == 0 {
@@ -88,7 +88,7 @@ pub struct GramDb {
     bytes: Vec<u8>,
 }
 
-/// 对应 C++ `scale_value`：负值（未登录）固定为 -1，而不是按比例缩小。
+/// 负值（未登录）固定为 -1，而不是按比例缩小。
 pub fn scale_value(value: i32) -> f64 {
     if value >= 0 {
         f64::from(value) / GramDb::VALUE_SCALE
@@ -296,7 +296,7 @@ impl Octagram {
     }
 }
 
-/// 构建 `Rime::Grammar/1.0` 镜像，对应 C++ `GramDb::Build`。
+/// 构建 `Rime::Grammar/1.0` 镜像。
 pub struct GramDbBuilder;
 
 impl GramDbBuilder {

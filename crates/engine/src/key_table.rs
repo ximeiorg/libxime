@@ -1,6 +1,6 @@
-//! 键名/修饰键表，对应 `src/rime/key_table.{h,cc}`。
+//! 键名/修饰键表。
 //!
-//! 表数据由 C++ 源自动生成（`key_table_data.rs`），生成脚本见
+//! 表数据由 源自动生成（`key_table_data.rs`），生成脚本见
 //! `docs/progress.md` 的说明；生成保证 `NAME_TO_CODE` 按名称排序、
 //! `CODE_TO_NAME` 按 keycode 排序，便于二分查找。
 
@@ -30,7 +30,7 @@ pub const META_MASK: i32 = 1 << 28;
 pub const RELEASE_MASK: i32 = 1 << 30;
 pub const MODIFIER_MASK: i32 = 0x5f00_1fff;
 
-/// 修饰键名，顺序与 C++ `modifier_name[]` 一致。
+/// 修饰键名，顺序保持一致。
 const MODIFIER_NAMES: [Option<&str>; 32] = [
     Some("Shift"),
     Some("Lock"),

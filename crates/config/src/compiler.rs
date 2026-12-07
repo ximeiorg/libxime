@@ -1,11 +1,11 @@
 //! `__include` / `__patch` / `__append` / `__merge` 的 eager 编译器。
 //!
-//! 语义参考 `src/rime/config/config_compiler.cc` 与 `config_data.cc`：
+//! 语义参考既有实现：
 //! - `__include` 解析本地/外部引用，再把同一 map 里的字面量按 merge-tree 覆盖上去；
 //! - `__patch` 支持字符串引用、字面量 map、patch list；
 //! - `__append`、`__merge`、`/+`、`/=`、`@next/@last/@before/@after/@N`。
 //!
-//! 与 C++ 的差异：没有实现依赖图/优先级/插件的惰性求值，采用 eager 递归；
+//! 未实现依赖图/优先级/插件的惰性求值，采用 eager 递归；
 //! 循环引用目前 best-effort 返回未编译节点。
 
 use std::collections::HashMap;
@@ -239,7 +239,7 @@ impl<'a> ConfigCompiler<'a> {
         } else if merging_op {
             self.merge_map(slot, value, resource_id);
         } else if merge_tree && value.is_null() {
-            // C++: merge_tree 下 null 是 no-op
+            // merge_tree 下 null 是 no-op
         } else if merge_tree && value.is_map() {
             self.merge_map(slot, value, resource_id);
         } else {

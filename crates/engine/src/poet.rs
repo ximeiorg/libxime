@@ -1,7 +1,7 @@
-//! 造句，对应 `src/rime/gear/poet.{h,cc}` 的核心 DP。
+//! 造句。
 //!
 //! 当前实现全量动态规划；`make_sentence_incremental` 暂时复用全量结果，
-//! 保证与增量路径等价（C++ 调用方也允许失败后回退全量）。
+//! 保证与增量路径等价。
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -14,7 +14,7 @@ pub struct PoetEntry {
 
 pub type DictEntryList = Vec<PoetEntry>;
 
-/// Grammar 评分接口，对应 `src/rime/gear/grammar.h`。
+/// Grammar 评分接口。
 pub trait Grammar {
     fn query(&self, context: &str, word: &str, is_rear: bool) -> f64;
 }

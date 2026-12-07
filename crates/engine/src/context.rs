@@ -1,4 +1,4 @@
-//! Context，对应 `src/rime/context.h` 的选项部分。
+//! Context。
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -270,7 +270,6 @@ impl Context {
         self.options.contains(option)
     }
 
-    /// 对应 C++ `Context::unhandled_key_notifier`。
     pub fn connect_unhandled_key(
         &mut self,
         callback: impl Fn(&Context, &KeyEvent) + Send + 'static,
@@ -294,7 +293,7 @@ impl Context {
         self.unhandled_key_notifier = notifier;
     }
 
-    /// 清空所有会话选项；切换 schema 时对应 C++ 重建 Engine。
+    /// 清空所有会话选项；切换 schema 时Engine。
     pub fn clear_options(&mut self) {
         self.options.clear();
     }

@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/flavored_api_test.cc` 的 session 部分。
+//! 移植自上游同名测试 的 session 部分。
 
 use api::XimeApi;
 

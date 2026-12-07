@@ -1,4 +1,4 @@
-//! 右选三层消费纯函数，对应 `librime-t9/src/t9_right_commit_utils.{h,cc}`。
+//! 右选三层消费纯函数。
 
 use crate::buffer::SyllableOption;
 

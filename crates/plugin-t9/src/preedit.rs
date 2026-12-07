@@ -1,4 +1,4 @@
-//! T9 预编辑转换，对应 `librime-t9/src/t9_filter.cc` 的 converter 部分。
+//! T9 预编辑转换。
 
 fn tone_to_ascii(ch: char) -> Option<char> {
     let lower = ch.to_lowercase().next().unwrap_or(ch);

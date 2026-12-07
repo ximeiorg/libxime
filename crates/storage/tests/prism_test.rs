@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/prism_test.cc`。
+//! 移植自上游同名测试。
 
 use storage::{Prism, PrismBuilder};
 

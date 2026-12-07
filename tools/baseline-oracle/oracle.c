@@ -1,11 +1,11 @@
-// librime 侧的「对齐基准」生成器。
+// 候选基准生成器：部署方案包后逐条编码取上屏与候选。
 //
 // 用法: oracle <shared_dir> <schema_id> <code> [code...]
 // 输出: 每个 code 一行 JSON（候选文本数组），例如
 //   {"gg":["五","王","玨","琶","环"]}
 //
 // 只做一件事：把方案包部署进临时用户目录，然后逐条模拟按键、取当前页候选。
-// 编译见 build.sh（需要 librime 的头文件与动态库）。
+// 编译见 build.sh。
 #include <rime_api.h>
 #include <stdio.h>
 #include <string.h>
@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
         code_count = argc - 3;
     }
 
-    // 结果先收集：librime 的上屏文本要等**下一次** process_key 之后才可读
+    // 结果先收集：上屏文本要等下一次 process_key 之后才可读
     // （观察到的行为），所以 commit 归因到“上一条编码”。
     typedef struct {
         char *code;
@@ -136,10 +136,7 @@ int main(int argc, char **argv) {
             if (limit > 64) limit = 64;
             int page = total < limit ? total : limit;
             for (int c = 0; c < page; ++c)
-                if (ctx.menu.candidates[c].comment)
-                    result->candidates[c] = strdup(ctx.menu.candidates[c].comment);
-                else
-                    result->candidates[c] = strdup(ctx.menu.candidates[c].text);
+                result->candidates[c] = strdup(ctx.menu.candidates[c].text);
             result->candidate_count = page;
             api->free_context(&ctx);
         }

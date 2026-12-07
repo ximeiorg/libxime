@@ -1323,7 +1323,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9GetFirs
 
 // ---- Correction plugin side channel (upstream-compatible C symbols) ----
 
-/// C++ 约定：坐标数组里的 NaN 表示该键没有真实触点，不能参与几何打分。
+/// 约定：坐标数组里的 NaN 表示该键没有真实触点，不能参与几何打分。
 fn build_taps(
     letters: &str,
     off_x: Option<&[f32]>,

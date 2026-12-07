@@ -1,4 +1,4 @@
-//! 候选菜单/分页，对应 `src/rime/menu.{h,cc}`。
+//! 候选菜单/分页。
 
 use std::sync::Arc;
 

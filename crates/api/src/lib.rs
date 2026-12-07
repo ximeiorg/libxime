@@ -1,4 +1,4 @@
-//! 进程内 API 层，对应 `xime_api.h` 的 session/context/status 子集。
+//! 进程内 API 层。
 //!
 //! C ABI 与 JNI 导出仍需在此基础上补齐；当前提供可测试的 SessionManager。
 
@@ -200,7 +200,7 @@ impl Session {
                 .as_ref()
                 .map(|grammar| grammar as &dyn engine::poet::Grammar),
         )?;
-        // C++ `Poet::MakeSentence` 默认 `exclude_single_word`：单字不生成句候选。
+        // `Poet::MakeSentence` 默认 `exclude_single_word`：单字不生成句候选。
         if sentence.word_lengths.len() <= 1 {
             return None;
         }
@@ -402,7 +402,7 @@ impl Session {
                     .with_quality(entry.weight.exp() + 0.5),
                 ));
             }
-            // C++ 用户词交错：精确词在前，补全词排到系统候选之后。
+            // 用户词交错：精确词在前，补全词排到系统候选之后。
             let mut user_completions: Vec<engine::candidate::CandidatePtr> = Vec::new();
             for entry in user_dict.lookup_words(lookup_input, true) {
                 if entry.custom_code == lookup_input {
@@ -424,7 +424,7 @@ impl Session {
                 collected = user_candidates;
             }
             if !user_completions.is_empty() {
-                // C++ `kNumExactMatchOnTop`：用户补全排在首个系统精确候选之后。
+                // `kNumExactMatchOnTop`：用户补全排在首个系统精确候选之后。
                 let input_len = lookup_input.chars().count();
                 let insert_at = collected
                     .iter()
@@ -499,7 +499,7 @@ impl Session {
         }
         if !lookup_input.is_empty() {
             // 反查是否参与，取决于**当前方案有没有声明它**（switch_schema 时装载/清空），
-            // 这等价于 C++ 里 `abc_segmentor: extra_tags: [reverse_lookup]` 把每个
+            // 这等价于 里 `abc_segmentor: extra_tags: [reverse_lookup]` 把每个
             // 分段都打上标签的效果——五笔拼音方案靠它做五笔/拼音混输。
             if let Some(reverse) = &self.reverse_lookup {
                 let mut reverse_candidates =
@@ -574,7 +574,7 @@ impl Session {
                     .collect();
             }
         }
-        // 与 C++ `uniquifier` 一致：按文本合并同文本候选，而不是丢弃。
+        // 保持一致：按文本合并同文本候选，而不是丢弃。
         let mut filtered = engine::translation::FifoTranslation::new();
         for candidate in engine::candidate::uniquify_candidates(collected) {
             filtered.append(candidate);
@@ -669,8 +669,8 @@ impl Session {
         if self.predictor.is_none() {
             return;
         }
-        // C++ `Predictor::OnContextUpdate`：`prediction` 开关关闭时不预测。
-        // C++ `Context::get_option` 未声明时默认 false；预测必须由 schema/客户端
+        // `Predictor::OnContextUpdate`：`prediction` 开关关闭时不预测。
+        // `Context::get_option` 未声明时默认 false；预测必须由 schema/客户端
         // 显式打开。
         let prediction_enabled = self
             .option_state
@@ -703,7 +703,7 @@ impl Session {
                 return;
             }
         }
-        // C++ `Predictor`：无上屏历史时用 `$` 查询句首预测。
+        // `Predictor`：无上屏历史时用 `$` 查询句首预测。
         let text = self
             .last_committed
             .clone()
@@ -904,7 +904,7 @@ impl Session {
             && candidate_type != "sentence"
             && let Some(code) = candidate_code.as_deref().filter(|code| !code.is_empty())
         {
-            // C++ Memory::Memorize 用候选自身的 DictEntry code，而不是当前输入。
+            // Memory::Memorize 用候选自身的 DictEntry code，而不是当前输入。
             let entry = dict::user_dictionary::DictEntry {
                 text: text.clone(),
                 custom_code: code.to_string(),
@@ -929,8 +929,8 @@ impl Session {
         self.select_candidate(global)
     }
 
-    /// C++ `Memory::Memorize`：按键选词与 API 选词共用同一学习入口。
-    /// 对应 C++ `TableTranslator::Memorize` 的 `encode_commit_history`。
+    /// `Memory::Memorize`：按键选词与 API 选词共用同一学习入口。
+    /// 的 `encode_commit_history`。
     fn encode_commit_history(&mut self) {
         if !self.enable_encoder || !self.encode_commit_history {
             return;
@@ -1047,7 +1047,7 @@ impl Session {
         self.run_lua_select();
         let input = self.engine.context().input().to_string();
         let end = candidate.end().min(input.len());
-        // C++ `Context::Select` 只确认候选覆盖的段；补全/部分匹配候选
+        // `Context::Select` 只确认候选覆盖的段；补全/部分匹配候选
         // 选择后应保留剩余输入继续组合。
         let partial = end > 0 && end < input.len() && candidate_type != "prediction";
         let remainder = if partial {
@@ -1111,7 +1111,7 @@ impl Session {
         }
     }
 
-    /// C++ `Context::unhandled_key_notifier` 的 Memory 行为：
+    /// `Context::unhandled_key_notifier` 的 Memory 行为：
     /// 未处理的 BackSpace 撤销上一次学习；其他未处理键结束学习会话。
     fn on_unhandled_key(&mut self, key: &engine::key_event::KeyEvent) {
         const SHIFT_MASK: i32 = 1 << 0;
@@ -1120,18 +1120,17 @@ impl Session {
             return;
         }
         if key.keycode() == XK_BACKSPACE {
-            // C++ Predictor 在 BackSpace 上清空预测（但通常返回 kNoop）。
+            // Predictor 在 BackSpace 上清空预测（但通常返回 kNoop）。
             self.clear_prediction();
             self.prediction_iteration = 0;
             if let Some(user_dict) = &mut self.user_dict {
-                // 只有这次上屏真的学过东西才需要回退 + 刷盘；没有学习记录时
-                // 原来也会整本同步一遍 LevelDB——实测退格一次 360ms，全是写盘。
+                // 只在这次上屏真的学过东西时回退并刷盘，否则整本重写纯属浪费。
                 if !self.learned_entries.is_empty() {
                     for entry in &self.learned_entries {
                         user_dict.update_entry(entry, -1);
                     }
                     if let Some(path) = &self.user_db_path {
-                        // 写盘异步化（librime 同样是后台刷盘）：拷一份内存态交给
+                        // 写盘异步化：拷一份内存态交给
                         // 后台线程，退格键不必等 LevelDB 落盘。
                         schedule_user_dict_sync(user_dict.shared_clone(), path.clone());
                     }
@@ -1166,11 +1165,9 @@ impl Session {
         }
     }
 
-    /// C++ `Speller` 的 auto_select / auto_select_pattern / auto_clear。
+    /// `Speller` 的 auto_select / auto_select_pattern / auto_clear。
     fn maybe_auto_select(&mut self) -> bool {
-        // 只借配置、不 clone：这个函数**每个按键**都会跑，原来每次都深拷贝整份
-        // schema 配置（C++ 版 Snapshot 里传的是 `Config*`，不复制）。
-        // 需要的值先取成局部变量，借用立即结束，后面才好改 context。
+        // 每个按键都会走这里，配置只借用不 clone；先取值再改 context。
         let (max_code_length, auto_clear, auto_select, auto_select_unique, auto_select_pattern) = {
             let config = self.engine.schema().config();
             (
@@ -1209,11 +1206,7 @@ impl Session {
             .then(|| regex::Regex::new(&auto_select_pattern).ok())
             .flatten()
             .is_some_and(|pattern| pattern.is_match(self.engine.context().input()));
-        // 「到最长码就上屏」只在**唯一候选**时做。
-        //
-        // C++ `AutoSelectAtMaxCodeLength` 还要求 `cand->end() == input.length()`
-        // 且没有分隔符；这里更保守：多候选（例如 `gggg` 的 王/五一/琵琶）不自动
-        // 上屏，让用户看到候选列表——与 librime 的实际表现一致。
+        // 到最长码只有在唯一候选时才自动上屏，多候选留给用户选。
         let max_length_matches = candidate_count == 1
             && max_code_length > 0
             && self
@@ -1345,7 +1338,7 @@ impl Session {
         self.commit_text_typed(text, "phrase");
     }
 
-    /// 按 C++ `CommitRecord.type` 记录上屏类型；预测器依赖它判断预测链。
+    /// 按 `CommitRecord.type` 记录上屏类型；预测器依赖它判断预测链。
     pub fn commit_text_typed(&mut self, text: &str, commit_type: &str) {
         self.page_no = 0;
         self.engine.set_input("");
@@ -1427,15 +1420,7 @@ impl Session {
     }
 }
 
-/// 用户词典的后台刷盘（合并写入）。
-///
-/// 用户词典的写盘原来是**每次选举/回退都同步做一遍**（`sync_to_leveldb` 会把整本
-/// 词典重写），实测选一个词 400ms、退格一次 360ms —— 按键全卡在 I/O 上。
-/// librime 的 `UserDictionary` 是内存更新 + 后台 commit，按键不等落盘。
-///
-/// 这里用一个「合并」写手：请求只记脏标记，已经在跑就不再起线程；写手每轮结束
-/// 检查期间有没有新变化，有就再写一次（`shared_clone` 共享同一份内存态，写手看到
-/// 的永远是最新数据）。
+/// 用户词典后台刷盘：按键只更新内存，写盘交给合并写手，避免阻塞输入。
 static SYNC_DIRTY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static SYNC_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -1666,8 +1651,7 @@ pub struct XimeApi {
     user_dicts: BTreeMap<String, UserDictionary>,
     /// 已经装好（码表音节表 + `.userdb` 全量）的用户词典名。
     ///
-    /// 对齐 librime：用户词典是常驻对象，打开一次就复用；原来每次 `switch_schema`
-    /// 都 `load_from_leveldb` 全扫一遍 userdb，实测占切换耗时的一半以上。
+    /// 用户词典常驻，打开一次即复用，切换方案时不再全量重读。
     loaded_user_dicts: BTreeSet<String>,
     user_config: BTreeMap<String, ConfigValue>,
     options: BTreeMap<String, bool>,
@@ -1733,7 +1717,7 @@ impl XimeApi {
                 max_encode_phrase_length: 0,
             },
         );
-        // C++ session options 默认全关；`set_option` 只作用于已存在的 session。
+        // session options 默认全关；`set_option` 只作用于已存在的 session。
         id
     }
 
@@ -1816,7 +1800,7 @@ impl XimeApi {
         session.engine.context_mut().highlight(index)
     }
 
-    /// 对应 C++ `Switches::GetStateLabel`：返回开关当前状态的显示文案。
+    /// 返回开关当前状态的显示文案。
     pub fn state_label(&mut self, session_id: u64, option: &str, state: i32) -> Option<String> {
         let session = self.session(session_id)?;
         let list = session
@@ -2013,7 +1997,7 @@ impl XimeApi {
         self.data_dir = Some(dir.into());
     }
 
-    /// C++ `Engine::InitializeOptions`：按 schema `switches[].reset` 初始化选项。
+    /// `Engine::InitializeOptions`：按 schema `switches[].reset` 初始化选项。
     fn apply_schema_switches(session: &mut Session) {
         let Some(list) = session
             .engine
@@ -2099,7 +2083,7 @@ impl XimeApi {
             session.engine.context_mut().clear_unhandled_key_notifier();
             session.switch_schema(schema_id);
             session.schema_list = schema_list.clone();
-            // C++ 切换 schema 会重建 Engine/Context，选项回到默认关闭。
+            // 切换 schema 会重建 Engine/Context，选项回到默认关闭。
             session.engine.context_mut().clear_options();
             session.option_state.clear();
             if let Some(config) = loaded {
@@ -2205,10 +2189,7 @@ impl XimeApi {
                                 .is_some_and(|name| name == "reverse_lookup_filter")
                         })
                     });
-                // 切方案要先把上一个方案装上的组件清掉：C++ 的 Engine::ApplySchema
-                // 会重建整条组件链，libxime 原来只做“有就覆盖”，于是从「五笔拼音」
-                // 切到「五笔86」时，反查组件还留着上一个方案的配置，`w` 会混进
-                // 拼音候选——这正是与 librime 候选不一致的根因。
+                // 切方案先清掉旧组件，避免上一个方案的反查器残留。
                 session.reverse_lookup = None;
                 session.reverse_lookup_filter = None;
                 if let Some(dir) = data_dir.as_ref() {
@@ -2648,7 +2629,7 @@ impl XimeApi {
                 if let Ok(dict) = dict::dictionary::open_shared(&table, &prism) {
                     let config = session.engine.schema().config();
                     let patch_version = config.get_int("correction/patch_version").unwrap_or(0);
-                    // C++ `correction_translator.cc:330-348`：patch_version < 2 时
+                    // 校正词典 patch_version < 2 时
                     // 旧 custom.yaml 的调参键一律忽略，只用插件内置默认值。
                     let legacy_tuning = patch_version < 2;
                     let tuned = |key: &str| {
@@ -2806,7 +2787,7 @@ impl XimeApi {
                 }
             }
             if let Some(user_dict) = user_dict {
-                // 词典内容由 `ensure_user_dict` 一次性装好（与 librime 的常驻用户
+                // 词典内容由 `ensure_user_dict` 一次性装好（常驻用户
                 // 词典一致），这里只把句柄交给会话。
                 let db_path = data_dir
                     .as_ref()
@@ -2871,7 +2852,7 @@ impl XimeApi {
         self.options.insert(name.to_string(), value);
         for session in self.sessions.values_mut() {
             session.option_state.insert(name.to_string(), value);
-            // C++ `Engine::OnOptionUpdate`：选项必须写入 Context，条件组件、
+            // `Engine::OnOptionUpdate`：选项必须写入 Context，条件组件、
             // Lua `ctx:get_option` 与 ascii_mode 依赖它。
             session.engine.context_mut().set_option(name, value);
             for runtime in &session.lua_runtimes {
@@ -2921,11 +2902,7 @@ impl XimeApi {
 
     /// 解析并缓存方案配置。
     ///
-    /// 对齐 librime 的 `Deployer::GetSchema()`：`Schema`（含解析好的 `Config`）由
-    /// 部署器持有、跨会话复用；原来每次 `switch_schema` 都重新读 YAML 并重放
-    /// `*.custom.yaml`，采样里 serde_saphyr 反序列化占了相当一块。
-    ///
-    /// 用文件 mtime + 长度做签名，文件被重写（重新部署）后自动失效。
+    /// 方案配置按文件签名（mtime + 长度）缓存，重新部署后自动失效。
     pub fn load_schema_config_cached(schema_path: &Path) -> std::io::Result<config::Config> {
         use std::sync::{Mutex, OnceLock};
         type ConfigCache =
@@ -3090,7 +3067,7 @@ impl XimeApi {
         self.deploy_schema_with_checksum(schema_path, data_dir.as_ref(), schema_path)
     }
 
-    /// `checksum_source` 是 C++ `DictCompiler::Compile(schema_file)` 实际读取的
+    /// `checksum_source` 是 `DictCompiler::Compile(schema_file)` 实际读取的
     /// 文件；deploy 时用 `build/<id>.schema.yaml`，单独调用时用源 schema。
     fn deploy_schema_with_checksum(
         &self,
@@ -3212,7 +3189,7 @@ impl XimeApi {
             }
         }
         schemas.sort();
-        // C++ deploy 把编译产物放在 build/；同步复制一份，保持目录布局兼容。
+        // deploy 把编译产物放在 build/；同步复制一份，保持目录布局兼容。
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name();
@@ -3309,7 +3286,7 @@ impl XimeApi {
 
     /// 取（必要时装上）某本用户词典。
     ///
-    /// 对齐 librime 的 `Schema`/`UserDictionary` 常驻模型：音节表与 `.userdb`
+    /// 的 `Schema`/`UserDictionary` 常驻模型：音节表与 `.userdb`
     /// 只读一次，之后各会话 `shared_clone()` 共用；不再每次切方案重扫。
     fn ensure_user_dict(&mut self, name: &str, data_dir: Option<&Path>) -> UserDictionary {
         let already_loaded = self.loaded_user_dicts.contains(name);
@@ -3376,7 +3353,7 @@ impl XimeApi {
         }
     }
 
-    /// 对应 C++ `Deployer::RunTask` 的最小任务集。
+    /// 的最小任务集。
     pub fn run_task(&mut self, name: &str) -> bool {
         let Some(dir) = self.data_dir.clone() else {
             return false;
@@ -3478,9 +3455,7 @@ impl XimeApi {
 
     /// 当前输入串（不重建候选菜单）。
     ///
-    /// `get_context` 会顺带把候选列表建出来（实测几毫秒）；输入法每个按键要问
-    /// 好几次「有没有组合串 / 预编辑串是什么」，用这个轻量版本就够，别为了一个
-    /// 字符串付整份候选的代价。
+    /// 不重建候选，只取输入串；按键路径上频繁调用。
     pub fn input(&mut self, session_id: u64) -> Option<String> {
         self.session(session_id)
             .map(|session| session.engine.context().input().to_string())
@@ -3506,7 +3481,7 @@ pub mod c_api_table;
 
 pub mod c_api_levers;
 
-/// C++ `ContextualTranslation` 的近似：按 (end,type) 分组，用 grammar 重排。
+/// `ContextualTranslation` 的近似：按 (end,type) 分组，用 grammar 重排。
 pub fn rerank_contextual(
     candidates: Vec<engine::candidate::CandidatePtr>,
     grammar: &dyn engine::poet::Grammar,

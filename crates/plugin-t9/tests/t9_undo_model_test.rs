@@ -1,4 +1,4 @@
-//! 移植自 `librime-t9/test/t9_undo_model_test.cc` 的基础段模型用例。
+//! 段模型回退的基础用例。
 
 use plugin_t9::buffer::{SyllableOption, T9Buffer};
 use plugin_t9::undo_model::{SegmentPhase, T9UndoModel};

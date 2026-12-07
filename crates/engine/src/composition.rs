@@ -1,4 +1,4 @@
-//! 组合/预编辑，对应 `src/rime/composition.{h,cc}`。
+//! 组合/预编辑。
 
 use std::ops::{Deref, DerefMut};
 
@@ -267,7 +267,7 @@ impl Composition {
     }
 }
 
-/// 按字节切片；非法边界返回空串（librime 的位置本就是字节偏移）。
+/// 按字节切片；非法边界返回空串。
 fn slice(text: &str, start: usize, end: usize) -> &str {
     text.get(start..end).unwrap_or("")
 }

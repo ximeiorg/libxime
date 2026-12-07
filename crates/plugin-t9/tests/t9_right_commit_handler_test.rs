@@ -1,4 +1,4 @@
-//! 移植自 `librime-t9/test/t9_right_commit_handler_test.cc` 的 digitSegment 部分。
+//! 右选消费：digitSegment 部分。
 
 use plugin_t9::buffer::{SyllableOption, T9Buffer};
 use plugin_t9::right_commit_handler::{RightCommitContext, T9RightCommitHandler};

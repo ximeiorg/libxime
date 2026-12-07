@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/user_db_test.cc` 的前三个用例。
+//! 移植自上游同名测试 的前三个用例。
 
 use std::path::PathBuf;
 

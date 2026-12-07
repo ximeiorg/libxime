@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/algebra_test.cc`（2 个用例）。
+//! 移植自上游同名测试（2 个用例）。
 
 use std::f64::consts::LN_2;
 

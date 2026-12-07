@@ -1,5 +1,4 @@
-//! Translator/echo_translator 的最小实现，对应 `src/rime/translator.h` 与
-//! `src/rime/gear/echo_translator.cc`。
+//! Translator/echo_translator 的最小实现
 
 use crate::candidate::{CandidatePtr, SimpleCandidate};
 use crate::segmentation::Segmentation;

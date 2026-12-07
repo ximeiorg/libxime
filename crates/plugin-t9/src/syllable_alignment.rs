@@ -1,4 +1,4 @@
-//! 音节与 T9Buffer 对齐，对应 `librime-t9/src/t9_syllable_alignment.{h,cc}`。
+//! 音节与 T9Buffer 对齐。
 
 use crate::buffer::T9Buffer;
 use crate::right_commit_utils::{parse_syllables, pinyin_to_digit_code};

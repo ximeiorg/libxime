@@ -1,8 +1,8 @@
 //! Correction candidate generation/scoring, ported from the core of
-//! `correction_translator.cc`.
+//! .
 //!
 //! The translator owns the dictionary; this module only needs a lookup
-//! interface so the scoring logic stays testable without librime internals.
+//! interface so the scoring logic stays testable without internals.
 
 use crate::channel::ChannelModel;
 use crate::geometry::{FreqTable, NeighborTable, TapDir, delta_of, dir_of};
@@ -277,7 +277,7 @@ impl<'a> CorrectionScorer<'a> {
         lookup.lang_weight
     }
 
-    /// C++ `LookupExactCode` 的 freq 后处理：
+    /// `LookupExactCode` 的 freq 后处理：
     /// 完整词叠加真实词频；前缀用 mass；没有前缀质量则视为空码。
     pub(crate) fn adjust_lookup(&self, code: &str, mut lookup: CodeLookup) -> CodeLookup {
         if let Some(freq) = self.freq

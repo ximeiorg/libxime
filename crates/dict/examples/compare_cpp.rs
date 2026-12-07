@@ -1,4 +1,4 @@
-//! 编译给定 dict，并与 C++ 预编译 table 做候选/权重对比。
+//! 编译给定 dict，并与 预编译 table 做候选/权重对比。
 use std::path::{Path, PathBuf};
 
 use algo::syllabifier::Syllabifier;

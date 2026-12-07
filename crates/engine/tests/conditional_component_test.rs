@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/conditional_component_test.cc` 的 Processor 用例。
+//! 移植自上游同名测试 的 Processor 用例。
 //! Translator/Filter/Segmentor 依赖完整 Engine 管道，暂未纳入。
 
 use std::sync::atomic::{AtomicUsize, Ordering};

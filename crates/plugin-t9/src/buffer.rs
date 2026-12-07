@@ -1,4 +1,4 @@
-//! T9 结构化输入模型，对应 `librime-t9/src/t9_buffer.{h,cc}`。
+//! T9 结构化输入模型。
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SyllableOption {

@@ -1,5 +1,3 @@
-//! 移植自 `librime-t9/test/t9_state_machine_test.cc`。
-
 use plugin_t9::buffer::SyllableOption;
 use plugin_t9::state_machine::{T9State, T9StateMachine};
 

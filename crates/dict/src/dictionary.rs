@@ -1,4 +1,4 @@
-//! 词典查询与编译，对应 `src/rime/dict/dictionary.{h,cc}` 的核心路径。
+//! 词典查询与编译。
 //!
 //! `DictCompiler` 把 `.dict.yaml` 编译为 `Table` + `Prism`；`Dictionary`
 //! 从这两个镜像做 exact / predictive / syllable-graph 查询。
@@ -17,16 +17,16 @@ use storage::table::{ShortEntry, Table, Vocabulary};
 
 use crate::user_dictionary::DictEntry;
 
-/// `log(1e8)`；C++ `dictionary.cc` 用它将 Table 的 log 权重还原为表层权重。
+/// `log(1e8)`； 用它将 Table 的 log 权重还原为表层权重。
 pub const LOG_WEIGHT_OFFSET: f64 = 18.420_680_743_952_367;
 
-/// 与 C++ `ChecksumComputer` 一致的文件 checksum（boost `crc_32_type(0)`）。
+/// 保持一致的文件 checksum（boost `crc_32_type(0)`）。
 pub fn checksum_file(path: &Path) -> std::io::Result<u32> {
     common::crc32::checksum_file(path)
 }
 
 /// Table 存储的是 `log(weight)`；权重为 0 时使用 `log(DBL_EPSILON)`，
-/// 与 C++ `dict_compiler.cc` 的 `log(entry.weight > 0 ? entry.weight : DBL_EPSILON)`
+/// 与 的 `log(entry.weight > 0 ? entry.weight : DBL_EPSILON)`
 /// 完全一致。
 pub fn to_log_weight(weight: f64) -> f64 {
     if weight > 0.0 {
@@ -153,7 +153,7 @@ impl DictCompiler {
     }
 
     /// 带 schema 配置编译：`speller/algebra` 会写入 prism 的拼写映射，
-    /// 与 C++ `DictCompiler::BuildPrism` 一致。
+    /// 保持一致。
     pub fn compile_with_schema(
         dict_files: &[impl AsRef<Path>],
         table_path: &Path,
@@ -171,7 +171,7 @@ impl DictCompiler {
         )
     }
 
-    /// 带 schema checksum 的编译入口；C++ 用 schema 文件 CRC 判断 prism 是否过期。
+    /// 带 schema checksum 的编译入口；用 schema 文件 CRC 判断 prism 是否过期。
     pub fn compile_with_schema_checksum(
         dict_files: &[impl AsRef<Path>],
         table_path: &Path,
@@ -205,9 +205,9 @@ impl DictCompiler {
         }
         let settings = load_compiler_settings(dict_files);
         let dict_checksum = compute_dict_file_checksum(dict_files, &settings);
-        // C++ `EntryCollector::CreateEntryImpl`：同 text+code 只保留最先出现
+        // `EntryCollector::CreateEntryImpl`：同 text+code 只保留最先出现
         // 的一条（import_tables 上面的词典优先）。
-        // C++ 只对单音节码去重；多音节重复词条保留（按权重参与候选/造句）。
+        // 只对单音节码去重；多音节重复词条保留（按权重参与候选/造句）。
         let mut seen_entries = BTreeSet::new();
         entries.retain(|entry| {
             entry.code.len() != 1 || seen_entries.insert((entry.text.clone(), entry.code.join(" ")))
@@ -276,12 +276,12 @@ impl DictCompiler {
                         || entry.text.chars().count() <= settings.max_phrase_length)
             });
         }
-        // 编码/预设词可能再次产生重复的 text+code；C++ `Finish()` 会再查一遍。
+        // 编码/预设词可能再次产生重复的 text+code；`Finish()` 会再查一遍。
         let mut seen_encoded = BTreeSet::new();
         entries.retain(|entry| {
             entry.code.len() != 1 || seen_encoded.insert((entry.text.clone(), entry.code.join(" ")))
         });
-        // C++ `SortCompactEntries`：`sort: original` 保持词典原始顺序。
+        // `SortCompactEntries`：`sort: original` 保持词典原始顺序。
         if dict_sort_order(dict_files) != "original" {
             entries.sort_by(|a, b| {
                 b.weight
@@ -334,7 +334,7 @@ impl DictCompiler {
     }
 }
 
-/// 对应 C++ `dictionary::match_extra_code`：把 3 音节索引码之后的
+/// 把 3 音节索引码之后的
 /// `extra_code` 沿音节图继续匹配，返回 `(匹配深度, 真实 end_pos)`。
 fn match_extra_code(
     extra_code: &[i32],
@@ -363,7 +363,7 @@ fn match_extra_code(
     best
 }
 
-/// C++ `compute_dict_file_checksum`：主词典 + `import_tables` + 预设词表。
+/// `compute_dict_file_checksum`：主词典 + `import_tables` + 预设词表。
 fn compute_dict_file_checksum(dict_files: &[impl AsRef<Path>], settings: &CompilerSettings) -> u32 {
     let mut checksum = Crc32::new(0);
     for file in dict_files {
@@ -413,7 +413,7 @@ fn add_entry(
     } else {
         let tail = page.next_level.get_or_insert_with(Vocabulary::default);
         let tail_page = tail.pages.entry(-1).or_default();
-        // C++ `Table::BuildTailIndex` 按完整码切出 `[3..]` 作为 extra_code；
+        // `Table::BuildTailIndex` 按完整码切出 `[3..]` 作为 extra_code；
         // 这里必须保存完整码，而不是递归到第 3 层时的剩余码。
         tail_page.entries.push(ShortEntry {
             text: text.to_string(),
@@ -552,7 +552,7 @@ fn dict_sort_order(dict_files: &[impl AsRef<Path>]) -> String {
     "by_weight".to_string()
 }
 
-/// 按 C++ `DictCompiler::BuildPrism` 应用 `speller/algebra` 并生成 prism。
+/// 按 `DictCompiler::BuildPrism` 应用 `speller/algebra` 并生成 prism。
 fn build_prism(
     syllabary: &[String],
     ids: &BTreeMap<&str, i32>,
@@ -766,7 +766,7 @@ static DICTIONARIES: OnceLock<Mutex<HashMap<DictionaryKey, Arc<Dictionary>>>> = 
 
 /// 进程内共享的 `Prism`。
 ///
-/// `Darts::from_bytes` 会把整个双数组**拷贝**成 `Vec<u32>`（librime 是直接在
+/// `Darts::from_bytes` 会把整个双数组**拷贝**成 `Vec<u32>`（是直接在
 /// mmap 上零拷贝查的）；每个会话各建一份 Prism 就是几十 MB。这里按文件共享，
 /// 与码表字典一样只解析一次。
 static PRISMS: OnceLock<Mutex<HashMap<PathBuf, Arc<Prism<'static>>>>> = OnceLock::new();
@@ -995,7 +995,7 @@ impl Dictionary {
     ) -> DictEntry {
         let entry = accessor.entry().expect("entry");
         let code = accessor.code();
-        // C++ `DictEntryIterator::Peek`：
+        // `DictEntryIterator::Peek`：
         //   weight = table_weight - log(1e8) + credibility
         // 这里得到的是 log 域表层权重，候选 quality 用 exp(weight)。
         let weight = f64::from(entry.weight) - LOG_WEIGHT_OFFSET + accessor.credibility();

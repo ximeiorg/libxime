@@ -1,4 +1,4 @@
-//! 拼写代数运算（spelling calculus），对应 `src/rime/algo/calculus.{h,cc}`。
+//! 拼写代数运算（spelling calculus）。
 //!
 //! 支持的公式：
 //! - `xlit/abc/ABC/`
@@ -9,10 +9,10 @@
 //! - `abbrev/^([zcs]h).*$/$1/`
 //! - `reorder/zyx/`、`reorder/zyx/dedup`
 //!
-//! 与 C++ 的差异：
+//! 与参考实现的差异：
 //! - 使用 Rust `regex` 代替 Boost.Regex；`\l`/`\u` 会被翻译为 `[a-z]`/`[A-Z]`。
 //!   若 schema 使用了 lookaround / 反向引用，需要后续切到 `fancy-regex`（TODO S-06）。
-//! - C++ 的异常路径改为 `Option`/`bool`，解析失败返回 `None`，运行期不 panic。
+//! - 的异常路径改为 `Option`/`bool`，解析失败返回 `None`，运行期不 panic。
 
 use std::collections::HashMap;
 
@@ -70,7 +70,7 @@ impl Calculus {
     }
 }
 
-/// 把 Boost.Regex 中 librime 用到的 `\l` / `\u` 翻译成 Rust regex 语法。
+/// 把 Boost.Regex 中 用到的 `\l` / `\u` 翻译成 Rust regex 语法。
 fn compile_pattern(pattern: &str) -> Option<Regex> {
     let mut translated = String::with_capacity(pattern.len());
     let mut chars = pattern.chars();
@@ -135,7 +135,7 @@ impl Calculation for Transliteration {
     }
 }
 
-/// Rust regex 的 `$1on` 会被解析成组名 `1on`；C++ Boost 语义是 `$1` + `on`。
+/// Rust regex 的 `$1on` 会被解析成组名 `1on`；Boost 语义是 `$1` + `on`。
 /// 把 `$<digits>` 统一改成 `${<digits>}`，避免替换结果为空。
 fn normalize_replacement(replacement: &str) -> String {
     let mut result = String::with_capacity(replacement.len());

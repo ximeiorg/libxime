@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/simplifier_test.cc` 的 FakeOpencc 用例。
+//! 移植自上游同名测试 的 FakeOpencc 用例。
 
 use std::sync::Arc;
 

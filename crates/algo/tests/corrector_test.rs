@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/corrector_test.cc`（跳过 DISABLED 的换位用例）。
+//! 移植自上游同名测试（跳过 DISABLED 的换位用例）。
 
 use std::collections::BTreeMap;
 

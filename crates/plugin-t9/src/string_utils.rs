@@ -1,5 +1,3 @@
-//! 对应 `librime-t9/src/t9_string_utils.{h,cc}`。
-
 use crate::buffer::SyllableOption;
 
 pub fn count_letters(text: &str) -> i32 {

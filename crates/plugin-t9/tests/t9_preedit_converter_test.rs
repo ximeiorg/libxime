@@ -1,5 +1,3 @@
-//! 移植自 `librime-t9/test/t9_preedit_converter_test.cc`。
-
 use plugin_t9::preedit::{convert_candidate_preedit, convert_preedit, normalize_pinyin_comment};
 
 #[test]

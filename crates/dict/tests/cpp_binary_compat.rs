@@ -1,4 +1,4 @@
-//! 与 C++ librime 预编译产物做差分：读取 `full_compiled/build` 的
+//! 与 预编译产物做差分：读取 `full_compiled/build` 的
 //! `rime_ice.table.bin` / `rime_ice.prism.bin`。
 //!
 //! 设置 `XIME_CPP_BUILD_DIR=/path/to/full_compiled/build` 后运行；未设置时跳过。
@@ -30,7 +30,7 @@ fn cpp_table_weight_domain_matches() {
     };
     let entries = dictionary.lookup_words("ni", false);
     assert_eq!(entries[0].text, "你");
-    // C++ Table 存 log 权重；Dictionary 还原 -log(1e8) 后 log 域约 -4.25。
+    // Table 存 log 权重；Dictionary 还原 -log(1e8) 后 log 域约 -4.25。
     let weight = entries[0].weight;
     assert!((-5.0..-3.5).contains(&weight), "unexpected weight {weight}");
     assert!(entries.iter().any(|entry| entry.text == "泥"));

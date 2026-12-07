@@ -1,4 +1,4 @@
-//! T9 左侧面板状态，对应 `librime-t9/src/t9_panel_state.{h,cc}`。
+//! T9 左侧面板状态。
 
 use crate::buffer::T9Buffer;
 use crate::state_machine::T9StateMachine;

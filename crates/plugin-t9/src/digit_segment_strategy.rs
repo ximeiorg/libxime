@@ -1,5 +1,3 @@
-//! 对应 `librime-t9/src/t9_digit_segment_strategy.cc` 的消费位数计算。
-
 use crate::buffer::T9Buffer;
 use crate::right_commit_utils::compute_consumed_digits_from_pinyin;
 use crate::syllable_alignment::SyllableAlignment;

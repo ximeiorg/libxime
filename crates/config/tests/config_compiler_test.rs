@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/config_compiler_test.cc`。
+//! 移植自上游同名测试。
 
 use std::path::PathBuf;
 

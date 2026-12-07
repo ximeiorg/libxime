@@ -1,4 +1,4 @@
-//! 九键数字→拼音映射，对应 `librime-t9/src/t9_pinyin_map.h`。
+//! 九键数字→拼音映射。
 
 use crate::buffer::SyllableOption;
 

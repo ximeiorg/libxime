@@ -1,4 +1,4 @@
-//! 用户词典，对应 `src/rime/dict/user_dictionary.cc` 的条目衰减、
+//! 用户词典
 //! tick 计数与 `CreateDictEntry` 语义。
 //!
 //! 用户词权重与系统词一样处于 log 域：
@@ -14,12 +14,12 @@ use crate::user_db::UserDbValue;
 /// 已衰减到该权重以下的历史词不再进候选。
 const DISCARD_THRESHOLD: f64 = 1e-200;
 
-/// C++ `algo::formula_d`。
+/// `algo::formula_d`。
 pub fn formula_d(d: f64, t: f64, da: f64, ta: f64) -> f64 {
     d + da * ((ta - t) / 200.0).exp()
 }
 
-/// C++ `algo::formula_p`。
+/// `algo::formula_p`。
 pub fn formula_p(s: f64, u: f64, t: f64, d: f64) -> f64 {
     let k_m = 1.0 / (1.0 - (-0.005f64).exp());
     let m = s - (s - u) * (1.0 - (-t / 10000.0).exp()).powi(10);
@@ -230,7 +230,7 @@ impl UserDictionary {
         text
     }
 
-    /// C++ `UserDictManager::Export` 的 TSV 格式：`text\tcode\tcommits`。
+    /// `UserDictManager::Export` 的 TSV 格式：`text\tcode\tcommits`。
     pub fn export_tsv(&self, name: &str) -> String {
         let entries = self.entries.lock().expect("user dictionary");
         let mut text = String::from("# Rime user dictionary export\n");
@@ -251,7 +251,7 @@ impl UserDictionary {
         text
     }
 
-    /// 导入 C++ `UserDictManager::Export` 的 TSV 格式。
+    /// 导入 `UserDictManager::Export` 的 TSV 格式。
     pub fn import_tsv(&mut self, text: &str) -> usize {
         let mut imported = 0;
         for line in text.lines() {
@@ -319,16 +319,8 @@ impl UserDictionary {
         let present_tick = self.tick() + 1;
         let entries = self.entries.lock().expect("user dictionary");
         let mut result: Vec<DictEntry> = Vec::new();
-        // 按前缀做**范围扫描**，不要全表遍历。
-        //
-        // key 是 `"{code}\t{text}"`，BTreeMap 天然按 code 有序。C++ 版
-        // `UserDictionary::Lookup` 也是这样：从 `accessor->Find(prefix)` 开始
-        // `GetNextRecord` 逐个取，只访问该前缀下的条目（user_dictionary.cc:51-62）。
-        // 原来 `for entry in entries.values()` 每键都要扫完整本用户词典，实测
-        // 单键 8~13ms，占按键耗时的大头。
-        //
-        // 注意：造词编码器写入的条目带内部前缀（`\u{7f}enc\u{1f}`），key 不以编码
-        // 开头，单扫 `input` 前缀会漏掉它们；所以「无前缀 + 已知前缀」各扫一遍。
+        // 按前缀范围扫描，避免每次按键遍历整本用户词典。
+        // 造词条目带内部前缀，不以编码开头，因此前缀表里也要各扫一遍。
         const ENTRY_PREFIXES: [&str; 1] = ["\u{7f}enc\u{1f}"];
         let mut collected: Vec<(&String, &StoredEntry)> = Vec::new();
         for prefix in std::iter::once("").chain(ENTRY_PREFIXES) {
@@ -353,7 +345,7 @@ impl UserDictionary {
                 continue;
             }
             let _ = key;
-            // 与 C++ `CreateDictEntry` 一致：先按当前 tick 衰减。
+            // 保持一致：先按当前 tick 衰减。
             let mut dee = entry.dee;
             if entry.tick < present_tick {
                 dee = formula_d(0.0, present_tick as f64, dee, entry.tick as f64);
@@ -408,7 +400,6 @@ impl UserDictionary {
         self.update_entry_with_prefix(entry, commits, "")
     }
 
-    /// 对应 C++ `UserDictionary::UpdateEntry(entry, commits, new_entry_prefix)`。
     pub fn update_entry_with_prefix(
         &mut self,
         entry: &DictEntry,
@@ -471,7 +462,7 @@ impl UserDictionary {
             .lock()
             .expect("user dictionary")
             .insert(key, stored);
-        // 保留 previous_tick 的语义：C++ 在写库失败时回滚 tick；内存后端
+        // 保留 previous_tick 的语义：在写库失败时回滚 tick；内存后端
         // 没有写失败路径，因此这里不回滚。
         let _ = previous_tick;
         true

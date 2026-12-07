@@ -1,4 +1,4 @@
-//! Processor 接口，对应 `src/rime/processor.h`。
+//! Processor 接口。
 
 use config::Config;
 

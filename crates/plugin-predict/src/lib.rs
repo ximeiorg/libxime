@@ -1,4 +1,4 @@
-//! Predict plugin, ported from `librime-predict`.
+//! Predict plugin.
 //!
 //! Reads `Rime::Predict/1.0` mapped files and exposes the prediction
 //! candidate list used by the predictor processor.
@@ -177,7 +177,7 @@ impl PredictEngine {
     }
 }
 
-/// 构建 `Rime::Predict/1.0` 镜像，对应 C++ `PredictDb::Build`。
+/// 构建 `Rime::Predict/1.0` 镜像。
 pub struct PredictBuilder;
 
 impl PredictBuilder {

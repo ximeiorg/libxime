@@ -1,4 +1,4 @@
-//! T9 插件占位。按 TODO P6 移植 `librime-t9`（7,480 行 + 350 个测试）。
+//! T9 插件。
 
 pub mod buffer;
 pub mod date_translator;

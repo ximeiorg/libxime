@@ -1,4 +1,4 @@
-//! 音节图类型，对应 `src/rime/algo/syllabifier.h` 的 `SyllableGraph`。
+//! 音节图类型。
 //!
 //! BFS/音节切分本身留待 `algo` 的 `Syllabifier`；这里先提供
 //! `Table::Query` 所需的共享数据结构。
@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type SyllableId = i32;
 
-/// `SpellingType` 的常用取值（与 C++ 枚举一致）。
+/// `SpellingType` 的常用取值。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(i32)]
 pub enum SpellingType {

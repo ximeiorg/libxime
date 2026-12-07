@@ -1,4 +1,4 @@
-//! 按键事件与按键序列，对应 `src/rime/key_event.{h,cc}`。
+//! 按键事件与按键序列。
 
 use std::fmt;
 

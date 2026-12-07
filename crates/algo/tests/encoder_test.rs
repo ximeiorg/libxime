@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/encoder_test.cc`。
+//! 移植自上游同名测试。
 
 use algo::encoder::{CodeCoords, RawCode, TableEncoder};
 use config::Config;

@@ -1,6 +1,6 @@
-//! MARISA 字符串表，对应 `src/rime/dict/string_table.{h,cc}`。
+//! MARISA 字符串表。
 //!
-//! 用纯 Rust 的 `rsmarisa` 读写与 C++ MARISA 兼容的镜像。
+//! 用纯 Rust 的 `rsmarisa` 读写与 MARISA 兼容的镜像。
 
 use std::io;
 

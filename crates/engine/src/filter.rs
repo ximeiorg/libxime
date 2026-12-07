@@ -1,4 +1,4 @@
-//! Filter 接口，对应 `src/rime/filter.h`。
+//! Filter 接口。
 
 use crate::candidate::CandidatePtr;
 use crate::translation::Translation;

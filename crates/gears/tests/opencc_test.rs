@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/simplifier_test.cc` 的 OpenccTest 子集。
+//! 移植自上游同名测试 的 OpenccTest 子集。
 //! 使用 ferrous-opencc 的内置标准配置，不依赖外部 .ocd2 路径。
 
 use ferrous_opencc::config::BuiltinConfig;

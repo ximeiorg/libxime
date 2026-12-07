@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/string_table_test.cc` 的 1/2（AlignedImage、
+//! 移植自上游同名测试 的 1/2（AlignedImage、
 //! LegacyUnalignedImageOwnsItsData）。
 
 use storage::{INVALID_STRING_ID, StringTable, StringTableBuilder};
@@ -36,9 +36,9 @@ fn legacy_unaligned_image_owns_its_data() {
 
 #[test]
 fn reads_cpp_marisa_image() {
-    // 由 C++ marisa 0.3.1 生成：alpha/beta/中文。
+    // 由 marisa 0.3.1 生成：alpha/beta/中文。
     let image = include_bytes!("data/marisa_cpp.bin");
-    let table = StringTable::from_image(image).expect("C++ MARISA image");
+    let table = StringTable::from_image(image).expect("marisa image");
     assert!(table.has_key("alpha"));
     assert!(table.has_key("beta"));
     assert!(table.has_key("中文"));

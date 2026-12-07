@@ -1,5 +1,4 @@
-//! Segmentor 与 `abc_segmentor`，对应 `src/rime/segmentor.h` 与
-//! `src/rime/gear/abc_segmentor.cc`。
+//! Segmentor 与 `abc_segmentor`
 
 use crate::context::Context;
 use crate::engine::Engine;

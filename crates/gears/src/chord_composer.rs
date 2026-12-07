@@ -1,7 +1,7 @@
-//! 经典 `chord_composer`，对应 `src/rime/gear/chord_composer.cc`。
+//! 经典 `chord_composer`。
 //!
 //! 支持字母键并击、chord prompt、bindings 的 `commit_raw_input`，以及
-//! `unhandled_key_notifier` 对 raw sequence 的清理。C++ 的 `ProcessSyntheticKey`
+//! `unhandled_key_notifier` 对 raw sequence 的清理。`ProcessSyntheticKey`
 //! 在本实现中简化为直接提交输出字符。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -332,7 +332,7 @@ impl ChordComposer {
 }
 
 fn base_layer_keycode(key: &KeyEvent) -> u32 {
-    // Note: QWERTY layout only，与 C++ `map_to_base_layer` 一致。
+    // Note: QWERTY layout only，保持一致。
     const MAP: &[u8] = b" 1'3457'908=,-./\
 0123456789;;,=./\
 2abcdefghijklmno\
@@ -363,10 +363,10 @@ impl Processor for ChordComposer {
             return ProcessResult::Noop;
         }
         if context.is_synthetic_key() {
-            // C++ `sending_chord_` 期间只处理 function key，不再缓冲 raw。
+            // `sending_chord_` 期间只处理 function key，不再缓冲 raw。
             return self.process_function_key(key, context);
         }
-        // 近似 C++ OnContextUpdate：在处理新键前同步组合状态。
+        // 近似 OnContextUpdate：在处理新键前同步组合状态。
         self.update_composing(context);
         if self.sending_chord {
             return self.process_function_key(key, context);

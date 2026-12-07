@@ -1,4 +1,4 @@
-//! 移植自 `librime/test/resource_resolver_test.cc`（用临时目录代替 cwd）。
+//! 移植自上游同名测试（用临时目录代替 cwd）。
 
 use std::fs;
 use std::path::PathBuf;

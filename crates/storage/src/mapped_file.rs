@@ -1,4 +1,4 @@
-//! 只读 mmap 文件封装，对应 `src/rime/dict/mapped_file.cc` 的读取部分。
+//! 只读 mmap 文件封装。
 
 use std::fs::File;
 use std::io;
@@ -17,7 +17,7 @@ impl MappedFile {
         let path = path.as_ref().to_path_buf();
         let file = File::open(&path)?;
         // SAFETY: 文件在 mmap 生命周期内保持打开由 `Mmap` 自身保证；这里只读映射，
-        // 并且不假设文件内容在映射期间被其他进程修改（与 librime 的用法一致）。
+        // 并且不假设文件内容在映射期间被其他进程修改。
         let mmap = unsafe { MmapOptions::new().map(&file)? };
         Ok(Self { mmap, path })
     }

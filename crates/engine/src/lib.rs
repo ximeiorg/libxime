@@ -1,7 +1,7 @@
 //! 引擎核心层。
 //!
 //! 当前落地：
-//! - [`key_table`]：键名/修饰键表（由 C++ `key_table.cc` 自动生成）
+//! - [`key_table`]：键名/修饰键表
 //! - [`key_event`]：`KeyEvent` / `KeySequence`
 //!
 //! 下一步（P5）：Context / Composition / Menu / Schema / Service / Session。

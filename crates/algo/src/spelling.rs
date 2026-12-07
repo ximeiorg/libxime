@@ -1,6 +1,6 @@
-//! `Spelling` 与 `SpellingProperties`，对应 `src/rime/algo/spelling.h/.cc`。
+//! `Spelling` 与 `SpellingProperties`。
 
-/// 拼写类型。顺序必须与 C++ 的 `SpellingType` 一致，因为
+/// 拼写类型。顺序必须与 `SpellingType` 一致，因为
 /// `SpellingProperties::compose`/`update` 依赖 `>` / `<` 比较。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
@@ -86,7 +86,7 @@ impl From<String> for Spelling {
     }
 }
 
-// C++ 的 `Spelling::operator==` / `operator<` 只比较 `str`。
+// `Spelling::operator==` / `operator<` 只比较 `str`。
 impl PartialEq<str> for Spelling {
     fn eq(&self, other: &str) -> bool {
         self.str == other

@@ -1,4 +1,4 @@
-//! T9 左侧候选区三态状态机，对应 `librime-t9/src/t9_state_machine.h`。
+//! T9 左侧候选区三态状态机。
 
 use crate::buffer::SyllableOption;
 

@@ -1,8 +1,8 @@
-//! 候选类型，对应 `src/rime/candidate.{h,cc}`。
+//! 候选类型。
 //!
-//! C++ 用 `an<Candidate>`（`shared_ptr`）表示候选；Rust 用
+//! 用 `an<Candidate>`（`shared_ptr`）表示候选；Rust 用
 //! `Arc<dyn Candidate>`。`genuine()` 解包协议、Shadow/Uniquified 的
-//! 单层语义与 C++ 保持一致。
+//! 单层语义与 保持一致。
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -330,7 +330,7 @@ fn unpack_shadow(cand: &CandidatePtr) -> CandidatePtr {
 
 fn unwrap_genuine_protocol(cand: CandidatePtr) -> CandidatePtr {
     let mut result = cand;
-    // C++ 不设上限；这里加一个循环保护，避免坏掉的脚本造成死循环。
+    // 不设上限；这里加一个循环保护，避免坏掉的脚本造成死循环。
     for _ in 0..64 {
         let Some(next) = result.genuine() else {
             break;
@@ -387,14 +387,11 @@ pub fn compare_candidates(a: &dyn Candidate, b: &dyn Candidate) -> i32 {
     }
 }
 
-/// 对应 C++ `uniquifier.cc`：同文本候选合并为 `UniquifiedCandidate`，
+/// 同文本候选合并为 `UniquifiedCandidate`，
 /// 保留首次出现的位置与类型，后续候选追加到其 items。
 /// 按候选文本去重，重复的合并成一个 `UniquifiedCandidate`。
 ///
-/// 用 `HashMap<文本, 下标>` 定位重复项，**不要**两两比对：`result.iter().position(..)`
-/// 是 O(n²)，配合 `text()` 比较（里面还有 `to_string` 和虚调用），候选一多就是灾难。
-/// 实测在 macOS 输入法里，`set_input` 生成上万条候选时这一处会把主线程钉死几秒以上
-/// ——用户看到的就是「卡死」。C++ 版 librime 用的是 `set<text>`，同样是 O(n)。
+/// 用哈希表去重，避免两两比较的 O(n²)；候选上万条时这一处会直接卡住主线程。
 pub fn uniquify_candidates(candidates: Vec<CandidatePtr>) -> Vec<CandidatePtr> {
     let mut result: Vec<CandidatePtr> = Vec::new();
     let mut positions: HashMap<String, usize> = HashMap::new();

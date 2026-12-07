@@ -1,4 +1,4 @@
 /target
 /local_docs
 # 对齐基准生成器（本地编译产物）
-tools/librime-oracle/oracle
+tools/baseline-oracle/oracle

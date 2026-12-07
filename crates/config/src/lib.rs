@@ -1,6 +1,5 @@
-//! librime `ConfigItem` 的最小 Rust 模型。
+//! `ConfigItem` 的最小 Rust 模型。
 //!
-//! 对应 `src/rime/config/config_types.h`：
 //! - [`ConfigItem`]：Null / Scalar / List / Map
 //! - [`ConfigValue`]：Bool / Int / Double / String
 //! - [`ConfigList`]、[`ConfigMap`]
@@ -64,7 +63,7 @@ impl ConfigValue {
         }
     }
 
-    /// 与 C++ `ConfigValue::str()` 类似：把标量转成字符串。
+    /// 与 `ConfigValue::str()` 类似：把标量转成字符串。
     pub fn to_string_value(&self) -> String {
         match self {
             Self::Bool(true) => "true".to_string(),
@@ -76,7 +75,7 @@ impl ConfigValue {
     }
 }
 
-/// 与 C++ `strtol(..., 0)` 对齐：支持十进制、0x 十六进制、前导 0 八进制。
+/// 与 `strtol(..., 0)` 对齐：支持十进制、0x 十六进制、前导 0 八进制。
 fn parse_int(value: &str) -> Option<i64> {
     let value = value.trim();
     let (negative, body) = match value.strip_prefix('-') {
@@ -220,7 +219,7 @@ impl ConfigList {
         self.items.get(index)?.as_value()
     }
 
-    /// 对应 C++ `ConfigList::SetAt`：越界时先扩容。
+    /// 越界时先扩容。
     pub fn set(&mut self, index: usize, item: ConfigItem) -> bool {
         if index >= self.items.len() {
             self.items.resize_with(index + 1, ConfigItem::default);
@@ -229,7 +228,7 @@ impl ConfigList {
         true
     }
 
-    /// 对应 C++ `ConfigList::Insert`：越界时先补空。
+    /// 越界时先补空。
     pub fn insert(&mut self, index: usize, item: ConfigItem) -> bool {
         if index > self.items.len() {
             self.items.resize_with(index, ConfigItem::default);
@@ -301,7 +300,7 @@ impl From<String> for ConfigItem {
 
 /// 配置映射，对应 `ConfigMap`。
 ///
-/// C++ 侧是 `std::map`（有序），这里用 `BTreeMap` 保持一致。
+/// `std::map`（有序），这里用 `BTreeMap` 保持一致。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConfigMap {
     map: BTreeMap<String, ConfigItem>,

@@ -1,4 +1,4 @@
-//! Schema，对应 `src/rime/schema.h` 的最小实现。
+//! Schema。
 
 use config::Config;
 

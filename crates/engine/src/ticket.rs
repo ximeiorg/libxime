@@ -1,4 +1,4 @@
-//! 组件创建票据，对应 `src/rime/ticket.{h,cc}`。
+//! 组件创建票据。
 
 use crate::engine::Engine;
 use crate::schema::Schema;

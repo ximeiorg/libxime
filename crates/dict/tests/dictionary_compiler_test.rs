@@ -1,4 +1,4 @@
-//! 使用 C++ `dictionary_test.dict.yaml` 编译 Table/Prism，并做词典查询。
+//! 使用 `dictionary_test.dict.yaml` 编译 Table/Prism，并做词典查询。
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -196,7 +196,7 @@ fn compile_writes_dict_file_checksum() {
         u32::from_le_bytes(prism_bytes[32..36].try_into().unwrap()),
         expected
     );
-    // 未传 schema 时 schema checksum 为 0，与 C++ `schema_file.empty()` 一致。
+    // 未传 schema 时 schema checksum 为 0，保持一致。
     assert_eq!(
         u32::from_le_bytes(prism_bytes[36..40].try_into().unwrap()),
         0

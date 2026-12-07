@@ -1,4 +1,4 @@
-//! `.prism.bin` 只读实现，对应 `src/rime/dict/prism.{h,cc}`。
+//! `.prism.bin` 只读实现。
 //!
 //! 格式：`Rime::Prism/5.0`
 //! - `Metadata`（320 字节，自相对 `OffsetPtr`）
@@ -167,7 +167,7 @@ impl<'a> Prism<'a> {
         self.darts.common_prefix_search(key)
     }
 
-    /// 与 C++ `Prism::ExpandSearch` 一致：先尝试当前前缀，再按 alphabet BFS 扩展。
+    /// 保持一致：先尝试当前前缀，再按 alphabet BFS 扩展。
     pub fn expand_search(&self, key: &[u8], limit: usize) -> Vec<PrismMatch> {
         let mut result = Vec::new();
         let mut node_pos = 0usize;
@@ -449,7 +449,7 @@ mod tests {
         data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
 
-    /// 按 C++ `Prism::Build` 的布局手工拼一个最小 prism：
+    /// 按 `Prism::Build` 的布局手工拼一个最小 prism：
     /// spelling map 3 项，descriptor 4 个。
     fn fixture() -> Vec<u8> {
         let mut data = vec![0u8; 1600];

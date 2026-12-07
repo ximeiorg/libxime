@@ -1,5 +1,3 @@
-//! 移植自 `librime-t9/test/t9_buffer_test.cc`。
-
 use plugin_t9::buffer::{SyllableOption, T9Buffer};
 
 #[test]

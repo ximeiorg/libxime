@@ -1,4 +1,4 @@
-// Generated from librime src/rime/key_table.cc by keygen.cc. Do not edit.
+// 由 keygen 生成，请勿手改。
 
 pub static NAME_TO_CODE: &[(&str, u32)] = &[
     ("0", 0x30),
