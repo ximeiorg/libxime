@@ -38,10 +38,10 @@
 | `recognizer` | ✅ | `patterns` 已读 |
 | `key_binder` | ⚠️ | `send`/`toggle`/`select` 可用；`send_sequence` 缺失 |
 | `speller` | ✅ | alphabet/initials/finals/delimiter/algebra/max_code_length/auto_select(_pattern)/use_space |
-| `punctuator` | ⚠️ | 基本映射可用；`full_shape`/`half_shape`/`use_space` 未见读取，`pair` 交替上屏待核对 |
+| `punctuator` | ✅ | `full_shape`/`half_shape` 映射、`commit` 直出、`pair` 交替上屏 |
 | `selector` | ✅ | 数字选字、上下定位 |
 | `navigator` | ✅ | 光标移动 |
-| `express_editor` | ⚠️ | confirm/back/delete 等基础动作可用；`commit_comment` / `commit_script_text` / `back_syllable` 缺失 |
+| `express_editor` | ✅ | 按 `editor/bindings` 分派动作：confirm / commit_comment / commit_raw_input / commit_script_text / commit_composition / revert / back / back_syllable / delete / cancel |
 | `fluid_editor` | ❌ | 目前用 `express_editor` 顶替，句式流（空格断词）未实现 |
 | `chord_composer` | ✅ | alphabet/algebra/output_format/prompt_format |
 | `lua_processor` | ✅ | `lua_processor@module` |
@@ -49,8 +49,8 @@
 待办：
 
 - [ ] `key_binder` 的 `send_sequence`
-- [ ] `express_editor` 的 `commit_comment` / `commit_script_text` / `back_syllable`
-- [ ] `punctuator` 的 `full_shape` / `half_shape` / `use_space` / `pair`
+- [x] `express_editor`：`editor/bindings` + 各动作（`toggle_selection` / `delete_candidate` 暂未实现）
+- [x] `punctuator` 的 `full_shape` / `half_shape` / `pair`（核对后确认已实现）
 - [ ] `fluid_editor`（句式流编辑器）
 
 ## 四、分段器 `engine/segmentors`

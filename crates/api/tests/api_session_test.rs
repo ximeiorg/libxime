@@ -5100,3 +5100,70 @@ fn shift_toggles_ascii_mode_with_default_preset_fallback() {
     assert!(!api.get_option("ascii_mode"), "再按一次 Shift 应切回中文");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn editor_bindings_override_default_action() {
+    let dir = std::env::temp_dir().join(format!("xime-editor-bindings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // 空格默认是「确认候选」，这里改成直接上屏原始输入。
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\neditor:\n  bindings:\n    space: commit_raw_input\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    assert!(api.process_key(id, u32::from(b' '), 0));
+    assert_eq!(api.committed_text(id).as_deref(), Some("ni"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn editor_default_space_confirms_first_candidate() {
+    let dir = std::env::temp_dir().join(format!("xime-editor-space-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    assert!(api.process_key(id, u32::from(b' '), 0));
+    assert_eq!(api.committed_text(id).as_deref(), Some("你"));
+    let _ = std::fs::remove_dir_all(dir);
+}

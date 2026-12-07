@@ -43,7 +43,7 @@ fn editor_backspace_pops_input() {
     let mut context = Context::new();
     context.set_input("ni");
     let config = Config::default();
-    let mut editor = ExpressEditor;
+    let mut editor = ExpressEditor::default();
     let result = editor.process_key(&KeyEvent::new(0xff08, 0), &mut context, &config);
     assert_eq!(result, engine::processor::ProcessResult::Accepted);
     assert_eq!(context.input(), "n");
@@ -195,7 +195,7 @@ fn editor_moves_caret_and_deletes_at_position() {
     context.set_input("ni");
     context.set_caret_pos(1);
     let config = Config::default();
-    let mut editor = ExpressEditor;
+    let mut editor = ExpressEditor::default();
     let result = editor.process_key(&KeyEvent::new(0xff08, 0), &mut context, &config);
     assert_eq!(result, engine::processor::ProcessResult::Accepted);
     assert_eq!(context.input(), "i");
@@ -272,7 +272,7 @@ fn editor_ctrl_arrows_jump_between_syllables() {
     context.set_syllable_spans(vec![(0, 2), (2, 5)]);
     context.set_caret_pos(5);
     let config = Config::default();
-    let mut editor = ExpressEditor;
+    let mut editor = ExpressEditor::default();
     assert_eq!(
         editor.process_key(
             &KeyEvent::new(0xff51, engine::key_table::CONTROL_MASK),

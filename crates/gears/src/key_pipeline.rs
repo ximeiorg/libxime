@@ -687,88 +687,108 @@ fn next_word_end(chars: &[char], caret: usize) -> usize {
     index
 }
 
-/// `express_editor`：退格、删除、光标移动、空格、回车、Esc。
-#[derive(Default)]
-pub struct ExpressEditor;
+/// `editor` 的动作（express_editor / fluid_editor 共用）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditorAction {
+    Confirm,
+    ToggleSelection,
+    CommitComment,
+    CommitRawInput,
+    CommitScriptText,
+    CommitComposition,
+    RevertLastEdit,
+    BackToPreviousInput,
+    BackToPreviousSyllable,
+    DeleteCandidate,
+    DeleteChar,
+    CancelComposition,
+    Noop,
+}
 
-impl Processor for ExpressEditor {
-    fn process_key(
-        &mut self,
-        key: &KeyEvent,
-        context: &mut Context,
-        _config: &Config,
-    ) -> ProcessResult {
-        if key.release() || key.alt() || key.super_key() {
-            return ProcessResult::Noop;
+impl EditorAction {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "confirm" => Self::Confirm,
+            "toggle_selection" => Self::ToggleSelection,
+            "commit_comment" => Self::CommitComment,
+            "commit_raw_input" => Self::CommitRawInput,
+            "commit_script_text" => Self::CommitScriptText,
+            "commit_composition" => Self::CommitComposition,
+            "revert" => Self::RevertLastEdit,
+            "back" => Self::BackToPreviousInput,
+            "back_syllable" => Self::BackToPreviousSyllable,
+            "delete_candidate" => Self::DeleteCandidate,
+            "delete" => Self::DeleteChar,
+            "cancel" => Self::CancelComposition,
+            "noop" => Self::Noop,
+            _ => return None,
+        })
+    }
+}
+
+/// 默认按键绑定（express_editor）。
+fn default_editor_bindings() -> Vec<((u32, i32), EditorAction)> {
+    use engine::key_table::{CONTROL_MASK, SHIFT_MASK};
+    vec![
+        ((0x20, 0), EditorAction::Confirm),
+        ((XK_BACKSPACE, 0), EditorAction::RevertLastEdit),
+        (
+            (XK_BACKSPACE, CONTROL_MASK),
+            EditorAction::BackToPreviousSyllable,
+        ),
+        ((XK_RETURN, 0), EditorAction::CommitRawInput),
+        ((XK_RETURN, CONTROL_MASK), EditorAction::CommitScriptText),
+        (
+            (XK_RETURN, CONTROL_MASK | SHIFT_MASK),
+            EditorAction::CommitComment,
+        ),
+        ((XK_DELETE, 0), EditorAction::DeleteChar),
+        ((XK_DELETE, CONTROL_MASK), EditorAction::DeleteCandidate),
+        ((XK_ESCAPE, 0), EditorAction::CancelComposition),
+    ]
+}
+
+fn modifier_mask(key: &KeyEvent) -> i32 {
+    use engine::key_table::{ALT_MASK, CONTROL_MASK, SHIFT_MASK, SUPER_MASK};
+    key.modifier() & (SHIFT_MASK | CONTROL_MASK | ALT_MASK | SUPER_MASK)
+}
+
+/// `express_editor`：按 `editor/bindings` 分派编辑动作。
+pub struct ExpressEditor {
+    loaded: bool,
+    bindings: Vec<((u32, i32), EditorAction)>,
+}
+
+impl ExpressEditor {
+    fn ensure_loaded(&mut self, config: &Config) {
+        if self.loaded {
+            return;
         }
-        let chars: Vec<char> = context.input().chars().collect();
-        let caret = context.caret_pos();
-        match key.keycode() {
-            XK_BACKSPACE => {
-                if context.input().is_empty() {
-                    context.clear_menu();
-                    return ProcessResult::Noop;
-                }
-                if caret == 0 {
-                    return ProcessResult::Noop;
-                }
-                if key.ctrl() {
-                    let start = previous_syllable_start(context, caret);
-                    if start == caret {
-                        return ProcessResult::Noop;
-                    }
-                    context.set_caret_pos(start);
-                    let removed = context.delete_input(caret - start);
-                    return if removed {
-                        ProcessResult::Accepted
-                    } else {
-                        ProcessResult::Noop
-                    };
-                }
-                if context.pop_input(1) {
-                    ProcessResult::Accepted
-                } else {
-                    ProcessResult::Noop
-                }
+        self.loaded = true;
+        self.bindings = default_editor_bindings();
+        let Some(map) = config.get_map("editor/bindings") else {
+            return;
+        };
+        for (key_name, value) in map.iter() {
+            let Some(action) = value
+                .as_value()
+                .and_then(|value| EditorAction::parse(value.to_string_value().as_str()))
+            else {
+                continue;
+            };
+            let mut key = KeyEvent::default();
+            if !key.parse(key_name) {
+                continue;
             }
-            XK_DELETE => {
-                if key.ctrl() {
-                    let end = next_word_end(&chars, caret);
-                    return if end > caret && context.delete_input(end - caret) {
-                        ProcessResult::Accepted
-                    } else {
-                        ProcessResult::Noop
-                    };
-                }
-                if context.delete_input(1) {
-                    ProcessResult::Accepted
-                } else {
-                    ProcessResult::Noop
-                }
-            }
-            XK_ESCAPE => {
-                if key.ctrl() {
-                    return ProcessResult::Noop;
-                }
-                context.set_input("");
-                context.clear_menu();
-                ProcessResult::Accepted
-            }
-            XK_RETURN => {
-                if key.ctrl() {
-                    return ProcessResult::Noop;
-                }
-                if context.input().is_empty() {
-                    return ProcessResult::Noop;
-                }
-                let input = context.input().to_string();
-                context.request_commit(input, "raw");
-                ProcessResult::Accepted
-            }
-            0x20 => {
-                if key.ctrl() {
-                    return ProcessResult::Noop;
-                }
+            let binding = (key.keycode(), modifier_mask(&key));
+            self.bindings.retain(|(existing, _)| *existing != binding);
+            self.bindings.push((binding, action));
+        }
+    }
+
+    fn run_action(&mut self, action: EditorAction, context: &mut Context) -> ProcessResult {
+        match action {
+            EditorAction::Confirm => {
                 if context.menu().is_some() && context.select_menu_candidate(0) {
                     return ProcessResult::Accepted;
                 }
@@ -779,6 +799,111 @@ impl Processor for ExpressEditor {
                 context.request_commit(input, "raw");
                 ProcessResult::Accepted
             }
+            EditorAction::CommitComment => {
+                let Some(comment) = context
+                    .menu_mut()
+                    .and_then(|menu| menu.get_candidate_at(0))
+                    .map(|candidate| candidate.comment())
+                    .filter(|comment| !comment.is_empty())
+                else {
+                    return ProcessResult::Noop;
+                };
+                context.request_commit(comment, "raw");
+                context.set_input("");
+                context.clear_menu();
+                ProcessResult::Accepted
+            }
+            EditorAction::CommitRawInput | EditorAction::CommitScriptText => {
+                if context.input().is_empty() {
+                    return ProcessResult::Noop;
+                }
+                let input = context.input().to_string();
+                context.request_commit(input, "raw");
+                ProcessResult::Accepted
+            }
+            EditorAction::CommitComposition => {
+                if context.menu().is_some() && context.select_menu_candidate(0) {
+                    return ProcessResult::Accepted;
+                }
+                if context.input().is_empty() {
+                    return ProcessResult::Noop;
+                }
+                let input = context.input().to_string();
+                context.request_commit(input, "raw");
+                ProcessResult::Accepted
+            }
+            EditorAction::RevertLastEdit | EditorAction::BackToPreviousInput => {
+                if context.pop_input(1) {
+                    ProcessResult::Accepted
+                } else {
+                    ProcessResult::Noop
+                }
+            }
+            EditorAction::BackToPreviousSyllable => {
+                let caret = context.caret_pos();
+                let start = previous_syllable_start(context, caret);
+                if start == caret {
+                    return ProcessResult::Noop;
+                }
+                context.set_caret_pos(start);
+                if context.delete_input(caret - start) {
+                    ProcessResult::Accepted
+                } else {
+                    ProcessResult::Noop
+                }
+            }
+            EditorAction::DeleteChar => {
+                if context.delete_input(1) {
+                    ProcessResult::Accepted
+                } else {
+                    ProcessResult::Noop
+                }
+            }
+            EditorAction::DeleteCandidate | EditorAction::ToggleSelection | EditorAction::Noop => {
+                ProcessResult::Noop
+            }
+            EditorAction::CancelComposition => {
+                if context.input().is_empty() && context.menu().is_none() {
+                    return ProcessResult::Noop;
+                }
+                context.set_input("");
+                context.clear_menu();
+                ProcessResult::Accepted
+            }
+        }
+    }
+}
+
+impl Default for ExpressEditor {
+    fn default() -> Self {
+        Self {
+            loaded: false,
+            bindings: default_editor_bindings(),
+        }
+    }
+}
+
+impl Processor for ExpressEditor {
+    fn process_key(
+        &mut self,
+        key: &KeyEvent,
+        context: &mut Context,
+        config: &Config,
+    ) -> ProcessResult {
+        if key.release() {
+            return ProcessResult::Noop;
+        }
+        self.ensure_loaded(config);
+
+        let binding = (key.keycode(), modifier_mask(key));
+        if let Some((_, action)) = self.bindings.iter().find(|(bound, _)| *bound == binding) {
+            let action = *action;
+            return self.run_action(action, context);
+        }
+
+        let chars: Vec<char> = context.input().chars().collect();
+        let caret = context.caret_pos();
+        match key.keycode() {
             XK_LEFT => {
                 if key.ctrl() {
                     let start = previous_syllable_start(context, caret);

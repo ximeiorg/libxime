@@ -1647,12 +1647,16 @@ fn standard_engine() -> Engine {
     );
     engine.register_processor(
         "express_editor",
-        Arc::new(|| Box::new(gears::ExpressEditor) as Box<dyn engine::processor::Processor>),
+        Arc::new(|| {
+            Box::new(gears::ExpressEditor::default()) as Box<dyn engine::processor::Processor>
+        }),
     );
     for alias in ["fluid_editor", "fluency_editor"] {
         engine.register_processor(
             alias,
-            Arc::new(|| Box::new(gears::ExpressEditor) as Box<dyn engine::processor::Processor>),
+            Arc::new(|| {
+                Box::new(gears::ExpressEditor::default()) as Box<dyn engine::processor::Processor>
+            }),
         );
     }
     engine.register_processor(
