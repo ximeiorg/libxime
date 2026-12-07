@@ -22,7 +22,10 @@ use plugin_predict::PredictEngine;
 pub struct XimeContext {
     pub candidates: Vec<String>,
     pub candidate_comments: Vec<String>,
+    pub candidate_preedits: Vec<String>,
     pub composition: String,
+    /// 带提示符（tips / closing_tips）的组合串，供界面显示。
+    pub preedit: String,
     pub committed_text: String,
     pub has_menu: bool,
     pub caret_pos: usize,
@@ -68,6 +71,8 @@ pub struct Session {
     user_dict: Option<dict::user_dictionary::UserDictionary>,
     user_dict_enabled: bool,
     user_db_path: Option<std::path::PathBuf>,
+    /// 用户词典用文本后端（`db_class: tabledb`）而不是 LevelDB。
+    user_db_tabledb: bool,
     lua_translators: Vec<plugin_lua::LuaTranslator>,
     lua_filters: Vec<plugin_lua::LuaFilter>,
     lua_runtimes: Vec<std::sync::Arc<std::sync::Mutex<plugin_lua::LuaRuntime>>>,
@@ -759,6 +764,62 @@ impl Session {
             .collect()
     }
 
+    /// 组合串的显示文本：已选段用候选文本，未选定段用原始输入，末尾附提示符。
+    fn preedit_text(&self) -> String {
+        let input = self.engine.context().input().to_string();
+        let caret = self.engine.context().caret_pos();
+        let composition = self.engine.context().composition();
+        let segments = composition.segments();
+        if segments.is_empty() {
+            return input;
+        }
+        let mut text = String::new();
+        let mut end = 0usize;
+        for (index, segment) in segments.iter().enumerate() {
+            let last = index + 1 == segments.len();
+            let selected = segment.menu.as_ref().and_then(|menu| {
+                menu.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut menu| menu.get_candidate_at(segment.selected_index))
+            });
+            let segment_end = selected
+                .as_ref()
+                .map_or(segment.end, |candidate| candidate.end());
+            if !segment.has_tag("phony") {
+                if last {
+                    if let Some(candidate) = &selected {
+                        let preedit = candidate.preedit();
+                        if preedit.is_empty() {
+                            text.push_str(candidate.text());
+                        } else {
+                            text.push_str(&preedit);
+                        }
+                    } else if let Some(slice) = input.get(segment.start..segment.end) {
+                        text.push_str(slice);
+                    }
+                } else if let Some(candidate) = &selected {
+                    text.push_str(candidate.text());
+                } else if let Some(slice) = input.get(segment.start..segment.end) {
+                    text.push_str(slice);
+                }
+            }
+            end = segment_end;
+        }
+        if end < input.len() {
+            text.push_str(&input[end..]);
+        }
+        if let Some(prompt) = segments.last().map(|segment| segment.prompt.as_str())
+            && !prompt.is_empty()
+        {
+            let mut position = caret.min(text.len());
+            while position > 0 && !text.is_char_boundary(position) {
+                position -= 1;
+            }
+            text.insert_str(position, prompt);
+        }
+        text
+    }
+
     pub fn set_correction_taps(&mut self, taps: Vec<TapInfo>) {
         self.correction_taps = taps;
     }
@@ -818,10 +879,8 @@ impl Session {
             }
         }
         if let Some(converter) = converter {
-            let tags = self
-                .engine
-                .schema()
-                .config()
+            let schema_config = self.engine.schema().config();
+            let tags = schema_config
                 .get_list(&format!("{option}/tags"))
                 .map(|list| {
                     list.iter()
@@ -829,10 +888,12 @@ impl Session {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+            let simplifier_config =
+                gears::simplifier::SimplifierConfig::from_schema(schema_config, option);
             self.simplifiers.push((
                 option.to_string(),
                 tags,
-                gears::simplifier::Simplifier::new(converter),
+                gears::simplifier::Simplifier::new(converter).with_config(simplifier_config),
             ));
         }
     }
@@ -913,7 +974,11 @@ impl Session {
             };
             user_dict.update_entry(&entry, -1);
             if let Some(path) = &self.user_db_path {
-                schedule_user_dict_sync(user_dict.shared_clone(), path.clone());
+                schedule_user_dict_sync(
+                    user_dict.shared_clone(),
+                    path.clone(),
+                    self.user_db_tabledb,
+                );
             }
         }
         self.engine
@@ -1015,7 +1080,11 @@ impl Session {
             user_dict.update_entry(&entry, 1);
             if let Some(path) = &path {
                 // 内存里已更新，落盘交给后台合并写手（按键不等 I/O）。
-                schedule_user_dict_sync(user_dict.shared_clone(), path.clone());
+                schedule_user_dict_sync(
+                    user_dict.shared_clone(),
+                    path.clone(),
+                    self.user_db_tabledb,
+                );
             }
             self.learned_entries.push(entry);
         }
@@ -1132,8 +1201,12 @@ impl Session {
                     }
                     if let Some(path) = &self.user_db_path {
                         // 写盘异步化：拷一份内存态交给
-                        // 后台线程，退格键不必等 LevelDB 落盘。
-                        schedule_user_dict_sync(user_dict.shared_clone(), path.clone());
+                        // 后台线程，退格键不必等落盘。
+                        schedule_user_dict_sync(
+                            user_dict.shared_clone(),
+                            path.clone(),
+                            self.user_db_tabledb,
+                        );
                     }
                 }
             }
@@ -1146,19 +1219,23 @@ impl Session {
         let composition = self.engine.context().input().to_string();
         let mut candidates = Vec::new();
         let mut candidate_comments = Vec::new();
+        let mut candidate_preedits = Vec::new();
         if let Some(menu) = self.engine.context_mut().menu_mut() {
             let count = menu.candidate_count();
             for index in 0..count {
                 if let Some(candidate) = menu.get_candidate_at(index) {
                     candidates.push(candidate.text().to_string());
                     candidate_comments.push(candidate.comment());
+                    candidate_preedits.push(candidate.preedit());
                 }
             }
         }
         XimeContext {
             candidates,
             candidate_comments,
+            candidate_preedits,
             composition,
+            preedit: self.preedit_text(),
             committed_text: self.last_committed.clone().unwrap_or_default(),
             has_menu,
             caret_pos: self.engine.context().caret_pos(),
@@ -1429,9 +1506,21 @@ static SYNC_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 static SYNC_WORKER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
     std::sync::Mutex::new(None);
 
+/// 文本后端的写盘：`db_class: tabledb` 直接覆盖写 TSV 文件。
+fn sync_tabledb(user_dict: &dict::user_dictionary::UserDictionary, path: &std::path::Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".userdb.txt"))
+        .unwrap_or("user");
+    let text = user_dict.export_tsv(name);
+    std::fs::write(path, text).is_ok()
+}
+
 fn schedule_user_dict_sync(
     user_dict: dict::user_dictionary::UserDictionary,
     path: std::path::PathBuf,
+    tabledb: bool,
 ) {
     use std::sync::atomic::Ordering;
     SYNC_DIRTY.fetch_add(1, Ordering::SeqCst);
@@ -1443,9 +1532,12 @@ fn schedule_user_dict_sync(
     let handle = std::thread::spawn(move || {
         loop {
             let target = SYNC_DIRTY.load(Ordering::SeqCst);
-            let mut db = dict::user_db::LevelDbUserDb::new(&path);
-            user_dict.sync_to_leveldb(&mut db);
-            drop(db);
+            if tabledb {
+                sync_tabledb(&user_dict, &path);
+            } else {
+                let mut db = dict::user_db::LevelDbUserDb::new(&path);
+                user_dict.sync_to_leveldb(&mut db);
+            }
             if SYNC_DIRTY.load(Ordering::SeqCst) == target {
                 SYNC_RUNNING.store(false, Ordering::SeqCst);
                 // 收尾前再确认一次：刚落地的写入可能又置脏了。
@@ -1655,7 +1747,7 @@ fn standard_engine() -> Engine {
         engine.register_processor(
             alias,
             Arc::new(|| {
-                Box::new(gears::ExpressEditor::default()) as Box<dyn engine::processor::Processor>
+                Box::new(gears::ExpressEditor::fluid()) as Box<dyn engine::processor::Processor>
             }),
         );
     }
@@ -1718,6 +1810,7 @@ impl XimeApi {
                 user_dict: None,
                 user_dict_enabled: true,
                 user_db_path: None,
+                user_db_tabledb: false,
                 lua_translators: Vec::new(),
                 lua_filters: Vec::new(),
                 lua_runtimes: Vec::new(),
@@ -1874,8 +1967,52 @@ impl XimeApi {
     }
 
     pub fn process_key(&mut self, session_id: u64, keycode: u32, modifier: i32) -> bool {
+        let Some(session) = self.session(session_id) else {
+            return false;
+        };
+        let accepted = session.process_key(keycode, modifier);
+        // `key_binder` 的 `select:` 只会登记请求，切方案要在这里做（需要 &mut self）。
+        let Some(target) = session.engine.context_mut().take_pending_schema_select() else {
+            return accepted;
+        };
+        let target = if target == ".next" {
+            let current = session
+                .engine
+                .schema()
+                .config()
+                .get_string("schema/schema_id")
+                .unwrap_or_default();
+            let list = &session.schema_list;
+            let index = list.iter().position(|(id, _)| *id == current).unwrap_or(0);
+            let next = list
+                .get((index + 1) % list.len().max(1))
+                .map(|(id, _)| id.clone());
+            match next {
+                Some(id) => id,
+                None => return accepted,
+            }
+        } else {
+            target
+        };
+        self.switch_schema(session_id, &target);
+        true
+    }
+
+    /// 当前输入串。
+    pub fn get_input(&mut self, session_id: u64) -> Option<String> {
         self.session(session_id)
-            .is_some_and(|session| session.process_key(keycode, modifier))
+            .map(|session| session.engine.context().input().to_string())
+    }
+
+    /// 当前方案 id。
+    pub fn get_current_schema(&mut self, session_id: u64) -> Option<String> {
+        self.session(session_id).and_then(|session| {
+            session
+                .engine
+                .schema()
+                .config()
+                .get_string("schema/schema_id")
+        })
     }
 
     pub fn add_candidate(&mut self, session_id: u64, text: &str) -> bool {
@@ -1976,6 +2113,9 @@ impl XimeApi {
         let (Some(user_dict), Some(path)) = (&mut session.user_dict, &session.user_db_path) else {
             return false;
         };
+        if session.user_db_tabledb {
+            return sync_tabledb(user_dict, path);
+        }
         let mut db = dict::user_db::LevelDbUserDb::new(path);
         user_dict.sync_to_leveldb(&mut db);
         true
@@ -2085,9 +2225,13 @@ impl XimeApi {
         let user_dict_name = loaded
             .as_ref()
             .and_then(|config| config.get_string("translator/dictionary"));
+        let user_db_tabledb = loaded
+            .as_ref()
+            .and_then(|config| config.get_string("translator/db_class"))
+            .is_some_and(|db_class| db_class == "tabledb");
         let user_dict = user_dict_name
             .as_ref()
-            .map(|name| self.ensure_user_dict(name, data_dir.as_deref()));
+            .map(|name| self.ensure_user_dict(name, data_dir.as_deref(), user_db_tabledb));
         let correction_user = user_dict.as_ref().map(UserDictionary::shared_clone);
         let correction_freq_path = self.correction_freq_path.clone();
         let correction_channel_path = self.correction_channel_path.clone();
@@ -2215,11 +2359,15 @@ impl XimeApi {
                     .schema()
                     .config()
                     .get_list("engine/filters")
-                    .is_some_and(|list| {
-                        list.iter().any(|item| {
-                            item.as_value()
-                                .and_then(|value| value.as_str())
-                                .is_some_and(|name| name == "reverse_lookup_filter")
+                    .and_then(|list| {
+                        list.iter().find_map(|item| {
+                            let name = item.as_value().and_then(|value| value.as_str())?;
+                            if name == "reverse_lookup_filter" {
+                                Some("reverse_lookup_filter".to_string())
+                            } else {
+                                name.strip_prefix("reverse_lookup_filter@")
+                                    .map(str::to_string)
+                            }
                         })
                     });
                 // 切方案先清掉旧组件，避免上一个方案的反查器残留。
@@ -2232,11 +2380,12 @@ impl XimeApi {
                             dir,
                         );
                     }
-                    if reverse_filter {
+                    if let Some(name_space) = &reverse_filter {
                         session.reverse_lookup_filter =
                             gears::reverse_lookup::ReverseLookupFilter::from_config(
                                 session.engine.schema().config(),
                                 dir,
+                                name_space,
                             );
                     }
                 }
@@ -2436,6 +2585,37 @@ impl XimeApi {
                         }),
                     );
                 }
+                if segmentor_names.iter().any(|name| name == "punct_segmentor") {
+                    let schema_config = session.engine.schema().config().clone();
+                    session.engine.register_segmentor(
+                        "punct_segmentor",
+                        std::sync::Arc::new(move || {
+                            Box::new(gears::PunctSegmentorWithConfig::from_config(&schema_config))
+                        }),
+                    );
+                }
+                let punct_translator = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/translators")
+                    .is_some_and(|list| {
+                        list.iter().any(|item| {
+                            item.as_value()
+                                .and_then(|value| value.as_str())
+                                .is_some_and(|name| name == "punct_translator")
+                        })
+                    });
+                if punct_translator {
+                    let schema_config = session.engine.schema().config().clone();
+                    session.engine.register_translator(
+                        "punct_translator",
+                        std::sync::Arc::new(move || {
+                            Box::new(gears::PunctTranslator::from_config(&schema_config))
+                                as Box<dyn engine::translator::Translator>
+                        }),
+                    );
+                }
                 let lua_segmentors: Vec<String> = segmentor_names
                     .into_iter()
                     .filter(|name| name.starts_with("lua_segmentor@"))
@@ -2539,13 +2719,18 @@ impl XimeApi {
                             .collect()
                     })
                     .unwrap_or_default();
-                session.charset_filter = filter_names.iter().any(|name| name == "charset_filter")
-                    || session
-                        .engine
-                        .schema()
-                        .config()
-                        .get_bool("translator/enable_charset_filter")
-                        .unwrap_or(false);
+                // `cjk_minifier` 是同一过滤器在方案文档里的名字，`@` 后缀是实例名。
+                session.charset_filter = filter_names.iter().any(|name| {
+                    name == "charset_filter"
+                        || name == "cjk_minifier"
+                        || name.starts_with("charset_filter@")
+                        || name.starts_with("cjk_minifier@")
+                }) || session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_bool("translator/enable_charset_filter")
+                    .unwrap_or(false);
                 session.single_char_filter =
                     filter_names.iter().any(|name| name == "single_char_filter");
                 for name in filter_names {
@@ -2822,10 +3007,17 @@ impl XimeApi {
             if let Some(user_dict) = user_dict {
                 // 词典内容由 `ensure_user_dict` 一次性装好（常驻用户
                 // 词典一致），这里只把句柄交给会话。
+                session.user_db_tabledb = user_db_tabledb;
                 let db_path = data_dir
                     .as_ref()
                     .zip(user_dict_name.as_ref())
-                    .map(|(dir, name)| dir.join(format!("{name}.userdb")));
+                    .map(|(dir, name)| {
+                        if user_db_tabledb {
+                            dir.join(format!("{name}.userdb.txt"))
+                        } else {
+                            dir.join(format!("{name}.userdb"))
+                        }
+                    });
                 match db_path {
                     Some(path) => session.attach_user_dict_with_path(user_dict, path),
                     None => session.attach_user_dict(user_dict),
@@ -3323,8 +3515,14 @@ impl XimeApi {
     ///
     /// 的 `Schema`/`UserDictionary` 常驻模型：音节表与 `.userdb`
     /// 只读一次，之后各会话 `shared_clone()` 共用；不再每次切方案重扫。
-    fn ensure_user_dict(&mut self, name: &str, data_dir: Option<&Path>) -> UserDictionary {
-        let already_loaded = self.loaded_user_dicts.contains(name);
+    fn ensure_user_dict(
+        &mut self,
+        name: &str,
+        data_dir: Option<&Path>,
+        tabledb: bool,
+    ) -> UserDictionary {
+        let loaded_key = format!("{name}\u{1}{tabledb}");
+        let already_loaded = self.loaded_user_dicts.contains(&loaded_key);
         let entry = self.user_dicts.entry(name.to_string()).or_default();
         if already_loaded {
             return entry.shared_clone();
@@ -3339,13 +3537,20 @@ impl XimeApi {
                     .collect();
                 entry.set_syllabary(syllabary);
             }
-            let db_path = dir.join(format!("{name}.userdb"));
-            if db_path.exists() {
-                let mut db = dict::user_db::LevelDbUserDb::new(&db_path);
-                entry.load_from_leveldb(&mut db);
+            if tabledb {
+                let text_path = dir.join(format!("{name}.userdb.txt"));
+                if let Ok(text) = std::fs::read_to_string(&text_path) {
+                    entry.import_tsv(&text);
+                }
+            } else {
+                let db_path = dir.join(format!("{name}.userdb"));
+                if db_path.exists() {
+                    let mut db = dict::user_db::LevelDbUserDb::new(&db_path);
+                    entry.load_from_leveldb(&mut db);
+                }
             }
         }
-        self.loaded_user_dicts.insert(name.to_string());
+        self.loaded_user_dicts.insert(loaded_key);
         entry.shared_clone()
     }
 

@@ -5167,3 +5167,356 @@ fn editor_default_space_confirms_first_candidate() {
     assert_eq!(api.committed_text(id).as_deref(), Some("你"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn write_simple_dictionary(dir: &std::path::Path, name: &str, entries: &[(&str, &str)]) {
+    let dict_yaml = dir.join(format!("{name}.dict.yaml"));
+    let mut body = format!("---\nname: {name}\nversion: \"1\"\nsort: original\n...\n");
+    for (text, code) in entries {
+        body.push_str(&format!("{text}\t{code}\t10\n"));
+    }
+    std::fs::write(&dict_yaml, body).unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join(format!("{name}.table.bin")),
+        &dir.join(format!("{name}.prism.bin")),
+    )
+    .unwrap();
+}
+
+#[test]
+fn key_binder_send_sequence_feeds_input() {
+    let dir = std::env::temp_dir().join(format!("xime-send-seq-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nkey_binder:\n  bindings:\n    - { accept: \"Control+j\", send_sequence: \"ni\", when: always }\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    write_simple_dictionary(&dir, "test", &[("你", "ni")]);
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    // Control+j 应把 "ni" 当作按键序列喂进来。
+    assert!(api.process_key(id, u32::from(b'j'), 4));
+    assert_eq!(api.get_input(id).as_deref(), Some("ni"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn key_binder_select_switches_schema() {
+    let dir = std::env::temp_dir().join(format!("xime-select-schema-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (id, dict) in [("xime", "test"), ("xime2", "test2")] {
+        std::fs::write(
+            dir.join(format!("{id}.schema.yaml")),
+            format!(
+                "schema:\n  schema_id: {id}\nkey_binder:\n  bindings:\n    - {{ accept: \"Control+o\", select: \"{}\", when: always }}\ntranslator:\n  dictionary: {dict}\n",
+                if id == "xime" { "xime2" } else { "xime" }
+            ),
+        )
+        .unwrap();
+    }
+    write_simple_dictionary(&dir, "test", &[("你", "ni")]);
+    write_simple_dictionary(&dir, "test2", &[("好", "hao")]);
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    assert_eq!(api.get_current_schema(id).as_deref(), Some("xime"));
+    assert!(api.process_key(id, u32::from(b'o'), 4));
+    assert_eq!(api.get_current_schema(id).as_deref(), Some("xime2"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn translator_applies_preedit_and_comment_format() {
+    let dir = std::env::temp_dir().join(format!("xime-format-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\ntranslator:\n  dictionary: test\n  always_show_comments: true\n  preedit_format:\n    - \"xform/^([a-z]+)$/<$1>/\"\n  comment_format:\n    - \"xform/^([a-z]+)$/[code:$1]/\"\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(
+        context.candidate_preedits.first().map(String::as_str),
+        Some("<ni>")
+    );
+    assert_eq!(
+        context.candidate_comments.first().map(String::as_str),
+        Some("[code:ni]")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reverse_lookup_filter_overwrite_and_append_comment() {
+    fn build(dir: &std::path::Path, filter_extra: &str) {
+        std::fs::write(
+            dir.join("xime.schema.yaml"),
+            format!(
+                "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - abc_segmentor\n  translators:\n    - table_translator\n  filters:\n    - reverse_lookup_filter@rev\nrev:\n  tags: [abc]\n{filter_extra}translator:\n  dictionary: test\n  always_show_comments: true\n"
+            ),
+        )
+        .unwrap();
+        let dict_yaml = dir.join("test.dict.yaml");
+        std::fs::write(
+            &dict_yaml,
+            "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+        )
+        .unwrap();
+        dict::dictionary::DictCompiler::compile(
+            &[&dict_yaml],
+            &dir.join("test.table.bin"),
+            &dir.join("test.prism.bin"),
+        )
+        .unwrap();
+        let api = api::XimeApi::new();
+        assert!(api.compile_reverse_dictionary("test", dir).unwrap());
+    }
+
+    // 已有注释 + overwrite_comment：注释被反查编码替换。
+    let dir = std::env::temp_dir().join(format!("xime-rev-filter-a-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    build(
+        &dir,
+        "  overwrite_comment: true\n  comment_format:\n    - \"xform/$/〕/\"\n",
+    );
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(
+        context.candidate_comments.first().map(String::as_str),
+        Some("ni〕")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 已有注释且未开启 overwrite/append：保持原注释。
+    let dir = std::env::temp_dir().join(format!("xime-rev-filter-b-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    build(&dir, "  comment_format:\n    - \"xform/$/〕/\"\n");
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(
+        context.candidate_comments.first().map(String::as_str),
+        Some("ni")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cjk_minifier_filters_extended_charset_candidates() {
+    let dir = std::env::temp_dir().join(format!("xime-cjk-min-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  filters:\n    - cjk_minifier\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    // 你（基本区）+ 㐀（扩展 A 区）
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n㐀\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    let context = api.get_context(id).unwrap();
+    assert!(
+        context.candidates.iter().all(|text| text != "㐀"),
+        "默认应过滤扩展区字符：{:?}",
+        context.candidates
+    );
+
+    api.set_option("extended_charset", true);
+    api.set_input(id, "ni");
+    let context = api.get_context(id).unwrap();
+    assert!(
+        context.candidates.iter().any(|text| text == "㐀"),
+        "开启 extended_charset 后应保留：{:?}",
+        context.candidates
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn db_class_tabledb_persists_user_dict_as_text() {
+    let dir = std::env::temp_dir().join(format!("xime-tabledb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\ntranslator:\n  dictionary: test\n  db_class: tabledb\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    assert!(api.select_candidate(id, 0));
+    assert!(api.flush_user_dict(id));
+
+    let text_path = dir.join("test.userdb.txt");
+    let text = std::fs::read_to_string(&text_path).expect("tabledb 文件应存在");
+    assert!(text.contains("你"), "{text}");
+    assert!(!dir.join("test.userdb").exists(), "不应生成 LevelDB 目录");
+
+    // 重新打开应能读回文本用户词典。
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    let context = api.get_context(id).unwrap();
+    assert!(context.candidates.iter().any(|text| text == "你"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn fluid_editor_return_commits_composition() {
+    let dir = std::env::temp_dir().join(format!("xime-fluid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // fluid_editor：回车按句上屏（选首候选），express_editor 是上屏原始编码。
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - speller\n    - selector\n    - fluid_editor\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    assert!(api.process_key(id, 0xff0d, 0));
+    assert_eq!(api.committed_text(id).as_deref(), Some("你"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn punct_segmentor_and_translator_produce_candidates() {
+    let dir = std::env::temp_dir().join(format!("xime-punct-seg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // 标点走分段 + 翻译流程：`(` 映射两个候选。
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - punct_segmentor\n  translators:\n    - punct_translator\ntranslator:\n  dictionary: test\npunctuator:\n  half_shape:\n    \"(\": [\"〔\", \"［\"]\n",
+    )
+    .unwrap();
+    write_simple_dictionary(&dir, "test", &[("你", "ni")]);
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "(");
+    let context = api.get_context(id).unwrap();
+    assert!(
+        context.candidates.iter().any(|text| text == "〔"),
+        "标点段应产出候选：{:?}",
+        context.candidates
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn affix_segmentor_shows_tips_and_closing_tips() {
+    let dir = std::env::temp_dir().join(format!("xime-affix-tips-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - abc_segmentor\n    - affix_segmentor@pinyin\npinyin:\n  tag: abc\n  prefix: \"p\"\n  suffix: \"e\"\n  tips: \"【汉拼】\"\n  closing_tips: \"【结束】\"\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    write_simple_dictionary(&dir, "test", &[("你", "ni")]);
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+
+    // 只输入前缀：显示 tips。
+    api.set_input(id, "p");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.preedit, "p【汉拼】");
+
+    // 输入后缀：显示 closing_tips。
+    api.set_input(id, "pnie");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.preedit, "ni【结束】");
+    let _ = std::fs::remove_dir_all(dir);
+}

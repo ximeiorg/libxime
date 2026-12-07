@@ -130,10 +130,24 @@ pub struct ReverseLookupFilter {
     reverse: ReverseDb,
     tags: Vec<String>,
     comment_format: Vec<(regex::Regex, String)>,
+    overwrite_comment: bool,
+    append_comment: bool,
 }
 
 impl ReverseLookupFilter {
-    pub fn from_config(config: &Config, data_dir: &Path) -> Option<Self> {
+    /// `name_space` 是组件实例名（`reverse_lookup_filter@rev` 里的 `rev`），
+    /// 配置优先从这里读，其次回退到 `reverse_lookup_filter`。
+    pub fn from_config(config: &Config, data_dir: &Path, name_space: &str) -> Option<Self> {
+        let get_string = |key: &str| {
+            config
+                .get_string(&format!("{name_space}/{key}"))
+                .or_else(|| config.get_string(&format!("reverse_lookup_filter/{key}")))
+        };
+        let get_bool = |key: &str| {
+            config
+                .get_bool(&format!("{name_space}/{key}"))
+                .or_else(|| config.get_bool(&format!("reverse_lookup_filter/{key}")))
+        };
         let target = config
             .get_string("reverse_lookup_filter/target")
             .or_else(|| config.get_string("reverse_lookup/target"))
@@ -143,17 +157,27 @@ impl ReverseLookupFilter {
             .or_else(|| config.get_string("translator/dictionary"))?;
         let reverse = ReverseDb::load(data_dir.join(format!("{target_name}.reverse.bin"))).ok()?;
         let tags = config
-            .get_list("reverse_lookup_filter/tags")
+            .get_list(&format!("{name_space}/tags"))
+            .or_else(|| config.get_list("reverse_lookup_filter/tags"))
             .map(|list| {
                 list.iter()
                     .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
                     .collect()
             })
             .unwrap_or_default();
+        let comment_format = config
+            .get_list(&format!("{name_space}/comment_format"))
+            .map(|list| parse_xform_items(&list))
+            .unwrap_or_else(|| parse_xform_list(config, "reverse_lookup_filter/comment_format"));
         Some(Self {
             reverse,
             tags,
-            comment_format: parse_xform_list(config, "reverse_lookup_filter/comment_format"),
+            comment_format,
+            overwrite_comment: get_bool("overwrite_comment").unwrap_or(false),
+            // 文档写作 `apply_comment`，参考实现里叫 `append_comment`，两个都认。
+            append_comment: get_bool("append_comment")
+                .or_else(|| get_bool("apply_comment"))
+                .unwrap_or(false),
         })
     }
 
@@ -165,6 +189,11 @@ impl ReverseLookupFilter {
         candidates
             .into_iter()
             .map(|candidate| {
+                let existing = candidate.comment();
+                // 已有注释且没要求覆盖/追加时保持原样。
+                if !existing.is_empty() && !(self.overwrite_comment || self.append_comment) {
+                    return candidate;
+                }
                 let Some(code) = self.reverse.lookup(candidate.text()) else {
                     return candidate;
                 };
@@ -177,13 +206,21 @@ impl ReverseLookupFilter {
                         .replace_all(&code, replacement.as_str())
                         .into_owned();
                 }
+                if code.is_empty() {
+                    return candidate;
+                }
+                let comment = if self.overwrite_comment || existing.is_empty() {
+                    code
+                } else {
+                    format!("{existing} {code}")
+                };
                 let mut annotated = SimpleCandidate::new(
                     candidate.candidate_type(),
                     candidate.start(),
                     candidate.end(),
                     candidate.text(),
                 )
-                .with_comment(code)
+                .with_comment(comment)
                 .with_quality(candidate.quality());
                 if let Some(candidate_code) = candidate.code() {
                     annotated = annotated.with_code(candidate_code);
@@ -194,21 +231,24 @@ impl ReverseLookupFilter {
     }
 }
 
+/// 解析 `xform/pattern/replacement/` 形式的规则项。
+fn parse_xform_items(list: &config::ConfigList) -> Vec<(regex::Regex, String)> {
+    list.iter()
+        .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
+        .filter_map(|rule| {
+            let body = rule.strip_prefix("xform/")?.trim_end_matches('/');
+            let (pattern, replacement) = body.split_once('/')?;
+            regex::Regex::new(pattern)
+                .ok()
+                .map(|pattern| (pattern, replacement.to_string()))
+        })
+        .collect()
+}
+
 fn parse_xform_list(config: &Config, key: &str) -> Vec<(regex::Regex, String)> {
     config
         .get_list(key)
-        .map(|list| {
-            list.iter()
-                .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
-                .filter_map(|rule| {
-                    let body = rule.strip_prefix("xform/")?.trim_end_matches('/');
-                    let (pattern, replacement) = body.split_once('/')?;
-                    regex::Regex::new(pattern)
-                        .ok()
-                        .map(|pattern| (pattern, replacement.to_string()))
-                })
-                .collect()
-        })
+        .map(|list| parse_xform_items(&list))
         .unwrap_or_default()
 }
 

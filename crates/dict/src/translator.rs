@@ -37,6 +37,38 @@ pub struct ScriptTranslator {
     table_mode: bool,
     max_phrase_length: usize,
     max_homographs: usize,
+    preedit_format: Vec<(Regex, String)>,
+    comment_format: Vec<(Regex, String)>,
+}
+
+/// 读取 `xform/pattern/replacement/` 形式的格式化规则列表。
+fn parse_format_list(config: &Config, key: &str) -> Vec<(Regex, String)> {
+    config
+        .get_list(key)
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
+                .filter_map(|rule| {
+                    let body = rule.strip_prefix("xform/")?.trim_end_matches('/');
+                    let (pattern, replacement) = body.split_once('/')?;
+                    Regex::new(pattern)
+                        .ok()
+                        .map(|pattern| (pattern, replacement.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 依次套用格式化规则。
+fn apply_format(rules: &[(Regex, String)], text: &str) -> String {
+    let mut text = text.to_string();
+    for (pattern, replacement) in rules {
+        text = pattern
+            .replace_all(&text, replacement.as_str())
+            .into_owned();
+    }
+    text
 }
 
 impl ScriptTranslator {
@@ -60,6 +92,8 @@ impl ScriptTranslator {
             table_mode: false,
             max_phrase_length: 0,
             max_homographs: 0,
+            preedit_format: Vec::new(),
+            comment_format: Vec::new(),
         })
     }
 
@@ -112,6 +146,8 @@ impl ScriptTranslator {
             }
         }
         self.max_phrase_length = get_int("max_phrase_length", 0).max(0) as usize;
+        self.preedit_format = parse_format_list(config, "translator/preedit_format");
+        self.comment_format = parse_format_list(config, "translator/comment_format");
         self.max_homographs = config
             .get_int("table_translator/max_homographs")
             .unwrap_or(0)
@@ -181,6 +217,8 @@ impl ScriptTranslator {
                 } else {
                     String::new()
                 };
+            let comment = apply_format(&self.comment_format, &comment);
+            let preedit = apply_format(&self.preedit_format, input);
             let quality =
                 entry.weight.exp() + self.initial_quality + if incomplete { -1.0 } else { 0.0 };
             let candidate = SimpleCandidate::new(
@@ -191,7 +229,7 @@ impl ScriptTranslator {
             )
             .with_quality(quality)
             .with_code(entry_code)
-            .with_preedit(input.to_string())
+            .with_preedit(preedit)
             .with_comment(comment);
             translation.append(Arc::new(candidate));
         }
@@ -253,12 +291,14 @@ impl Translator for ScriptTranslator {
                 // preedit 是格式化后的输入；注释在拼写与 preedit 不同、
                 // `spelling_hints` 开启或 `always_show_comments` 时显示。
                 let preedit = input.to_string();
+                let preedit = apply_format(&self.preedit_format, &preedit);
                 let comment =
                     if self.always_show_comments || self.spelling_hints > 0 || preedit != code {
                         code.clone()
                     } else {
                         String::new()
                     };
+                let comment = apply_format(&self.comment_format, &comment);
                 let candidate_type = if entry.remaining_code_length > 0 {
                     "completion"
                 } else {

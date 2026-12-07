@@ -93,3 +93,77 @@ fn simplifier_accepts_real_opencc_converter() {
     assert!(simplifier.convert(&candidate, &mut result));
     assert!(result.iter().any(|item| item.text() == "裏"));
 }
+
+#[test]
+fn tips_all_puts_original_in_comment() {
+    use fancy_regex::Regex;
+    use gears::simplifier::{SimplifierConfig, TipsLevel};
+    let mut simplifier = Simplifier::new(FakeOpencc {
+        word_forms: vec!["里".into()],
+        text_result: None,
+    })
+    .with_config(SimplifierConfig {
+        tips: TipsLevel::All,
+        comment_format: vec![(Regex::new("^(.+)$").unwrap(), "[$1]".to_string())],
+        inherit_comment: true,
+        ..SimplifierConfig::default()
+    });
+    let mut result = Vec::new();
+    assert!(simplifier.convert(&candidate("裡"), &mut result));
+    assert_eq!(result[0].text(), "里");
+    assert_eq!(result[0].comment(), "[裡]");
+}
+
+#[test]
+fn tips_without_format_wraps_in_quotes() {
+    use gears::simplifier::{SimplifierConfig, TipsLevel};
+    let mut simplifier = Simplifier::new(FakeOpencc {
+        word_forms: vec!["里".into()],
+        text_result: None,
+    })
+    .with_config(SimplifierConfig {
+        tips: TipsLevel::All,
+        inherit_comment: true,
+        ..SimplifierConfig::default()
+    });
+    let mut result = Vec::new();
+    assert!(simplifier.convert(&candidate("裡"), &mut result));
+    assert_eq!(result[0].text(), "里");
+    assert_eq!(result[0].comment(), "「裡」");
+}
+
+#[test]
+fn show_in_comment_keeps_original_text() {
+    use gears::simplifier::{SimplifierConfig, TipsLevel};
+    let mut simplifier = Simplifier::new(FakeOpencc {
+        word_forms: vec!["里".into()],
+        text_result: None,
+    })
+    .with_config(SimplifierConfig {
+        tips: TipsLevel::All,
+        show_in_comment: true,
+        inherit_comment: true,
+        ..SimplifierConfig::default()
+    });
+    let mut result = Vec::new();
+    assert!(simplifier.convert(&candidate("裡"), &mut result));
+    assert_eq!(result[0].text(), "裡");
+    assert_eq!(result[0].comment(), "里");
+}
+
+#[test]
+fn excluded_types_skip_conversion() {
+    use gears::simplifier::SimplifierConfig;
+    let mut simplifier = Simplifier::new(FakeOpencc {
+        word_forms: vec!["里".into()],
+        text_result: None,
+    })
+    .with_config(SimplifierConfig {
+        excluded_types: vec!["word".to_string()],
+        inherit_comment: true,
+        ..SimplifierConfig::default()
+    });
+    let mut result = Vec::new();
+    assert!(!simplifier.convert(&candidate("裡"), &mut result));
+    assert!(result.is_empty());
+}

@@ -13,8 +13,8 @@ pub use chord_processor::StreamingChordProcessor;
 
 pub mod key_pipeline;
 pub use key_pipeline::{
-    AsciiComposer, ExpressEditor, KeyBinder, Matcher, MatcherWithConfig, Navigator, Punctuator,
-    Recognizer, Selector, Speller,
+    AsciiComposer, ExpressEditor, KeyBinder, Matcher, MatcherWithConfig, Navigator,
+    PunctSegmentorWithConfig, PunctTranslator, Punctuator, Recognizer, Selector, Speller,
 };
 
 pub mod charset_filter;

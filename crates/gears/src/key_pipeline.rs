@@ -748,24 +748,61 @@ fn default_editor_bindings() -> Vec<((u32, i32), EditorAction)> {
     ]
 }
 
+/// `fluid_editor` 的默认键位（句式流：空格断词、回车按句上屏）。
+fn default_fluid_editor_bindings() -> Vec<((u32, i32), EditorAction)> {
+    use engine::key_table::{CONTROL_MASK, SHIFT_MASK};
+    vec![
+        ((0x20, 0), EditorAction::Confirm),
+        ((XK_BACKSPACE, 0), EditorAction::BackToPreviousInput),
+        (
+            (XK_BACKSPACE, CONTROL_MASK),
+            EditorAction::BackToPreviousSyllable,
+        ),
+        ((XK_RETURN, 0), EditorAction::CommitComposition),
+        ((XK_RETURN, CONTROL_MASK), EditorAction::CommitRawInput),
+        ((XK_RETURN, SHIFT_MASK), EditorAction::CommitScriptText),
+        (
+            (XK_RETURN, CONTROL_MASK | SHIFT_MASK),
+            EditorAction::CommitComment,
+        ),
+        ((XK_DELETE, 0), EditorAction::DeleteChar),
+        ((XK_DELETE, CONTROL_MASK), EditorAction::DeleteCandidate),
+        ((XK_ESCAPE, 0), EditorAction::CancelComposition),
+    ]
+}
+
 fn modifier_mask(key: &KeyEvent) -> i32 {
     use engine::key_table::{ALT_MASK, CONTROL_MASK, SHIFT_MASK, SUPER_MASK};
     key.modifier() & (SHIFT_MASK | CONTROL_MASK | ALT_MASK | SUPER_MASK)
 }
 
-/// `express_editor`：按 `editor/bindings` 分派编辑动作。
+/// `express_editor` / `fluid_editor`：按 `editor/bindings` 分派编辑动作。
 pub struct ExpressEditor {
     loaded: bool,
+    fluid: bool,
     bindings: Vec<((u32, i32), EditorAction)>,
 }
 
 impl ExpressEditor {
+    /// 句式流编辑器：默认键位与 express_editor 不同。
+    pub fn fluid() -> Self {
+        Self {
+            loaded: false,
+            fluid: true,
+            bindings: default_fluid_editor_bindings(),
+        }
+    }
+
     fn ensure_loaded(&mut self, config: &Config) {
         if self.loaded {
             return;
         }
         self.loaded = true;
-        self.bindings = default_editor_bindings();
+        self.bindings = if self.fluid {
+            default_fluid_editor_bindings()
+        } else {
+            default_editor_bindings()
+        };
         let Some(map) = config.get_map("editor/bindings") else {
             return;
         };
@@ -878,6 +915,7 @@ impl Default for ExpressEditor {
     fn default() -> Self {
         Self {
             loaded: false,
+            fluid: false,
             bindings: default_editor_bindings(),
         }
     }
@@ -950,6 +988,117 @@ impl Processor for ExpressEditor {
             }
             _ => ProcessResult::Noop,
         }
+    }
+}
+
+/// 带配置的标点分段器（Engine 的 Segmentor 工厂无法传 Config）。
+pub struct PunctSegmentorWithConfig {
+    shapes: Vec<(String, ConfigMapClone)>,
+}
+
+type ConfigMapClone = config::ConfigMap;
+
+impl PunctSegmentorWithConfig {
+    pub fn from_config(config: &Config) -> Self {
+        let mut shapes = Vec::new();
+        for shape in ["half_shape", "full_shape", "symbols"] {
+            if let Some(map) = config.get_map(&format!("punctuator/{shape}")) {
+                shapes.push((shape.to_string(), map.clone()));
+            }
+        }
+        Self { shapes }
+    }
+
+    fn definition(&self, shape: &str, key: &str) -> Option<&ConfigItem> {
+        // 只查全/半角映射；`punctuator/symbols` 的键是符号分类名，不适用于单字符分段。
+        self.shapes
+            .iter()
+            .find(|(name, _)| name == shape)
+            .and_then(|(_, map)| map.get(key))
+    }
+}
+
+impl Segmentor for PunctSegmentorWithConfig {
+    fn proceed(&mut self, segmentation: &mut Segmentation, context: &Context) -> bool {
+        let input = segmentation.input();
+        let start = segmentation.get_current_start_position();
+        if start >= input.len() {
+            return false;
+        }
+        let Some(ch) = input[start..].chars().next() else {
+            return true;
+        };
+        if !(0x20..0x7f).contains(&(ch as u32)) || ch.is_ascii_alphanumeric() {
+            return true;
+        }
+        let shape = if context.get_option("full_shape") {
+            "full_shape"
+        } else {
+            "half_shape"
+        };
+        let key = ch.to_string();
+        if self.definition(shape, &key).is_none() {
+            return true;
+        }
+        let mut segment = Segment::new(start, start + 1);
+        segment.tags.insert("punct".to_string());
+        segmentation.add_segment(segment);
+        false
+    }
+}
+
+/// `punct_translator`：把 `punct` 段翻译成 `punctuator/<shape>` 里的候选。
+pub struct PunctTranslator {
+    shapes: Vec<(String, ConfigMapClone)>,
+}
+
+impl PunctTranslator {
+    pub fn from_config(config: &Config) -> Self {
+        PunctSegmentorWithConfig::from_config(config)
+            .shapes
+            .clone()
+            .into()
+    }
+
+    fn definition(&self, shape: &str, key: &str) -> Option<&ConfigItem> {
+        // 只查全/半角映射；`punctuator/symbols` 的键是符号分类名，不适用于单字符分段。
+        self.shapes
+            .iter()
+            .find(|(name, _)| name == shape)
+            .and_then(|(_, map)| map.get(key))
+    }
+}
+
+impl From<Vec<(String, ConfigMapClone)>> for PunctTranslator {
+    fn from(shapes: Vec<(String, ConfigMapClone)>) -> Self {
+        Self { shapes }
+    }
+}
+
+impl engine::translator::Translator for PunctTranslator {
+    fn translate(
+        &mut self,
+        input: &str,
+        segmentation: &Segmentation,
+    ) -> Option<Box<dyn engine::translation::Translation>> {
+        let segment = segmentation
+            .segments()
+            .iter()
+            .find(|segment| segment.has_tag("punct"))?;
+        let shape = "half_shape";
+        let key = input.get(segment.start..segment.end)?.to_string();
+        let item = self.definition(shape, &key)?;
+        let values = punct_values(item);
+        if values.is_empty() {
+            return None;
+        }
+        let mut translation = engine::translation::FifoTranslation::new();
+        for value in values {
+            let candidate =
+                engine::candidate::SimpleCandidate::new("punct", segment.start, segment.end, value);
+            translation.append(std::sync::Arc::new(candidate));
+        }
+        Some(Box::new(translation))
     }
 }
 
@@ -1200,6 +1349,22 @@ impl Processor for KeyBinder {
                 .map(|value| value.to_string_value())
             {
                 context.set_option(&option, false);
+                return ProcessResult::Accepted;
+            }
+            if let Some(text) = map
+                .get_value("send_sequence")
+                .map(|value| value.to_string_value())
+            {
+                let mut sequence = KeySequence::new();
+                if sequence.parse(&text) && !sequence.is_empty() {
+                    for event in sequence.iter() {
+                        context.push_synthetic_key(*event, None);
+                    }
+                    return ProcessResult::Accepted;
+                }
+            }
+            if let Some(schema) = map.get_value("select").map(|value| value.to_string_value()) {
+                context.request_schema_select(&schema);
                 return ProcessResult::Accepted;
             }
         }

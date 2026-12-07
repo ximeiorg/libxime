@@ -120,6 +120,7 @@ pub struct Context {
     pending_commit_code: Option<String>,
     /// Processor 请求的翻页动作：-1 上一页，1 下一页。
     pending_page: Option<i32>,
+    pending_schema_select: Option<String>,
     /// 当前候选页的全局起始索引；由 API 层在按键前写入。
     page_start: usize,
     unhandled_key_notifier: KeyEventNotifier,
@@ -430,6 +431,15 @@ impl Context {
 
     pub fn request_page(&mut self, delta: i32) {
         self.pending_page = Some(delta);
+    }
+
+    /// 请求切到指定方案（`select: .next` 表示方案列表里的下一个）。
+    pub fn request_schema_select(&mut self, name: &str) {
+        self.pending_schema_select = Some(name.to_string());
+    }
+
+    pub fn take_pending_schema_select(&mut self) -> Option<String> {
+        self.pending_schema_select.take()
     }
 
     pub fn take_pending_page(&mut self) -> Option<i32> {
