@@ -1501,6 +1501,34 @@ fn patched_preset(dir: &Path, name: &str) -> Option<String> {
     config.to_yaml_string().ok()
 }
 
+/// 方案自身没配 `ascii_composer/*` 时，回落到 `default` 预设。
+///
+/// 中英文切换（Shift/CapsLock）的按键样式通常写在 `default.custom.yaml` 里，
+/// 方案文件不重复声明；不回落到预设就会出现「按 Shift 没反应」。
+fn apply_default_preset_fallback(config: &mut config::Config, preset_yaml: Option<&str>) {
+    const KEYS: [&str; 5] = [
+        "ascii_composer/switch_key",
+        "ascii_composer/bindings",
+        "ascii_composer/good_old_caps_lock",
+        "ascii_composer/inline_uppercase",
+        "ascii_composer/inline_keypad",
+    ];
+    let Some(preset_yaml) = preset_yaml else {
+        return;
+    };
+    let Ok(preset) = config::Config::from_yaml_str(preset_yaml) else {
+        return;
+    };
+    for key in KEYS {
+        if config.get_item(key).is_some() {
+            continue;
+        }
+        if let Some(item) = preset.get_item(key) {
+            config.set_item(key, item.clone());
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfigValue {
     String(String),
@@ -2958,9 +2986,10 @@ impl XimeApi {
         let dir = schema_path.parent().unwrap_or_else(|| Path::new("."));
         // `default.custom.yaml` 先应用到 `default` 预设，再供 schema `import_preset`。
         let default_preset = patched_preset(dir, "default");
+        let loader_preset = default_preset.clone();
         let loader = move |resource: &str| {
             if resource == "default"
-                && let Some(preset) = &default_preset
+                && let Some(preset) = &loader_preset
             {
                 return Some(preset.clone());
             }
@@ -2978,6 +3007,7 @@ impl XimeApi {
         if let Ok(patch) = config::Config::load_from_file(&custom) {
             apply_config_patch(&mut config, &patch);
         }
+        apply_default_preset_fallback(&mut config, default_preset.as_deref());
         Ok(config)
     }
 

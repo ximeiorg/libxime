@@ -5046,3 +5046,57 @@ fn contextual_rerank_orders_group_by_grammar() {
     assert_eq!(reordered[0].text(), "乙");
     assert_eq!(reordered[1].text(), "甲");
 }
+
+#[test]
+fn shift_toggles_ascii_mode_with_default_preset_fallback() {
+    let dir = std::env::temp_dir().join(format!("xime-shift-ascii-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // 方案本身不声明 ascii_composer，切换键只写在 default.custom.yaml 里。
+    std::fs::write(
+        dir.join("default.yaml"),
+        "ascii_composer:\n  switch_key:\n    Control_L: noop\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("default.custom.yaml"),
+        "patch:\n  \"ascii_composer/switch_key\":\n    Shift_L: commit_code\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    assert!(!api.get_option("ascii_mode"), "初始应为中文态");
+
+    const XK_SHIFT_L: u32 = 0xffe1;
+    const SHIFT_MASK: i32 = 1 << 0;
+    const RELEASE_MASK: i32 = 1 << 30;
+    // 修饰键本身不算被消费（返回 false），但内部要记住按下/抬起并完成切换。
+    api.process_key(id, XK_SHIFT_L, SHIFT_MASK);
+    api.process_key(id, XK_SHIFT_L, SHIFT_MASK | RELEASE_MASK);
+    assert!(api.get_option("ascii_mode"), "单击 Shift 应切到西文");
+
+    api.process_key(id, XK_SHIFT_L, SHIFT_MASK);
+    api.process_key(id, XK_SHIFT_L, SHIFT_MASK | RELEASE_MASK);
+    assert!(!api.get_option("ascii_mode"), "再按一次 Shift 应切回中文");
+    let _ = std::fs::remove_dir_all(dir);
+}
