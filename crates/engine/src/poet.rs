@@ -59,11 +59,42 @@ impl Poet {
         self.make_sentence_with_grammar(graph, total_length, None)
     }
 
+    /// 造句；`exclude_single_word` 时跳过「一条词覆盖整句」的边。
+    pub fn make_sentence_excluding_single_word(
+        &self,
+        graph: &WordGraph,
+        total_length: usize,
+        exclude_single_word: bool,
+    ) -> Option<Sentence> {
+        self.make_sentence_impl(graph, total_length, None, exclude_single_word)
+    }
+
     pub fn make_sentence_with_grammar(
         &self,
         graph: &WordGraph,
         total_length: usize,
         grammar: Option<&dyn Grammar>,
+    ) -> Option<Sentence> {
+        self.make_sentence_impl(graph, total_length, grammar, false)
+    }
+
+    /// 造句，并指定是否排除「一条词覆盖整句」——参考实现的造句入口排除它。
+    pub fn make_sentence_with_options(
+        &self,
+        graph: &WordGraph,
+        total_length: usize,
+        grammar: Option<&dyn Grammar>,
+        exclude_single_word: bool,
+    ) -> Option<Sentence> {
+        self.make_sentence_impl(graph, total_length, grammar, exclude_single_word)
+    }
+
+    fn make_sentence_impl(
+        &self,
+        graph: &WordGraph,
+        total_length: usize,
+        grammar: Option<&dyn Grammar>,
+        exclude_single_word: bool,
     ) -> Option<Sentence> {
         let mut states: BTreeMap<i32, State> = BTreeMap::new();
         states.insert(
@@ -83,6 +114,10 @@ impl Poet {
             };
             for (end, entries) in edges {
                 if *end <= pos {
+                    continue;
+                }
+                // 一条词覆盖整句时不作为造句结果（与参考实现一致）。
+                if exclude_single_word && pos == 0 && *end == total_length as i32 {
                     continue;
                 }
                 for entry in entries {

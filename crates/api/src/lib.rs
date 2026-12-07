@@ -203,18 +203,58 @@ impl Session {
             }
         }
         let poet = engine::poet::Poet::new();
-        let sentence = poet.make_sentence_with_grammar(
+        // 与参考实现一致：造句时排除「一条词覆盖整句」。
+        let sentence = poet.make_sentence_with_options(
             &word_graph,
             input.len(),
             self.grammar
                 .as_ref()
                 .map(|grammar| grammar as &dyn engine::poet::Grammar),
+            true,
         )?;
         // `Poet::MakeSentence` 默认 `exclude_single_word`：单字不生成句候选。
         if sentence.word_lengths.len() <= 1 {
             return None;
         }
         (!sentence.text.is_empty()).then_some((sentence.text, sentence.weight))
+    }
+
+    /// 造句时附带的前缀词条：编码是输入的真前缀，按从长到短排列。
+    fn prefix_entries(&self, input: &str) -> Vec<engine::candidate::CandidatePtr> {
+        let mut out = Vec::new();
+        let max_homophones = self
+            .translators
+            .iter()
+            .map(|translator| translator.max_homophones())
+            .min()
+            .unwrap_or(1)
+            .max(1);
+        let boundaries: Vec<usize> = input
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain(std::iter::once(input.len()))
+            .collect();
+        for &end in boundaries.iter().rev().skip(1) {
+            for dictionary in &self.dictionaries {
+                for entry in dictionary
+                    .lookup_words(&input[..end], false)
+                    .into_iter()
+                    .take(max_homophones)
+                {
+                    let candidate: engine::candidate::CandidatePtr = std::sync::Arc::new(
+                        engine::candidate::SimpleCandidate::new(
+                            "table",
+                            0,
+                            end,
+                            entry.text.clone(),
+                        )
+                        .with_quality(entry.weight.exp()),
+                    );
+                    out.push(candidate);
+                }
+            }
+        }
+        out
     }
 
     pub fn set_input(&mut self, input: &str) {
@@ -436,12 +476,17 @@ impl Session {
                 ));
             }
         }
+        let had_candidates = !collected.is_empty();
         if let Some((text, weight)) = self.sentence_candidate(lookup_input) {
             let sentence = std::sync::Arc::new(
                 engine::candidate::SimpleCandidate::new("sentence", 0, lookup_input.len(), text)
                     .with_quality(weight),
             );
             collected.push(sentence);
+            // 参考实现的句式翻译还带出「比输入短的前缀词条」，只在没有码表候选时才有。
+            if !had_candidates {
+                collected.extend(self.prefix_entries(lookup_input));
+            }
         }
         if self
             .engine

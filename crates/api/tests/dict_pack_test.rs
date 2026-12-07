@@ -146,3 +146,42 @@ fn pack_phrase_is_reachable_through_the_script_translator() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn table_translator_falls_back_to_sentence() {
+    // 码表查不到整串时造句；「一条词覆盖整句」要被排除，前缀词条跟在后面。
+    let dir = fixture("sentence");
+    std::fs::write(
+        dir.join("main.dict.yaml"),
+        "---\nname: main\nversion: \"1\"\nsort: original\n...\n粗\tcu\t1\n比\tbi\t1\n之\tzhi\t1\n语\tyu\t1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("my_pack.dict.yaml"),
+        "---\nname: my_pack\nversion: \"1\"\nsort: original\n...\n粗鄙之语\tcu bi zhi yu\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - table_translator\ntranslator:\n  dictionary: main\n  packs:\n    - my_pack\n",
+    )
+    .unwrap();
+    let api = XimeApi::new();
+    assert!(
+        api.deploy_schema(dir.join("xime.schema.yaml"), &dir)
+            .unwrap()
+    );
+    let mut api = XimeApi::new();
+    api.set_data_dir(&dir);
+    let session = api.create_session();
+    assert!(api.switch_schema(session, "xime"));
+
+    api.set_input(session, "cubizhiyu");
+    let candidates = api.get_context(session).unwrap().candidates;
+    assert_eq!(
+        candidates,
+        vec!["粗比之语".to_string(), "粗".to_string()],
+        "造句结果应与参考实现一致"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
