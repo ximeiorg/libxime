@@ -162,7 +162,7 @@ impl ReverseLookupFilter {
             .unwrap_or_default();
         let comment_format = config
             .get_list(&format!("{name_space}/comment_format"))
-            .map(|list| parse_xform_items(&list))
+            .map(parse_xform_items)
             .unwrap_or_else(|| parse_xform_list(config, "reverse_lookup_filter/comment_format"));
         Some(Self {
             reverse,
@@ -243,7 +243,7 @@ fn parse_xform_items(list: &config::ConfigList) -> Vec<(regex::Regex, String)> {
 fn parse_xform_list(config: &Config, key: &str) -> Vec<(regex::Regex, String)> {
     config
         .get_list(key)
-        .map(|list| parse_xform_items(&list))
+        .map(parse_xform_items)
         .unwrap_or_default()
 }
 

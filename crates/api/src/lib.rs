@@ -499,19 +499,19 @@ impl Session {
         if !lookup_input.is_empty() {
             // 只有分段带反查标签时才反查：方案用 `abc_segmentor: extra_tags`
             // 决定哪些输入参与反查（五笔拼音方案靠它做五笔/拼音混输）。
-            if let Some(reverse) = &self.reverse_lookup {
-                if reverse.matches(segmentation.segments()) {
-                    let reverse_candidates =
-                        reverse.translate(lookup_input, 0, lookup_input.chars().count());
-                    // 反查候选排在系统精确候选之后、补全候选之前。
-                    let insert_at = collected
-                        .iter()
-                        .position(|candidate| {
-                            matches!(candidate.candidate_type(), "completion" | "sentence")
-                        })
-                        .unwrap_or(collected.len());
-                    collected.splice(insert_at..insert_at, reverse_candidates);
-                }
+            if let Some(reverse) = &self.reverse_lookup
+                && reverse.matches(segmentation.segments())
+            {
+                let reverse_candidates =
+                    reverse.translate(lookup_input, 0, lookup_input.chars().count());
+                // 反查候选排在系统精确候选之后、补全候选之前。
+                let insert_at = collected
+                    .iter()
+                    .position(|candidate| {
+                        matches!(candidate.candidate_type(), "completion" | "sentence")
+                    })
+                    .unwrap_or(collected.len());
+                collected.splice(insert_at..insert_at, reverse_candidates);
             }
             // 用户词：精确词跟码表精确候选并列，码表已有精确命中时排在其后
             // （`PreferUserPhrase`）；补全词排在反查之后、码表补全之前。
