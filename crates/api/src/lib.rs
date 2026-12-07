@@ -97,7 +97,8 @@ pub struct Session {
     /// `engine/filters` 声明 `t9_filter` 时转换候选 preedit。
     t9_filter: bool,
     t9_display_original_preedit: bool,
-    reverse_lookup: Option<gears::reverse_lookup::ReverseLookup>,
+    /// 反查翻译器；`reverse_lookup_translator@ns` 可以有多个实例。
+    reverse_lookups: Vec<gears::reverse_lookup::ReverseLookup>,
     reverse_lookup_filter: Option<gears::reverse_lookup::ReverseLookupFilter>,
     charset_filter: bool,
     single_char_filter: bool,
@@ -499,9 +500,10 @@ impl Session {
         if !lookup_input.is_empty() {
             // 只有分段带反查标签时才反查：方案用 `abc_segmentor: extra_tags`
             // 决定哪些输入参与反查（五笔拼音方案靠它做五笔/拼音混输）。
-            if let Some(reverse) = &self.reverse_lookup
-                && reverse.matches(segmentation.segments())
-            {
+            for reverse in &self.reverse_lookups {
+                if !reverse.matches(segmentation.segments()) {
+                    continue;
+                }
                 let reverse_candidates =
                     reverse.translate(lookup_input, 0, lookup_input.chars().count());
                 // 反查候选排在系统精确候选之后、补全候选之前。
@@ -939,22 +941,43 @@ impl Session {
         let _timing = std::env::var("XIME_DICT_TIMING").ok().map(|_| ());
         let table = artifact_path(data_dir, &format!("{name}.table.bin"));
         let prism = artifact_path(data_dir, &format!("{name}.prism.bin"));
+        // 扩展包只提供额外的码表，prism 仍用主表的。
+        let packs: Vec<std::path::PathBuf> = self
+            .pack_names()
+            .iter()
+            .map(|pack| artifact_path(data_dir, &format!("{pack}.table.bin")))
+            .filter(|path| path.is_file())
+            .collect();
         let opened = if self.table_translator {
-            dict::translator::ScriptTranslator::open_table(&table, &prism)
+            dict::translator::ScriptTranslator::open_table_with_packs(&table, &prism, &packs)
         } else {
-            dict::translator::ScriptTranslator::open(&table, &prism)
+            dict::translator::ScriptTranslator::open_with_packs(&table, &prism, &packs)
         };
         if let Ok(translator) = opened {
             self.translators.push(translator);
         }
 
         // 共享字典：多个会话查同一本码表时只加载一次（见 dict::dictionary::open_shared）。
-        if let Ok(dictionary) = dict::dictionary::open_shared(&table, &prism) {
+        if let Ok(dictionary) = dict::dictionary::open_shared_with_packs(&table, &prism, &packs) {
             self.dictionaries.push(dictionary);
         }
         if _timing.is_some() {
             eprintln!("[TIMING] add_dictionary({name}) {:?}", started.elapsed());
         }
+    }
+
+    /// `translator/packs`：与主码表共用音节表的扩展包名列表。
+    fn pack_names(&self) -> Vec<String> {
+        self.engine
+            .schema()
+            .config()
+            .get_list("translator/packs")
+            .map(|list| {
+                list.iter()
+                    .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn add_candidate(&mut self, text: &str) {
@@ -1689,27 +1712,17 @@ pub enum ConfigValue {
 }
 
 /// 部署产物路径：`build/` 子目录优先（rime 的布局），退回数据目录本身。
-///
-/// 两边都有时取较新的那份，避免读到旧产物。
 fn artifact_path(dir: &Path, file: &str) -> std::path::PathBuf {
-    let plain = dir.join(file);
-    let built = dir.join("build").join(file);
-    let modified = |path: &Path| {
-        std::fs::metadata(path)
-            .and_then(|meta| meta.modified())
-            .ok()
-    };
-    match (modified(&plain), modified(&built)) {
-        (Some(plain_time), Some(built_time)) => {
-            if built_time > plain_time {
-                built
-            } else {
-                plain
-            }
-        }
-        (None, Some(_)) => built,
-        _ => plain,
-    }
+    storage::artifact_path(dir, file)
+}
+
+/// 读一份码表的音节表；扩展包要按它编译，音节 ID 才对得上主表 prism。
+fn table_syllabary(table_path: &Path) -> Result<Vec<String>, std::io::Error> {
+    let table = storage::Table::load(table_path)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    Ok((0..table.num_syllables())
+        .map(|id| table.get_syllable_by_id(id as i32))
+        .collect())
 }
 
 fn is_up_to_date(source: &Path, artifact: &Path) -> bool {
@@ -1914,7 +1927,7 @@ impl XimeApi {
                 t9_date: None,
                 t9_filter: false,
                 t9_display_original_preedit: false,
-                reverse_lookup: None,
+                reverse_lookups: Vec::new(),
                 reverse_lookup_filter: None,
                 charset_filter: false,
                 single_char_filter: false,
@@ -2428,18 +2441,27 @@ impl XimeApi {
                     });
                 *session.engine.schema_mut().config_mut() = config;
                 session.engine.apply_schema();
-                let reverse_translator = session
+                // `reverse_lookup_translator` 与 `reverse_lookup_translator@ns`
+                // 都算，后者配置在 `ns/*` 下。
+                let reverse_namespaces: Vec<String> = session
                     .engine
                     .schema()
                     .config()
                     .get_list("engine/translators")
-                    .is_some_and(|list| {
-                        list.iter().any(|item| {
-                            item.as_value()
-                                .and_then(|value| value.as_str())
-                                .is_some_and(|name| name == "reverse_lookup_translator")
-                        })
-                    });
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|item| {
+                                let name = item.as_value()?.as_str()?;
+                                if name == "reverse_lookup_translator" {
+                                    Some("reverse_lookup".to_string())
+                                } else {
+                                    name.strip_prefix("reverse_lookup_translator@")
+                                        .map(str::to_string)
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let reverse_filter = session
                     .engine
                     .schema()
@@ -2457,14 +2479,19 @@ impl XimeApi {
                         })
                     });
                 // 切方案先清掉旧组件，避免上一个方案的反查器残留。
-                session.reverse_lookup = None;
+                session.reverse_lookups.clear();
                 session.reverse_lookup_filter = None;
                 if let Some(dir) = data_dir.as_ref() {
-                    if reverse_translator {
-                        session.reverse_lookup = gears::reverse_lookup::ReverseLookup::from_config(
-                            session.engine.schema().config(),
-                            dir,
-                        );
+                    for namespace in &reverse_namespaces {
+                        if let Some(reverse) =
+                            gears::reverse_lookup::ReverseLookup::from_config_with_namespace(
+                                session.engine.schema().config(),
+                                dir,
+                                namespace,
+                            )
+                        {
+                            session.reverse_lookups.push(reverse);
+                        }
                     }
                     if let Some(name_space) = &reverse_filter {
                         session.reverse_lookup_filter =
@@ -3448,6 +3475,41 @@ impl XimeApi {
             )?;
             compiled = true;
             let _ = self.compile_reverse_dictionary(&dictionary, data_dir);
+        }
+        // 词典扩展包：沿用主码表的音节表，只产出 `<pack>.table.bin`。
+        if let Some(primary) = config.get_string("translator/dictionary") {
+            let pack_names: Vec<String> = config
+                .get_list("translator/packs")
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !pack_names.is_empty() {
+                let primary_table = artifact_path(data_dir, &format!("{primary}.table.bin"));
+                match table_syllabary(&primary_table) {
+                    Ok(syllabary) => {
+                        for pack in pack_names {
+                            let pack_yaml = data_dir.join(format!("{pack}.dict.yaml"));
+                            let pack_table = data_dir.join(format!("{pack}.table.bin"));
+                            if !pack_yaml.is_file() || is_up_to_date(&pack_yaml, &pack_table) {
+                                continue;
+                            }
+                            if let Err(error) = DictCompiler::compile_pack(
+                                &[pack_yaml.as_path()],
+                                &pack_table,
+                                &syllabary,
+                            ) {
+                                eprintln!("[deploy] {pack}: 扩展包编译失败 {error}");
+                            } else {
+                                compiled = true;
+                            }
+                        }
+                    }
+                    Err(error) => eprintln!("[deploy] 扩展包跳过：{error}"),
+                }
+            }
         }
         Ok(compiled)
     }

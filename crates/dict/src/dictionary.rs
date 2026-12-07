@@ -132,7 +132,15 @@ impl DictCompiler {
         table_path: &Path,
         prism_path: &Path,
     ) -> Result<(), std::io::Error> {
-        Self::compile_impl(dict_files, table_path, prism_path, None, None, 0)
+        Self::compile_impl(
+            dict_files,
+            table_path,
+            Some(prism_path),
+            None,
+            None,
+            0,
+            None,
+        )
     }
 
     /// 编译时对无 `code` 列的条目按单字表自动注音。
@@ -145,10 +153,11 @@ impl DictCompiler {
         Self::compile_impl(
             dict_files,
             table_path,
-            prism_path,
+            Some(prism_path),
             Some(char_codes),
             None,
             0,
+            None,
         )
     }
 
@@ -164,10 +173,11 @@ impl DictCompiler {
         Self::compile_impl(
             dict_files,
             table_path,
-            prism_path,
+            Some(prism_path),
             Some(char_codes),
             schema,
             0,
+            None,
         )
     }
 
@@ -183,20 +193,34 @@ impl DictCompiler {
         Self::compile_impl(
             dict_files,
             table_path,
-            prism_path,
+            Some(prism_path),
             Some(char_codes),
             schema,
             schema_checksum,
+            None,
         )
+    }
+
+    /// 以既有音节表编译扩展包：只产出 `.table.bin`，音节 ID 跟主码表对齐。
+    ///
+    /// 查询时用主码表的 prism，所以扩展包不重建 prism；音节不在主表里的词条
+    /// 会被丢弃（否则音节 ID 对不上，查出来是错的）。
+    pub fn compile_pack(
+        dict_files: &[impl AsRef<Path>],
+        table_path: &Path,
+        syllabary: &[String],
+    ) -> Result<(), std::io::Error> {
+        Self::compile_impl(dict_files, table_path, None, None, None, 0, Some(syllabary))
     }
 
     fn compile_impl(
         dict_files: &[impl AsRef<Path>],
         table_path: &Path,
-        prism_path: &Path,
+        prism_path: Option<&Path>,
         char_codes: Option<&BTreeMap<String, Vec<Vec<String>>>>,
         schema: Option<&Config>,
         schema_checksum: u32,
+        fixed_syllabary: Option<&[String]>,
     ) -> Result<(), std::io::Error> {
         let mut entries = Vec::new();
         let mut visited = BTreeSet::new();
@@ -290,13 +314,18 @@ impl DictCompiler {
             });
         }
 
-        let mut syllables: BTreeSet<String> = BTreeSet::new();
-        for entry in &entries {
-            for syllable in &entry.code {
-                syllables.insert(syllable.clone());
+        let syllabary: Vec<String> = match fixed_syllabary {
+            Some(fixed) => fixed.to_vec(),
+            None => {
+                let mut syllables: BTreeSet<String> = BTreeSet::new();
+                for entry in &entries {
+                    for syllable in &entry.code {
+                        syllables.insert(syllable.clone());
+                    }
+                }
+                syllables.into_iter().filter(|s| !s.is_empty()).collect()
             }
-        }
-        let syllabary: Vec<String> = syllables.into_iter().filter(|s| !s.is_empty()).collect();
+        };
         let ids: BTreeMap<&str, i32> = syllabary
             .iter()
             .enumerate()
@@ -310,7 +339,8 @@ impl DictCompiler {
                 .iter()
                 .filter_map(|syllable| ids.get(syllable.as_str()).copied())
                 .collect();
-            if code.is_empty() {
+            // 固定音节表（扩展包）时，编码必须完整命中，否则整条丢弃。
+            if code.is_empty() || code.len() != entry.code.len() {
                 continue;
             }
             add_entry(
@@ -328,8 +358,10 @@ impl DictCompiler {
             .save(table_path)
             .map_err(|error| std::io::Error::other(error.to_string()))?;
 
-        let prism = build_prism(&syllabary, &ids, schema, dict_checksum, schema_checksum);
-        std::fs::write(prism_path, prism)?;
+        if let Some(prism_path) = prism_path {
+            let prism = build_prism(&syllabary, &ids, schema, dict_checksum, schema_checksum);
+            std::fs::write(prism_path, prism)?;
+        }
         Ok(())
     }
 }
@@ -747,7 +779,8 @@ fn collect_dict_file(
 }
 
 pub struct Dictionary {
-    table: Table,
+    /// 第一张是主码表，其后是 `translator/packs` 里的扩展包；共用同一份 prism。
+    tables: Vec<Table>,
     prism: Arc<Prism<'static>>,
 }
 
@@ -758,8 +791,8 @@ pub struct Dictionary {
 /// macOS 每个输入上下文一个会话，几个窗口就是几百 MB。
 static PRISM_BYTES: OnceLock<Mutex<HashMap<PathBuf, &'static [u8]>>> = OnceLock::new();
 
-/// 共享字典的键：`(table.bin, prism.bin)` 路径对。
-type DictionaryKey = (PathBuf, PathBuf);
+/// 共享字典的键：主码表、prism，以及扩展包码表。
+type DictionaryKey = (PathBuf, PathBuf, Vec<PathBuf>);
 
 /// 进程内共享的字典（同一份码表只加载一次，多个会话共用）。
 static DICTIONARIES: OnceLock<Mutex<HashMap<DictionaryKey, Arc<Dictionary>>>> = OnceLock::new();
@@ -816,8 +849,21 @@ pub fn open_shared(
     table_path: &Path,
     prism_path: &Path,
 ) -> Result<Arc<Dictionary>, std::io::Error> {
+    open_shared_with_packs(table_path, prism_path, &[])
+}
+
+/// 打开一份**进程内共用**的字典（带扩展包）。
+pub fn open_shared_with_packs(
+    table_path: &Path,
+    prism_path: &Path,
+    pack_paths: &[PathBuf],
+) -> Result<Arc<Dictionary>, std::io::Error> {
     let cache = DICTIONARIES.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (table_path.to_path_buf(), prism_path.to_path_buf());
+    let key = (
+        table_path.to_path_buf(),
+        prism_path.to_path_buf(),
+        pack_paths.to_vec(),
+    );
     let started = std::time::Instant::now();
     {
         let cache = cache
@@ -838,7 +884,9 @@ pub fn open_shared(
         eprintln!("[TIMING] open_shared MISS {}", table_path.display());
     }
     // 加载放到锁外：几十 MB 的解析不该阻塞其他会话。
-    let dictionary = Arc::new(Dictionary::open(table_path, prism_path)?);
+    let dictionary = Arc::new(Dictionary::open_with_packs(
+        table_path, prism_path, pack_paths,
+    )?);
     let mut cache = cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -847,11 +895,44 @@ pub fn open_shared(
 
 impl Dictionary {
     pub fn open(table_path: &Path, prism_path: &Path) -> Result<Self, std::io::Error> {
-        let table =
+        Self::open_with_packs(table_path, prism_path, &[])
+    }
+
+    /// 打开主码表，并挂上 `pack_paths` 里的扩展包码表。
+    ///
+    /// 扩展包共用主码表的 prism（音节表必须与主表一致）。
+    pub fn open_with_packs(
+        table_path: &Path,
+        prism_path: &Path,
+        pack_paths: &[PathBuf],
+    ) -> Result<Self, std::io::Error> {
+        let primary =
             Table::load(table_path).map_err(|error| std::io::Error::other(error.to_string()))?;
         // 镜像与解析结果都进程内共用（见 open_shared_prism）。
         let prism = open_shared_prism(prism_path)?;
-        Ok(Self { table, prism })
+        let mut tables = vec![primary];
+        for path in pack_paths {
+            if !path.is_file() {
+                continue;
+            }
+            match Table::load(path) {
+                Ok(table) => tables.push(table),
+                Err(error) => {
+                    eprintln!("[dict] 扩展包加载失败 {}: {error}", path.display());
+                }
+            }
+        }
+        Ok(Self { tables, prism })
+    }
+
+    /// 主码表。
+    pub fn table(&self) -> &Table {
+        &self.tables[0]
+    }
+
+    /// 码表张数（主码表 + 扩展包）。
+    pub fn table_count(&self) -> usize {
+        self.tables.len()
     }
 
     pub fn loaded(&self) -> bool {
@@ -860,10 +941,6 @@ impl Dictionary {
 
     pub fn prism(&self) -> &Prism<'static> {
         &self.prism
-    }
-
-    pub fn table(&self) -> &Table {
-        &self.table
     }
 
     pub fn lookup_words(&self, code: &str, predictive: bool) -> Vec<DictEntry> {
@@ -898,27 +975,29 @@ impl Dictionary {
                     .collect()
             };
             for syllable_id in syllable_ids {
-                let syllable = self.table.get_syllable_by_id(syllable_id);
-                let remaining_code_length = if matched_length > code.len() {
-                    syllable.len().saturating_sub(code.len())
-                } else {
-                    0
-                };
-                let accessor = self.table.query_words(syllable_id);
-                let mut accessor = accessor;
-                while accessor.entry().is_some() {
-                    let mut entry = self.to_dict_entry(&accessor, None);
-                    entry.remaining_code_length = remaining_code_length;
-                    if blacklist.is_some_and(|blacklist| blacklist.contains(&entry.text)) {
-                        // filtered out
+                let remaining_code_length = {
+                    let syllable = self.table().get_syllable_by_id(syllable_id);
+                    if matched_length > code.len() {
+                        syllable.len().saturating_sub(code.len())
                     } else {
-                        let key = (entry.text.clone(), entry.code.clone());
-                        if seen.insert(key) {
-                            result.push(entry);
-                        }
+                        0
                     }
-                    if !accessor.next() {
-                        break;
+                };
+                // 主码表在前，扩展包随后；同一个音节一次查完所有表。
+                for table in &self.tables {
+                    let mut accessor = table.query_words(syllable_id);
+                    while accessor.entry().is_some() {
+                        let mut entry = self.to_dict_entry(table, &accessor, None);
+                        entry.remaining_code_length = remaining_code_length;
+                        if !blacklist.is_some_and(|blacklist| blacklist.contains(&entry.text)) {
+                            let key = (entry.text.clone(), entry.code.clone());
+                            if seen.insert(key) {
+                                result.push(entry);
+                            }
+                        }
+                        if !accessor.next() {
+                            break;
+                        }
                     }
                 }
             }
@@ -934,35 +1013,52 @@ impl Dictionary {
         start_pos: usize,
         blacklist: Option<&BTreeSet<String>>,
     ) -> Option<BTreeMap<i32, Vec<DictEntry>>> {
-        let per_end = self.table.query(graph, start_pos)?;
         let mut result: BTreeMap<i32, Vec<DictEntry>> = BTreeMap::new();
-        for (end, accessors) in per_end {
-            for mut accessor in accessors {
-                loop {
-                    if accessor.entry().is_none() {
-                        break;
-                    }
-                    let extra = accessor.extra_code().map(<[i32]>::to_vec);
-                    let target = match extra.as_deref() {
-                        Some(extra) if !extra.is_empty() => {
-                            match_extra_code(extra, 0, graph, end as usize, false).map(
-                                |(depth, matched_end)| {
-                                    (matched_end, accessor.index_code().len() + depth)
-                                },
-                            )
+        // 逐表处理：条目文本要用产出它的那张表来解（扩展包有自己的字符串表）。
+        for table in &self.tables {
+            let Some(per_end) = table.query(graph, start_pos) else {
+                continue;
+            };
+            // 同一张表内按权重降序（码表桶里本来就是这么存的）；跨表保持
+            // 主表在前、扩展包在后，与参考实现的 chunk 追加顺序一致。
+            let mut table_entries: Vec<(i32, DictEntry)> = Vec::new();
+            for (end, accessors) in per_end {
+                for mut accessor in accessors {
+                    loop {
+                        if accessor.entry().is_none() {
+                            break;
                         }
-                        _ => Some((end as usize, accessor.code().len())),
-                    };
-                    if let Some((matched_end, matching_code_size)) = target {
-                        let entry = self.to_dict_entry(&accessor, Some(matching_code_size));
-                        if blacklist.is_none_or(|blacklist| !blacklist.contains(&entry.text)) {
-                            result.entry(matched_end as i32).or_default().push(entry);
+                        let extra = accessor.extra_code().map(<[i32]>::to_vec);
+                        let target = match extra.as_deref() {
+                            Some(extra) if !extra.is_empty() => {
+                                match_extra_code(extra, 0, graph, end as usize, false).map(
+                                    |(depth, matched_end)| {
+                                        (matched_end, accessor.index_code().len() + depth)
+                                    },
+                                )
+                            }
+                            _ => Some((end as usize, accessor.code().len())),
+                        };
+                        if let Some((matched_end, matching_code_size)) = target {
+                            let entry =
+                                self.to_dict_entry(table, &accessor, Some(matching_code_size));
+                            if blacklist.is_none_or(|blacklist| !blacklist.contains(&entry.text)) {
+                                table_entries.push((matched_end as i32, entry));
+                            }
                         }
-                    }
-                    if !accessor.next() {
-                        break;
+                        if !accessor.next() {
+                            break;
+                        }
                     }
                 }
+            }
+            table_entries.sort_by(|a, b| {
+                b.1.weight
+                    .partial_cmp(&a.1.weight)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for (end, entry) in table_entries {
+                result.entry(end).or_default().push(entry);
             }
         }
         if result.is_empty() {
@@ -972,8 +1068,11 @@ impl Dictionary {
         }
     }
 
+    /// 解码一条码表条目；`table` 必须是产出该 accessor 的那张表 ——
+    /// 扩展包有自己的字符串表，用主表解会取到别的文本。
     fn to_dict_entry(
         &self,
+        table: &Table,
         accessor: &storage::TableAccessor,
         matching_code_size: Option<usize>,
     ) -> DictEntry {
@@ -986,7 +1085,7 @@ impl Dictionary {
         let remaining_code_length =
             matching_code_size.map_or(0, |matched| code.len().saturating_sub(matched));
         DictEntry {
-            text: self.table.get_entry_text(entry),
+            text: table.get_entry_text(entry),
             code,
             weight,
             quality_len: accessor.quality_len(),
@@ -997,7 +1096,7 @@ impl Dictionary {
 
     pub fn decode(&self, code: &[i32]) -> Vec<String> {
         code.iter()
-            .map(|id| self.table.get_syllable_by_id(*id))
+            .map(|id| self.table().get_syllable_by_id(*id))
             .collect()
     }
 }

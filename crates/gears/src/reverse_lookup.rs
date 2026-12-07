@@ -30,45 +30,53 @@ impl ReverseLookup {
         &self.tags
     }
 
-    /// 读取 `reverse_lookup/*` 配置；缺省回退 `translator/dictionary`。
+    /// 读取默认命名空间 `reverse_lookup/*` 的配置。
     pub fn from_config(config: &Config, data_dir: &Path) -> Option<Self> {
+        Self::from_config_with_namespace(config, data_dir, "reverse_lookup")
+    }
+
+    /// 按组件实例名读取配置。
+    ///
+    /// 方案里写成 `reverse_lookup_translator@wanxiang_reverse` 时，配置在
+    /// `wanxiang_reverse/*` 下，而不是默认的 `reverse_lookup/*`。
+    pub fn from_config_with_namespace(
+        config: &Config,
+        data_dir: &Path,
+        namespace: &str,
+    ) -> Option<Self> {
+        let key = |name: &str| format!("{namespace}/{name}");
         let dictionary_name = config
-            .get_string("reverse_lookup/dictionary")
+            .get_string(&key("dictionary"))
             .or_else(|| config.get_string("translator/dictionary"))?;
         let target = config
-            .get_string("reverse_lookup/target")
+            .get_string(&key("target"))
             .unwrap_or_else(|| "translator".to_string());
         let target_name = config
             .get_string(&format!("{target}/dictionary"))
             .or_else(|| config.get_string("translator/dictionary"))
             .unwrap_or_else(|| dictionary_name.clone());
-        let table = data_dir.join(format!("{dictionary_name}.table.bin"));
-        let prism = data_dir.join(format!("{dictionary_name}.prism.bin"));
+        let table = storage::artifact_path(data_dir, &format!("{dictionary_name}.table.bin"));
+        let prism = storage::artifact_path(data_dir, &format!("{dictionary_name}.prism.bin"));
         let dictionary = Dictionary::open(&table, &prism).ok()?;
-        let reverse = ReverseDb::load(data_dir.join(format!("{target_name}.reverse.bin"))).ok()?;
+        let reverse_path = storage::artifact_path(data_dir, &format!("{target_name}.reverse.bin"));
+        let reverse = ReverseDb::load(reverse_path).ok()?;
         Some(Self {
             dictionary,
             reverse,
-            prefix: config
-                .get_string("reverse_lookup/prefix")
-                .unwrap_or_default(),
-            suffix: config
-                .get_string("reverse_lookup/suffix")
-                .unwrap_or_default(),
-            tips: config.get_string("reverse_lookup/tips").unwrap_or_default(),
-            enable_completion: config
-                .get_bool("reverse_lookup/enable_completion")
-                .unwrap_or(true),
+            prefix: config.get_string(&key("prefix")).unwrap_or_default(),
+            suffix: config.get_string(&key("suffix")).unwrap_or_default(),
+            tips: config.get_string(&key("tips")).unwrap_or_default(),
+            enable_completion: config.get_bool(&key("enable_completion")).unwrap_or(true),
             tags: config
-                .get_list("reverse_lookup/tags")
+                .get_list(&key("tags"))
                 .map(|list| {
                     list.iter()
                         .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
                         .collect()
                 })
-                .or_else(|| config.get_string("reverse_lookup/tag").map(|tag| vec![tag]))
+                .or_else(|| config.get_string(&key("tag")).map(|tag| vec![tag]))
                 .unwrap_or_default(),
-            comment_format: parse_xform_list(config, "reverse_lookup/comment_format"),
+            comment_format: parse_xform_list(config, &key("comment_format")),
         })
     }
 

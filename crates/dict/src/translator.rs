@@ -73,8 +73,18 @@ fn apply_format(rules: &[(Regex, String)], text: &str) -> String {
 
 impl ScriptTranslator {
     pub fn open(table_path: &Path, prism_path: &Path) -> Result<Self, std::io::Error> {
+        Self::open_with_packs(table_path, prism_path, &[])
+    }
+
+    /// 打开主码表并挂上 `translator/packs` 里的扩展包。
+    pub fn open_with_packs(
+        table_path: &Path,
+        prism_path: &Path,
+        pack_paths: &[std::path::PathBuf],
+    ) -> Result<Self, std::io::Error> {
         // 码表与镜像都走进程级缓存：多会话共享，不再每会话重复加载/泄漏一份。
-        let dictionary = crate::dictionary::open_shared(table_path, prism_path)?;
+        let dictionary =
+            crate::dictionary::open_shared_with_packs(table_path, prism_path, pack_paths)?;
         let prism = crate::dictionary::open_shared_prism(prism_path)?;
         Ok(Self {
             dictionary,
@@ -99,7 +109,15 @@ impl ScriptTranslator {
 
     /// 以 `table_translator` 语义打开：编码精确查询 + 可选前缀补全。
     pub fn open_table(table_path: &Path, prism_path: &Path) -> Result<Self, std::io::Error> {
-        let mut translator = Self::open(table_path, prism_path)?;
+        Self::open_table_with_packs(table_path, prism_path, &[])
+    }
+
+    pub fn open_table_with_packs(
+        table_path: &Path,
+        prism_path: &Path,
+        pack_paths: &[std::path::PathBuf],
+    ) -> Result<Self, std::io::Error> {
+        let mut translator = Self::open_with_packs(table_path, prism_path, pack_paths)?;
         translator.table_mode = true;
         Ok(translator)
     }
@@ -274,12 +292,8 @@ impl Translator for ScriptTranslator {
         groups.sort_by_key(|(end, _)| std::cmp::Reverse(*end));
         let mut translation = FifoTranslation::new();
         for (end, entries) in groups {
-            let mut entries = entries;
-            entries.sort_by(|a, b| {
-                b.weight
-                    .partial_cmp(&a.weight)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
+            // 不再按权重重排：顺序就是词典迭代顺序（同一音节内已按权重排好，
+            // 跨码表时主表在前、扩展包在后），与参考实现一致。
             let full_code_length = end.max(1) as f64;
             for entry in entries {
                 // 脚本翻译器：

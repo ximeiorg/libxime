@@ -2,3 +2,4 @@
 /local_docs
 # 对齐基准生成器（本地编译产物）
 tools/baseline-oracle/oracle
+/**/*/target

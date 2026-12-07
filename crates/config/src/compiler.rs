@@ -23,6 +23,8 @@ pub struct ConfigCompiler<'a> {
     raw: HashMap<ResourceId, Config>,
     compiled: HashMap<(ResourceId, String), ConfigItem>,
     active: Vec<(ResourceId, String)>,
+    /// 非可选引用解析失败等硬错误；`compile` 结束时统一报出。
+    errors: Vec<String>,
 }
 
 impl fmt::Debug for ConfigCompiler<'_> {
@@ -40,6 +42,7 @@ impl<'a> ConfigCompiler<'a> {
             raw: HashMap::new(),
             compiled: HashMap::new(),
             active: Vec::new(),
+            errors: Vec::new(),
         }
     }
 
@@ -47,6 +50,9 @@ impl<'a> ConfigCompiler<'a> {
         let item = self
             .compile_path(resource_id, "")
             .ok_or_else(|| ConfigError::Yaml(format!("resource not found: {resource_id}")))?;
+        if let Some(error) = self.errors.first() {
+            return Err(ConfigError::Yaml(error.clone()));
+        }
         Ok(Config::from_root(item))
     }
 
@@ -159,9 +165,19 @@ impl<'a> ConfigCompiler<'a> {
 
         let has_include = include.is_some();
         let mut base = match include {
-            Some(reference) => self
-                .resolve_reference(resource_id, &reference)
-                .unwrap_or_else(|| ConfigItem::Map(ConfigMap::new())),
+            Some(reference) => match self.resolve_reference(resource_id, &reference) {
+                Some(item) => item,
+                None => {
+                    // 只有以 `?` 结尾的引用允许缺失。
+                    if !split_optional(&reference).1 {
+                        let (resource, path) =
+                            split_reference(resource_id, reference.trim_end_matches('?'));
+                        self.errors
+                            .push(format!("无法解析引用：{resource}:/{path}"));
+                    }
+                    ConfigItem::Map(ConfigMap::new())
+                }
+            },
             None => ConfigItem::Map(ConfigMap::new()),
         };
 
@@ -179,8 +195,9 @@ impl<'a> ConfigCompiler<'a> {
             append_value(&mut base, &compiled);
         }
         for raw in merges {
-            let compiled = self.compile_item(&raw, resource_id, &format!("{path}/__merge"));
-            self.merge_map(&mut base, &compiled, resource_id);
+            // `__merge` 的内容要按指令在原节点上解读，不能先单独编译，
+            // 否则里面的 `__append` 会先作用到空节点上。
+            self.merge_map(&mut base, &raw, resource_id);
         }
         for patch in patches {
             self.apply_patch(&mut base, &patch, resource_id);
@@ -235,9 +252,15 @@ impl<'a> ConfigCompiler<'a> {
             return;
         };
         if appending {
-            append_value(slot, value);
+            // `/+` 对 list 是追加元素，对 map 是合并字段。
+            if slot.is_map() && value.is_map() {
+                self.merge_map(slot, value, resource_id);
+            } else {
+                append_value(slot, value);
+            }
         } else if merging_op {
-            self.merge_map(slot, value, resource_id);
+            // `/=` 是「用给定值替换目标节点」。
+            *slot = value.clone();
         } else if merge_tree && value.is_null() {
             // merge_tree 下 null 是 no-op
         } else if merge_tree && value.is_map() {
@@ -256,7 +279,17 @@ impl<'a> ConfigCompiler<'a> {
             && let Some(ConfigValue::String(reference)) = included.as_value()
             && let Some(included) = self.resolve_reference(resource_id, reference)
         {
-            self.merge_map(target, &included, resource_id);
+            // 只有编译指令的节点可以被列表整体替换，例如：
+            //   node:
+            //     __include: some_list
+            //     __patch: ...
+            // 有其他数据键时仍按 map 合并（merge-tree）。
+            let directives_only = map.iter().all(|(key, _)| key.starts_with("__"));
+            if directives_only && matches!(included, ConfigItem::List(_)) {
+                *target = included;
+            } else {
+                self.merge_map(target, &included, resource_id);
+            }
         }
         // 2. 字面量（先写入/覆盖）
         for (key, child) in map.iter() {
@@ -331,20 +364,17 @@ fn split_optional(qualified: &str) -> (&str, bool) {
 }
 
 fn split_reference<'a>(current: &'a str, body: &'a str) -> (String, String) {
-    match body.find(':') {
-        Some(0) => (
-            current.to_string(),
-            body[1..].trim_start_matches('/').to_string(),
-        ),
-        Some(pos) => (
-            body[..pos].to_string(),
-            body[pos + 1..].trim_start_matches('/').to_string(),
-        ),
-        None => (
-            current.to_string(),
-            body.trim_start_matches('/').to_string(),
-        ),
-    }
+    let (resource, path) = match body.find(':') {
+        Some(0) => (current.to_string(), &body[1..]),
+        Some(pos) => (body[..pos].to_string(), &body[pos + 1..]),
+        None => (current.to_string(), body),
+    };
+    // 文档允许省略 `.yaml` 扩展名，两种写法都要能定位到同一个资源。
+    let resource = resource
+        .strip_suffix(".yaml")
+        .unwrap_or(&resource)
+        .to_string();
+    (resource, path.trim_start_matches('/').to_string())
 }
 
 fn get_path(item: &ConfigItem, path: &str) -> Option<ConfigItem> {

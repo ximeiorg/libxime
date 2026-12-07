@@ -10,6 +10,7 @@
 //! - Prism / Table / ReverseDb / UserDb
 //! - 写入路径与 互读
 
+pub mod artifact;
 pub mod darts;
 pub mod mapped_file;
 pub mod offset;
@@ -18,6 +19,7 @@ pub mod reverse;
 pub mod string_table;
 pub mod table;
 
+pub use artifact::artifact_path;
 pub use darts::{Darts, DartsError};
 pub use mapped_file::{ByteAllocator, MappedFile};
 pub use prism::{Prism, PrismBuilder, PrismError, PrismMatch, SpellingDescriptor};
