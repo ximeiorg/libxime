@@ -1,6 +1,6 @@
 //! 最小脚本翻译器：Table/Prism + Syllabifier -> 候选。
 //!
-//! 对应 `script_translator` 的查询核心；尚未实现拼写提示、用户词典、
+//! 脚本翻译器的查询核心；尚未实现拼写提示、用户词典、
 //! 多词典合并等完整行为。
 
 use std::path::Path;

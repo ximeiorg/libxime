@@ -1,4 +1,4 @@
-//! `Rime::Reverse/3.1` 只读实现，对应
+//! `Rime::Reverse/3.1` 只读实现。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
