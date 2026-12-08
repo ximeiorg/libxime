@@ -1,0 +1,470 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use dict::dictionary::Dictionary;
+use luna_core::runtime::value::Value;
+use luna_core::version::LuaVersion;
+use luna_core::vm::{LuaError, SendVm, Vm};
+
+use crate::components::SegmentationResult;
+use crate::convert::*;
+use crate::native::dict::*;
+use crate::native::schema::*;
+use crate::native::{component_module, install_native_libraries};
+
+/// `rime_api` 的 Lua 侧垫片，放在 `.lua` 里便于查看与格式化。
+pub(crate) const PRELUDE: &str = include_str!("prelude.lua");
+
+pub struct LuaRuntime {
+    vm: SendVm,
+    dictionary_id: Arc<AtomicU64>,
+}
+
+impl LuaRuntime {
+    pub fn new() -> Self {
+        let mut vm = Vm::new_minimal(LuaVersion::Lua54);
+        vm.open_base();
+        vm.open_coroutine();
+        vm.open_math();
+        vm.open_string();
+        vm.open_table();
+        vm.open_utf8();
+        vm.open_os_io();
+        vm.open_package();
+        install_native_libraries(&mut vm);
+        let runtime = Self {
+            vm: SendVm::from_vm(vm),
+            dictionary_id: Arc::new(AtomicU64::new(0)),
+        };
+        if let Err(error) = runtime.eval(PRELUDE) {
+            eprintln!("lua prelude error: {}", runtime.error_text(&error));
+        }
+        runtime
+    }
+
+    pub fn set_dictionary(
+        &self,
+        dictionary: Arc<Dictionary>,
+        user: Option<dict::user_dictionary::UserDictionary>,
+    ) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        dictionaries().lock().expect("dictionary registry").insert(
+            id,
+            DictionaryState {
+                dict: dictionary,
+                user,
+                named: HashMap::new(),
+                user_db_path: None,
+            },
+        );
+        self.dictionary_id.store(id, Ordering::Relaxed);
+        let _ = self.eval(&format!("__xime_memory_id = {id}"));
+    }
+
+    pub fn set_engine_segments(&self, segments: &[(usize, usize, Vec<String>)]) {
+        let list = segments
+            .iter()
+            .map(|(start, end, tags)| {
+                let tags = tags
+                    .iter()
+                    .map(|tag| lua_string(tag))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("{{start={start},_end={end},tags={{{tags}}}}}")
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let _ = self.eval(&format!("__xime_engine_segments = {{{list}}}"));
+    }
+
+    pub fn set_engine_spans(&self, spans: &[(usize, usize)]) {
+        let list = spans
+            .iter()
+            .map(|(start, end)| format!("{{start={start},_end={end}}}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let _ = self.eval(&format!("__xime_engine_spans = {{{list}}}"));
+    }
+
+    pub fn set_user_db_path(&self, path: impl Into<std::path::PathBuf>) {
+        let id = self.dictionary_id.load(Ordering::Relaxed);
+        if id != 0
+            && let Some(state) = dictionaries()
+                .lock()
+                .expect("dictionary registry")
+                .get_mut(&id)
+        {
+            state.user_db_path = Some(path.into());
+        }
+    }
+
+    pub fn set_data_dir(&self, dir: impl Into<std::path::PathBuf>) {
+        let id = self.dictionary_id.load(Ordering::Relaxed);
+        if id != 0 {
+            data_dirs()
+                .lock()
+                .expect("data dirs")
+                .insert(id, dir.into());
+        }
+    }
+
+    pub fn set_reverse_db(&self, name: &str, db: storage::reverse::ReverseDb) {
+        let id = self.dictionary_id.load(Ordering::Relaxed);
+        if id != 0 {
+            reverses()
+                .lock()
+                .expect("reverse registry")
+                .entry(id)
+                .or_default()
+                .insert(name.to_string(), db);
+        }
+    }
+
+    pub fn error_text(&self, error: &LuaError) -> String {
+        self.vm.with_vm(|vm| vm.error_text(error))
+    }
+
+    pub fn eval(&self, source: &str) -> Result<Vec<Value>, LuaError> {
+        self.vm.eval(source)
+    }
+
+    /// 通知 Lua 侧订阅者。
+    pub fn notify_unhandled_key(&self, keycode: u32, modifier: i32) {
+        let _ = self.eval(&format!(
+            "return __xime_fire_unhandled_key({keycode}, {modifier})"
+        ));
+    }
+
+    /// Run a script and return its first result as UTF-8 text.
+    pub fn eval_text(&self, source: &str) -> Result<String, LuaError> {
+        let values = self.vm.eval(source)?;
+        Ok(values.first().and_then(value_text).unwrap_or_default())
+    }
+
+    pub fn set_global<V: luna_core::vm::IntoValue>(
+        &self,
+        name: &str,
+        value: V,
+    ) -> Result<(), LuaError> {
+        self.vm.set_global(name, value)
+    }
+
+    /// Add a directory to `package.path` (`<dir>/?.lua`).
+    pub fn add_package_path(&self, dir: &str) {
+        let escaped = lua_string(dir);
+        let script = format!("package.path = {escaped} .. \"/?.lua;\" .. package.path");
+        let _ = self.eval(&script);
+    }
+
+    /// Add the user/shared `lua/` search paths and execute `rime.lua` if present.
+    pub fn configure_search_paths(&self, user_dir: &std::path::Path, shared_dir: &std::path::Path) {
+        let user = lua_string(&user_dir.to_string_lossy());
+        let shared = lua_string(&shared_dir.to_string_lossy());
+        let _ = self.eval(&format!(
+            "rime_api = {{
+               get_rime_version = function() return \"0.1.0\" end,
+               get_user_data_dir = function() return {user} end,
+               get_shared_data_dir = function() return {shared} end,
+               get_sync_dir = function() return {user} end,
+               get_distribution_name = function() return \"Xime\" end,
+               get_distribution_code_name = function() return \"xime\" end,
+               get_distribution_version = function() return \"0.1.0\" end,
+               get_user_id = function() return \"xime\" end,
+               get_time_ms = function() return os.time() * 1000 end,
+             }}"
+        ));
+        for dir in [user_dir, shared_dir] {
+            let lua_dir = dir.join("lua");
+            self.add_package_path(&lua_dir.to_string_lossy());
+        }
+        for dir in [user_dir, shared_dir] {
+            let rime = dir.join("rime.lua");
+            if rime.is_file() {
+                if let Ok(source) = std::fs::read_to_string(&rime) {
+                    let _ = self.eval(&source);
+                }
+                break;
+            }
+        }
+    }
+
+    pub fn fire_select(&self) {
+        let _ = self.eval("return __xime_fire_select()");
+    }
+
+    /// 取出并清空 Lua `ctx:select/delete/confirm/commit` 排队的动作。
+    pub fn take_actions(&self) -> Vec<(String, String)> {
+        let Ok(encoded) = self.eval_text("return __xime_drain_actions()") else {
+            return Vec::new();
+        };
+        encoded
+            .split(';')
+            .filter(|item| !item.is_empty())
+            .filter_map(|item| {
+                let (kind, value) = item.split_once('|')?;
+                Some((kind.to_string(), value.to_string()))
+            })
+            .collect()
+    }
+
+    pub fn fire_update(&self) {
+        let _ = self.eval("return __xime_fire_update()");
+    }
+
+    pub fn fire_option(&self, option: &str) {
+        let _ = self.eval(&format!(
+            "return __xime_fire_option({})",
+            lua_string(option)
+        ));
+    }
+
+    /// Run a `lua_filter` module: call `func(translation, env)` in a
+    /// coroutine, collecting every `yield(candidate)`.
+    /// Publish the current schema config to Lua (`env.engine.schema.config`).
+    pub fn set_schema_config(&self, config: &config::Config) {
+        let literal = config_item_to_lua(config.root());
+        let script = format!("__xime_set_config({literal})");
+        let _ = self.eval(&script);
+    }
+
+    pub fn set_commit_history(&self, history: &[String]) {
+        let list = history
+            .iter()
+            .map(|text| lua_string(text))
+            .collect::<Vec<_>>()
+            .join(",");
+        let _ = self.eval(&format!("__xime_commit_history = {{{list}}}"));
+    }
+
+    /// Invoke every `Memory:memorize()` callback registered by this runtime.
+    pub fn run_memorize(&self, text: &str) {
+        let script = format!("return __xime_run_memorize({})", lua_string(text));
+        let _ = self.eval_text(&script);
+    }
+
+    pub fn fire_commit(&self, text: &str) {
+        let script = format!("return __xime_fire_commit({})", lua_string(text));
+        let _ = self.eval_text(&script);
+    }
+
+    /// 释放所有已初始化组件：调用 Lua `component.fini(env)`，清空 env 表。
+    pub fn fini_all_components(&self) {
+        if let Err(error) = self.eval("return __xime_fini_all()") {
+            eprintln!("lua fini error: {}", self.error_text(&error));
+        }
+    }
+
+    /// Load a component module and call its optional `init(env)`.
+    pub fn init_component(&self, module: &str) {
+        let module = component_module(module);
+        let script = format!("return __xime_init_component({})", lua_string(module));
+        if let Err(error) = self.eval_text(&script) {
+            eprintln!("lua init {} error: {}", module, self.error_text(&error));
+        }
+    }
+
+    /// Run a `lua_segmentor` module; returns the accepted flag and segments.
+    pub fn run_segmentor(&self, module: &str, input: &str) -> Option<SegmentationResult> {
+        let module = component_module(module);
+        let script = format!(
+            "return __xime_run_segmentor({}, {})",
+            lua_string(module),
+            lua_string(input)
+        );
+        let encoded = self.eval_text(&script).ok()?;
+        let (flag, segments) = encoded.split_once('|').unwrap_or((&encoded, ""));
+        let mut parsed = Vec::new();
+        for segment in segments.split(';').filter(|segment| !segment.is_empty()) {
+            let parts: Vec<&str> = segment.split(':').collect();
+            if parts.len() != 3 {
+                continue;
+            }
+            let start = parts[0].parse().unwrap_or(0);
+            let end = parts[1].parse().unwrap_or(0);
+            let tags = parts[2]
+                .split(',')
+                .filter(|tag| !tag.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            parsed.push((start, end, tags));
+        }
+        Some((flag == "true", parsed))
+    }
+
+    /// Run a `lua_processor` module; 1 = accepted, 0 = rejected, 2 = noop.
+    pub fn run_processor(
+        &self,
+        module: &str,
+        keycode: u32,
+        modifier: i32,
+        input: &str,
+    ) -> (i32, Option<String>) {
+        let (status, value, _) =
+            self.run_processor_with_context(module, keycode, modifier, input, &[], 0);
+        (status, value)
+    }
+
+    pub fn run_processor_with_context(
+        &self,
+        module: &str,
+        keycode: u32,
+        modifier: i32,
+        input: &str,
+        candidates: &[String],
+        selected: usize,
+    ) -> (i32, Option<String>, Option<String>) {
+        self.run_processor_with_types(module, keycode, modifier, input, candidates, &[], selected)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_processor_with_types(
+        &self,
+        module: &str,
+        keycode: u32,
+        modifier: i32,
+        input: &str,
+        candidates: &[String],
+        types: &[String],
+        selected: usize,
+    ) -> (i32, Option<String>, Option<String>) {
+        let module = component_module(module);
+        let list = candidates
+            .iter()
+            .map(|text| lua_string(text))
+            .collect::<Vec<_>>()
+            .join(",");
+        let type_list = types
+            .iter()
+            .map(|kind| lua_string(kind))
+            .collect::<Vec<_>>()
+            .join(",");
+        let setup = format!(
+            "__xime_context_candidates = {{{list}}}; __xime_context_candidate_types = {{{type_list}}}; __xime_selected_index = {selected}; ",
+        );
+        let script = format!(
+            "{setup}return __xime_run_processor({}, {}, {}, {})",
+            lua_string(module),
+            keycode,
+            modifier,
+            lua_string(input)
+        );
+        let text = match self.eval_text(&script) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!("lua processor error: {}", self.error_text(&error));
+                return (2, None, None);
+            }
+        };
+        let mut parts = text.splitn(3, '|');
+        let status = parts.next().unwrap_or("2").parse().unwrap_or(2);
+        let value = parts.next().unwrap_or("");
+        let commit = parts.next().unwrap_or("");
+        (
+            status,
+            (!value.is_empty()).then(|| value.to_string()),
+            (!commit.is_empty()).then(|| commit.to_string()),
+        )
+    }
+
+    /// Run a `lua_translator` module: call `func(input, segment, env)` and
+    /// collect every yielded candidate.
+    pub fn run_translator(&self, module: &str, input: &str) -> Option<Vec<LuaCandidate>> {
+        let module = component_module(module);
+        let script = format!(
+            "return __xime_run_translator({}, {})",
+            lua_string(module),
+            lua_string(input)
+        );
+        let encoded = match self.eval_text(&script) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                eprintln!("lua translator error: {}", self.error_text(&error));
+                return None;
+            }
+        };
+        Some(decode_candidates(&encoded))
+    }
+
+    pub fn run_filter(
+        &self,
+        module: &str,
+        input: &[LuaCandidate],
+        input_text: &str,
+    ) -> Result<Vec<LuaCandidate>, LuaError> {
+        let module = component_module(module);
+        let candidates = input
+            .iter()
+            .map(|candidate| {
+                format!(
+                    "{{text={},comment={},type={},start={},_end={},quality={}}}",
+                    lua_string(&candidate.text),
+                    lua_string(&candidate.comment),
+                    lua_string(&candidate.kind),
+                    candidate.start,
+                    candidate.end,
+                    candidate.quality
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let script = format!(
+            "return __xime_run_filter({}, {{{}}}, {})",
+            lua_string(module),
+            candidates,
+            lua_string(input_text)
+        );
+        let encoded = self.eval_text(&script)?;
+        Ok(decode_candidates(&encoded))
+    }
+
+    /// 组件是否定义了 Lua `tags_match`。
+    pub fn has_tags_match(&self, module: &str) -> bool {
+        let module = component_module(module);
+        self.eval_text(&format!(
+            "return __xime_has_tags_match({})",
+            lua_string(module)
+        ))
+        .map(|value| value == "1")
+        .unwrap_or(false)
+    }
+
+    /// 对每个 segment 调用 Lua `tags_match`；`None` 表示组件没有该函数。
+    pub fn tags_match(
+        &self,
+        module: &str,
+        segments: &[(usize, usize, Vec<String>)],
+    ) -> Option<bool> {
+        let module = component_module(module);
+        let segments = segments
+            .iter()
+            .map(|(start, end, tags)| {
+                let tags = tags
+                    .iter()
+                    .map(|tag| format!("[{}]=true", lua_string(tag)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("{{start={start},_end={end},tags={{{tags}}}}}")
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let result = self
+            .eval_text(&format!(
+                "return __xime_tags_match({}, {{{segments}}})",
+                lua_string(module)
+            ))
+            .ok()?;
+        match result.as_str() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        }
+    }
+}
+
+impl Default for LuaRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}

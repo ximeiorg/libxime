@@ -1,0 +1,892 @@
+//! 切方案：按 `engine/translators`、`engine/filters` 装配整个引擎。
+
+use crate::deploy::LuaPipelineProcessor;
+use crate::*;
+
+use super::XimeApi;
+use crate::deploy::artifact_path;
+
+impl XimeApi {
+    pub fn switch_schema(&mut self, session_id: u64, schema_id: &str) -> bool {
+        let schema_path = self.data_dir.as_ref().and_then(|dir| {
+            let plain = dir.join(format!("{schema_id}.schema.yaml"));
+            if plain.is_file() {
+                return Some(plain);
+            }
+            let built = dir.join("build").join(format!("{schema_id}.schema.yaml"));
+            built.is_file().then_some(built)
+        });
+        let loaded = schema_path
+            .as_ref()
+            .and_then(|path| Self::load_schema_config_cached(path).ok());
+        let data_dir = self.data_dir.clone();
+        let user_dict_name = loaded
+            .as_ref()
+            .and_then(|config| config.get_string("translator/dictionary"));
+        let user_db_tabledb = loaded
+            .as_ref()
+            .and_then(|config| config.get_string("translator/db_class"))
+            .is_some_and(|db_class| db_class == "tabledb");
+        let user_dict = user_dict_name
+            .as_ref()
+            .map(|name| self.ensure_user_dict(name, data_dir.as_deref(), user_db_tabledb));
+        let correction_user = user_dict.as_ref().map(UserDictionary::shared_clone);
+        let correction_freq_path = self.correction_freq_path.clone();
+        let correction_channel_path = self.correction_channel_path.clone();
+        let schema_list: Vec<(String, String)> = data_dir.as_ref().map_or_else(Vec::new, |dir| {
+            let mut list = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                        continue;
+                    };
+                    let Some(id) = name.strip_suffix(".schema.yaml") else {
+                        continue;
+                    };
+                    let display = config::Config::load_from_file(&path)
+                        .ok()
+                        .and_then(|config| config.get_string("schema/name"))
+                        .unwrap_or_else(|| id.to_string());
+                    list.push((id.to_string(), display));
+                }
+            }
+            list.sort();
+            list
+        });
+        self.session(session_id).is_some_and(|session| {
+            session.engine.context_mut().clear_unhandled_key_notifier();
+            session.switch_schema(schema_id);
+            session.schema_list = schema_list.clone();
+            // 切换 schema 会重建 Engine/Context，选项回到默认关闭。
+            session.engine.context_mut().clear_options();
+            session.option_state.clear();
+            if let Some(config) = loaded {
+                let filters = config.get_list("engine/filters");
+                session.t9_filter = filters.is_some_and(|list| {
+                    list.iter().any(|item| {
+                        item.as_value()
+                            .and_then(|value| value.as_str())
+                            .is_some_and(|name| name == "t9_filter")
+                    })
+                });
+                session.t9_display_original_preedit = config
+                    .get_bool("t9/isDisplayOriginalPreedit")
+                    .unwrap_or(false);
+                let translators = config.get_list("engine/translators");
+                session.enable_encoder = config
+                    .get_bool("translator/enable_encoder")
+                    .unwrap_or(false);
+                session.encode_commit_history = config
+                    .get_bool("translator/encode_commit_history")
+                    .unwrap_or(false);
+                session.max_encode_phrase_length = config
+                    .get_int("translator/max_phrase_length")
+                    .unwrap_or(0)
+                    .max(0) as usize;
+                session.table_translator = translators.is_some_and(|list| {
+                    list.iter().any(|item| {
+                        item.as_value()
+                            .and_then(|value| value.as_str())
+                            .is_some_and(|name| name == "table_translator")
+                    })
+                });
+                session.schema_list_translator = translators.is_some_and(|list| {
+                    list.iter().any(|item| {
+                        item.as_value()
+                            .and_then(|value| value.as_str())
+                            .is_some_and(|name| name == "schema_list_translator")
+                    })
+                });
+                session.switch_translator = translators.is_some_and(|list| {
+                    list.iter().any(|item| {
+                        item.as_value()
+                            .and_then(|value| value.as_str())
+                            .is_some_and(|name| name == "switch_translator")
+                    })
+                });
+                session.echo_translator = translators.is_some_and(|list| {
+                    list.iter().any(|item| {
+                        item.as_value()
+                            .and_then(|value| value.as_str())
+                            .is_some_and(|name| name == "echo_translator")
+                    })
+                });
+                session.history_translator = translators
+                    .is_some_and(|list| {
+                        list.iter().any(|item| {
+                            item.as_value()
+                                .and_then(|value| value.as_str())
+                                .is_some_and(|name| name == "history_translator")
+                        })
+                    })
+                    .then(|| HistoryTranslatorConfig {
+                        input: config.get_string("history/input").unwrap_or_default(),
+                        size: config.get_int("history/size").unwrap_or(1).max(1) as usize,
+                        quality: config
+                            .get_double("history/initial_quality")
+                            .unwrap_or(1000.0),
+                    });
+                session.t9_date = translators
+                    .is_some_and(|list| {
+                        list.iter().any(|item| {
+                            item.as_value()
+                                .and_then(|value| value.as_str())
+                                .is_some_and(|name| name == "t9_date_translator")
+                        })
+                    })
+                    .then(|| {
+                        plugin_t9::date_translator::DateTranslatorConfig::from_config(&config)
+                    });
+                *session.engine.schema_mut().config_mut() = config;
+                session.engine.apply_schema();
+                // `reverse_lookup_translator` 与 `reverse_lookup_translator@ns`
+                // 都算，后者配置在 `ns/*` 下。
+                let reverse_namespaces: Vec<String> = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/translators")
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|item| {
+                                let name = item.as_value()?.as_str()?;
+                                if name == "reverse_lookup_translator" {
+                                    Some("reverse_lookup".to_string())
+                                } else {
+                                    name.strip_prefix("reverse_lookup_translator@")
+                                        .map(str::to_string)
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let reverse_filter = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/filters")
+                    .and_then(|list| {
+                        list.iter().find_map(|item| {
+                            let name = item.as_value().and_then(|value| value.as_str())?;
+                            if name == "reverse_lookup_filter" {
+                                Some("reverse_lookup_filter".to_string())
+                            } else {
+                                name.strip_prefix("reverse_lookup_filter@")
+                                    .map(str::to_string)
+                            }
+                        })
+                    });
+                // 切方案先清掉旧组件，避免上一个方案的反查器残留。
+                session.reverse_lookups.clear();
+                session.reverse_lookup_filter = None;
+                if let Some(dir) = data_dir.as_ref() {
+                    for namespace in &reverse_namespaces {
+                        if let Some(reverse) =
+                            gears::reverse_lookup::ReverseLookup::from_config_with_namespace(
+                                session.engine.schema().config(),
+                                dir,
+                                namespace,
+                            )
+                        {
+                            session.reverse_lookups.push(reverse);
+                        }
+                    }
+                    if let Some(name_space) = &reverse_filter {
+                        session.reverse_lookup_filter =
+                            gears::reverse_lookup::ReverseLookupFilter::from_config(
+                                session.engine.schema().config(),
+                                dir,
+                                name_space,
+                            );
+                    }
+                }
+                Self::apply_schema_switches(session);
+                plugin_t9::processor::reset_shared_state();
+                session.ascii_switch_enabled = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_map("ascii_composer/switch_key")
+                    .is_some();
+                if let Some(size) = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_int("menu/page_size")
+                    .filter(|size| *size > 0)
+                {
+                    session.set_page_size(size as usize);
+                }
+                if let Some(dir) = &data_dir {
+                    if let Some(dictionary) = session
+                        .engine
+                        .schema()
+                        .config()
+                        .get_string("translator/dictionary")
+                    {
+                        session.attach_dictionary(dir, &dictionary);
+                        if let Some(dependencies) = session
+                            .engine
+                            .schema()
+                            .config()
+                            .get_list("schema/dependencies")
+                        {
+                            let names: Vec<String> = dependencies
+                                .iter()
+                                .filter_map(|item| {
+                                    item.as_value()
+                                        .and_then(|value| value.as_str())
+                                        .map(str::to_string)
+                                })
+                                .collect();
+                            for dependency in names {
+                                session.add_dictionary(dir, &dependency);
+                            }
+                        }
+                    }
+                    if let Some(dictionary) = session
+                        .engine
+                        .schema()
+                        .config()
+                        .get_string("translator/dictionary")
+                    {
+                        session.attach_reverse(dir, &dictionary);
+                    }
+                    let translator_config = session.engine.schema().config().clone();
+                    for translator in &mut session.translators {
+                        translator.configure(&translator_config);
+                    }
+                    session.user_dict_enabled = translator_config
+                        .get_bool("translator/enable_user_dict")
+                        .unwrap_or(true);
+                }
+            }
+            for runtime in &session.lua_runtimes {
+                if let Ok(runtime) = runtime.lock() {
+                    runtime.fini_all_components();
+                }
+            }
+            session.lua_translators.clear();
+            session.lua_filters.clear();
+            session.lua_runtimes.clear();
+            session.syllable_spans.clear();
+            if let Some(dir) = &data_dir {
+                let mut runtime: Option<std::sync::Arc<std::sync::Mutex<plugin_lua::LuaRuntime>>> =
+                    None;
+                let mut ensure_runtime = || {
+                    runtime
+                        .get_or_insert_with(|| {
+                            let lua = plugin_lua::LuaRuntime::new();
+                            lua.configure_search_paths(dir, dir);
+                            std::sync::Arc::new(std::sync::Mutex::new(lua))
+                        })
+                        .clone()
+                };
+                let lua_config = session.engine.schema().config().clone();
+                let lua_user_db_path = session.user_db_path.clone();
+                let lua_dictionary = lua_config.get_string("translator/dictionary");
+                let configure_runtime = |lua: &std::sync::Arc<
+                    std::sync::Mutex<plugin_lua::LuaRuntime>,
+                >| {
+                    if let Ok(lua) = lua.lock() {
+                        lua.set_schema_config(&lua_config);
+                        if let Some(dictionary) = &lua_dictionary
+                            && let Some(dir) = &data_dir
+                        {
+                            let table = artifact_path(dir, &format!("{dictionary}.table.bin"));
+                            let prism = artifact_path(dir, &format!("{dictionary}.prism.bin"));
+                            if let Ok(dict) = dict::dictionary::open_shared(&table, &prism) {
+                                lua.set_dictionary(dict, correction_user.clone());
+                                lua.set_data_dir(dir.clone());
+                                if let Some(path) = &lua_user_db_path {
+                                    lua.set_user_db_path(path.clone());
+                                }
+                            }
+                        }
+                        let mut reverse_names = std::collections::BTreeSet::new();
+                        if let Some(dictionary) = &lua_dictionary {
+                            reverse_names.insert(dictionary.clone());
+                        }
+                        if let Some(list) = lua_config.get_list("wanxiang_lookup/lookup") {
+                            for item in list.iter() {
+                                if let Some(name) = item.as_value().and_then(|value| value.as_str())
+                                {
+                                    reverse_names.insert(name.to_string());
+                                }
+                            }
+                        }
+                        if let Some(dir) = &data_dir {
+                            for name in reverse_names {
+                                let path = artifact_path(dir, &format!("{name}.reverse.bin"));
+                                if let Ok(db) = storage::reverse::ReverseDb::load(&path) {
+                                    lua.set_reverse_db(&name, db);
+                                }
+                            }
+                        }
+                    }
+                };
+                let segmentor_names: Vec<String> = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/segmentors")
+                    .map(|segmentors| {
+                        segmentors
+                            .iter()
+                            .filter_map(|item| {
+                                item.as_value()
+                                    .and_then(|value| value.as_str())
+                                    .map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if segmentor_names.iter().any(|name| name == "abc_segmentor") {
+                    let schema_config = session.engine.schema().config().clone();
+                    session.engine.register_segmentor(
+                        "abc_segmentor",
+                        std::sync::Arc::new(move || {
+                            Box::new(engine::segmentor::AbcSegmentor::from_config(&schema_config))
+                        }),
+                    );
+                }
+                if segmentor_names.iter().any(|name| name == "ascii_segmentor") {
+                    session.engine.register_segmentor(
+                        "ascii_segmentor",
+                        std::sync::Arc::new(|| Box::new(engine::segmentor::AsciiSegmentor)),
+                    );
+                }
+                if segmentor_names
+                    .iter()
+                    .any(|name| name == "fallback_segmentor")
+                {
+                    session.engine.register_segmentor(
+                        "fallback_segmentor",
+                        std::sync::Arc::new(|| Box::new(engine::segmentor::FallbackSegmentor)),
+                    );
+                }
+                let affix_segmentors: Vec<String> = segmentor_names
+                    .iter()
+                    .filter(|name| {
+                        *name == "affix_segmentor" || name.starts_with("affix_segmentor@")
+                    })
+                    .cloned()
+                    .collect();
+                for name in affix_segmentors {
+                    let namespace = name
+                        .strip_prefix("affix_segmentor@")
+                        .unwrap_or("affix_segmentor")
+                        .to_string();
+                    let config = session.engine.schema().config().clone();
+                    session.engine.register_segmentor(
+                        name,
+                        std::sync::Arc::new(move || {
+                            Box::new(engine::segmentor::AffixSegmentor::from_config(
+                                &config, &namespace,
+                            ))
+                        }),
+                    );
+                }
+                if segmentor_names.iter().any(|name| name == "matcher") {
+                    let schema_config = session.engine.schema().config().clone();
+                    session.engine.register_segmentor(
+                        "matcher",
+                        std::sync::Arc::new(move || {
+                            Box::new(gears::MatcherWithConfig::from_config(&schema_config))
+                        }),
+                    );
+                }
+                if segmentor_names.iter().any(|name| name == "punct_segmentor") {
+                    let schema_config = session.engine.schema().config().clone();
+                    session.engine.register_segmentor(
+                        "punct_segmentor",
+                        std::sync::Arc::new(move || {
+                            Box::new(gears::PunctSegmentorWithConfig::from_config(&schema_config))
+                        }),
+                    );
+                }
+                let punct_translator = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/translators")
+                    .is_some_and(|list| {
+                        list.iter().any(|item| {
+                            item.as_value()
+                                .and_then(|value| value.as_str())
+                                .is_some_and(|name| name == "punct_translator")
+                        })
+                    });
+                if punct_translator {
+                    let schema_config = session.engine.schema().config().clone();
+                    session.engine.register_translator(
+                        "punct_translator",
+                        std::sync::Arc::new(move || {
+                            Box::new(gears::PunctTranslator::from_config(&schema_config))
+                                as Box<dyn engine::translator::Translator>
+                        }),
+                    );
+                }
+                let lua_segmentors: Vec<String> = segmentor_names
+                    .into_iter()
+                    .filter(|name| name.starts_with("lua_segmentor@"))
+                    .collect();
+                for name in lua_segmentors {
+                    let module = name
+                        .strip_prefix("lua_segmentor@")
+                        .unwrap_or_default()
+                        .to_string();
+                    let runtime = ensure_runtime();
+                    configure_runtime(&runtime);
+                    let factory_runtime = runtime.clone();
+                    session.engine.register_segmentor(
+                        name,
+                        std::sync::Arc::new(move || {
+                            Box::new(plugin_lua::LuaSegmentor::new(
+                                factory_runtime.clone(),
+                                module.clone(),
+                            ))
+                        }),
+                    );
+                }
+                let processor_names: Vec<String> = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/processors")
+                    .map(|processors| {
+                        processors
+                            .iter()
+                            .filter_map(|item| {
+                                item.as_value()
+                                    .and_then(|value| value.as_str())
+                                    .map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                {
+                    for name in &processor_names {
+                        let Some(module) = name.strip_prefix("lua_processor@") else {
+                            continue;
+                        };
+                        let name = name.to_string();
+                        let module = module.to_string();
+                        let runtime = ensure_runtime();
+                        configure_runtime(&runtime);
+                        if let Ok(runtime) = runtime.lock() {
+                            runtime.init_component(&module);
+                        }
+                        let factory_runtime = runtime.clone();
+                        let factory_module = module.clone();
+                        session.engine.register_processor(
+                            name,
+                            std::sync::Arc::new(move || {
+                                Box::new(LuaPipelineProcessor {
+                                    processor: plugin_lua::LuaProcessor::initialized(
+                                        factory_runtime.clone(),
+                                        factory_module.clone(),
+                                    ),
+                                })
+                            }),
+                        );
+                    }
+                }
+                if processor_names.iter().any(|name| name == "t9_processor") {
+                    session.engine.register_processor(
+                        "t9_processor",
+                        std::sync::Arc::new(|| Box::new(plugin_t9::T9Processor::new())),
+                    );
+                }
+                session.chord_enabled = processor_names
+                    .iter()
+                    .any(|name| name == "chord_composer" || name == "streaming_chord");
+                if processor_names.iter().any(|name| name == "chord_composer") {
+                    let config = session.engine.schema().config().clone();
+                    session.engine.register_processor(
+                        "chord_composer",
+                        std::sync::Arc::new(move || {
+                            if config.has_key("streaming_chord") {
+                                Box::new(gears::StreamingChordProcessor::new())
+                            } else {
+                                Box::new(gears::ChordComposer::from_config(&config))
+                            }
+                        }),
+                    );
+                }
+                let filter_names: Vec<String> = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/filters")
+                    .map(|filters| {
+                        filters
+                            .iter()
+                            .filter_map(|item| {
+                                item.as_value()
+                                    .and_then(|value| value.as_str())
+                                    .map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                // `cjk_minifier` 是同一过滤器在方案文档里的名字，`@` 后缀是实例名。
+                session.charset_filter = filter_names.iter().any(|name| {
+                    name == "charset_filter"
+                        || name == "cjk_minifier"
+                        || name.starts_with("charset_filter@")
+                        || name.starts_with("cjk_minifier@")
+                }) || session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_bool("translator/enable_charset_filter")
+                    .unwrap_or(false);
+                session.single_char_filter =
+                    filter_names.iter().any(|name| name == "single_char_filter");
+                session.uniquifier = filter_names.iter().any(|name| name == "uniquifier");
+                for name in filter_names {
+                    if let Some(option) = name.strip_prefix("simplifier@") {
+                        let key = format!("{option}/opencc_config");
+                        let config =
+                            session
+                                .engine
+                                .schema()
+                                .config()
+                                .get_string(&key)
+                                .or_else(|| {
+                                    session
+                                        .engine
+                                        .schema()
+                                        .config()
+                                        .get_map(option)
+                                        .and_then(|map| map.get_value("opencc_config"))
+                                        .and_then(|value| value.as_str())
+                                        .map(str::to_string)
+                                });
+                        if let Some(config) = config {
+                            session.attach_simplifier(option, dir, &config);
+                        }
+                        continue;
+                    }
+                    let Some(module) = name.strip_prefix("lua_filter@") else {
+                        continue;
+                    };
+                    let runtime = ensure_runtime();
+                    configure_runtime(&runtime);
+                    let namespace = module
+                        .trim_start_matches('*')
+                        .split('@')
+                        .next()
+                        .unwrap_or(module);
+                    let tags = session
+                        .engine
+                        .schema()
+                        .config()
+                        .get_list(&format!("{namespace}/tags"))
+                        .or_else(|| {
+                            session
+                                .engine
+                                .schema()
+                                .config()
+                                .get_list(&format!("{module}/tags"))
+                        })
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|item| {
+                                    item.as_value().map(|value| value.to_string_value())
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    session
+                        .lua_filters
+                        .push(plugin_lua::LuaFilter::new(runtime, module).with_tags(tags));
+                }
+                if session.simplifiers.is_empty()
+                    && let Some(config) = session
+                        .engine
+                        .schema()
+                        .config()
+                        .get_string("simplifier/opencc_config")
+                {
+                    session.attach_simplifier("legacy", dir, &config);
+                    session.option_state.insert("legacy".to_string(), true);
+                }
+                if let Some(translators) = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/translators")
+                {
+                    for item in translators.iter() {
+                        let Some(name) = item.as_value().and_then(|value| value.as_str()) else {
+                            continue;
+                        };
+                        let Some(module) = name.strip_prefix("lua_translator@") else {
+                            continue;
+                        };
+                        let runtime = ensure_runtime();
+                        configure_runtime(&runtime);
+                        session
+                            .lua_translators
+                            .push(plugin_lua::LuaTranslator::new(runtime, module));
+                    }
+                }
+                if let Some(runtime) = runtime {
+                    session.lua_runtimes.push(runtime);
+                }
+            }
+            if let Some(dir) = &data_dir
+                && let Some(dictionary) = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_string("translator/dictionary")
+                && let Some(translators) = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/translators")
+                && translators.iter().any(|item| {
+                    item.as_value()
+                        .and_then(|value| value.as_str())
+                        .is_some_and(|name| name == "correction_translator" || name == "correction")
+                })
+            {
+                let table = artifact_path(dir, &format!("{dictionary}.table.bin"));
+                let prism = artifact_path(dir, &format!("{dictionary}.prism.bin"));
+                if let Ok(dict) = dict::dictionary::open_shared(&table, &prism) {
+                    let config = session.engine.schema().config();
+                    let patch_version = config.get_int("correction/patch_version").unwrap_or(0);
+                    // 校正词典 patch_version < 2 时
+                    // 旧 custom.yaml 的调参键一律忽略，只用插件内置默认值。
+                    let legacy_tuning = patch_version < 2;
+                    let tuned = |key: &str| {
+                        legacy_tuning
+                            && matches!(
+                                key,
+                                "lambda"
+                                    | "margin"
+                                    | "sigma_x"
+                                    | "sigma_y"
+                                    | "min_frac_empty"
+                                    | "margin_empty"
+                                    | "dead_end_len"
+                                    | "min_frac_prefix"
+                                    | "min_frac_word"
+                                    | "dir_prior_h"
+                                    | "dir_prior_d"
+                                    | "dir_prior_v"
+                                    | "use_mlp"
+                            )
+                    };
+                    let get_f = |key: &str, default: f32| {
+                        if tuned(key) {
+                            default
+                        } else {
+                            config
+                                .get_double(&format!("correction/{key}"))
+                                .map_or(default, |value| value as f32)
+                        }
+                    };
+                    let get_i = |key: &str, default: usize| {
+                        if tuned(key) {
+                            default
+                        } else {
+                            config
+                                .get_int(&format!("correction/{key}"))
+                                .map_or(default, |value| value.max(0) as usize)
+                        }
+                    };
+                    let correction_config = CorrectionConfig {
+                        enable: config.get_bool("correction/enable").unwrap_or(false),
+                        lambda: get_f("lambda", 1.0),
+                        margin: get_f("margin", 2.0),
+                        max_candidates: get_i("max_candidates", 3),
+                        min_code_length: get_i("min_code_length", 2),
+                        sigma_x: get_f("sigma_x", 0.272),
+                        sigma_y: get_f("sigma_y", 0.206),
+                        dir_prior_h: get_f("dir_prior_h", 0.0),
+                        dir_prior_d: get_f("dir_prior_d", -1.52),
+                        dir_prior_v: get_f("dir_prior_v", -2.56),
+                        min_frac_empty: get_f("min_frac_empty", 0.0),
+                        margin_empty: get_f("margin_empty", 0.0),
+                        dead_end_len: get_i("dead_end_len", 4),
+                        min_frac_prefix: get_f("min_frac_prefix", 0.50),
+                        min_frac_word: get_f("min_frac_word", 0.20),
+                        use_mlp: if legacy_tuning {
+                            false
+                        } else {
+                            config.get_bool("correction/use_mlp").unwrap_or(false)
+                        },
+                    };
+                    let freq_path = config
+                        .get_string("correction/freq_path")
+                        .map(std::path::PathBuf::from)
+                        .or_else(|| correction_freq_path.clone())
+                        .unwrap_or_else(|| dir.join(format!("{dictionary}.freq.bin")));
+                    let mut freq = plugin_correction::geometry::FreqTable::new();
+                    freq.load(&freq_path);
+                    let mut translator = CorrectionTranslator::new(
+                        dict,
+                        correction_user.clone(),
+                        correction_config,
+                        freq.loaded().then_some(freq),
+                        dictionary,
+                    );
+                    let tags = config
+                        .get_list("correction/tags")
+                        .or_else(|| config.get_list("translator/tags"))
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|item| {
+                                    item.as_value().map(|value| value.to_string_value())
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    translator.set_tags(tags);
+                    let channel_path = config
+                        .get_string("correction/channel_path")
+                        .map(std::path::PathBuf::from)
+                        .or_else(|| correction_channel_path.clone());
+                    if let Some(channel_path) = channel_path {
+                        let channel = plugin_correction::channel::ChannelModel::open(
+                            channel_path.to_string_lossy().as_ref(),
+                        );
+                        translator = translator.with_channel(channel);
+                    }
+                    session.correction = Some(translator);
+                }
+            }
+            let predictor_enabled = {
+                let config = session.engine.schema().config();
+                let has = |path: &str, name: &str| {
+                    config.get_list(path).is_some_and(|list| {
+                        list.iter().any(|item| {
+                            item.as_value()
+                                .and_then(|value| value.as_str())
+                                .is_some_and(|value| value == name)
+                        })
+                    })
+                };
+                has("engine/processors", "predictor")
+                    || has("engine/translators", "predict_translator")
+            };
+            if let Some(dir) = &data_dir
+                && predictor_enabled
+            {
+                let db_name = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_string("predictor/db")
+                    .unwrap_or_else(|| "predict.db".to_string());
+                let max_iterations = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_int("predictor/max_iterations")
+                    .unwrap_or(0) as i32;
+                let max_candidates = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_int("predictor/max_candidates")
+                    .unwrap_or(0) as i32;
+                if let Ok(predictor) =
+                    PredictEngine::from_path(dir.join(&db_name), max_iterations, max_candidates)
+                {
+                    session.predictor = Some(predictor);
+                }
+            }
+            if let Some(dir) = &data_dir
+                && let Some(language) = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_string("grammar/language")
+            {
+                let path = dir.join(format!("{language}.gram"));
+                if let Ok(db) = GramDb::open(&path) {
+                    session.grammar = Some(Octagram::from_config(
+                        session.engine.schema().config(),
+                        Some(db),
+                    ));
+                }
+            }
+            if let Some(user_dict) = user_dict {
+                // 词典内容由 `ensure_user_dict` 一次性装好（常驻用户
+                // 词典一致），这里只把句柄交给会话。
+                session.user_db_tabledb = user_db_tabledb;
+                let db_path = data_dir
+                    .as_ref()
+                    .zip(user_dict_name.as_ref())
+                    .map(|(dir, name)| {
+                        if user_db_tabledb {
+                            dir.join(format!("{name}.userdb.txt"))
+                        } else {
+                            dir.join(format!("{name}.userdb"))
+                        }
+                    });
+                match db_path {
+                    Some(path) => session.attach_user_dict_with_path(user_dict, path),
+                    None => session.attach_user_dict(user_dict),
+                }
+            }
+            let runtimes = session.lua_runtimes.clone();
+            for runtime in runtimes {
+                session
+                    .engine
+                    .context_mut()
+                    .connect_unhandled_key(move |_ctx, key| {
+                        if let Ok(runtime) = runtime.lock() {
+                            runtime.notify_unhandled_key(key.keycode(), key.modifier());
+                        }
+                    });
+            }
+            true
+        })
+    }
+
+    /// `Engine::InitializeOptions`：按 schema `switches[].reset` 初始化选项。
+    pub(crate) fn apply_schema_switches(session: &mut Session) {
+        let Some(list) = session
+            .engine
+            .schema()
+            .config()
+            .get_list("switches")
+            .cloned()
+        else {
+            return;
+        };
+        for item in list.iter() {
+            let Some(map) = item.as_map() else {
+                continue;
+            };
+            let reset = map
+                .get_value("reset")
+                .and_then(|value| value.to_string_value().parse::<i32>().ok())
+                .filter(|value| *value >= 0);
+            let Some(reset) = reset else {
+                continue;
+            };
+            if let Some(name) = map.get_value("name").map(|value| value.to_string_value()) {
+                let enabled = reset != 0;
+                session.engine.context_mut().set_option(&name, enabled);
+                session.option_state.insert(name, enabled);
+            } else if let Some(options) = map.get("options").and_then(config::ConfigItem::as_list) {
+                for (index, option) in options.iter().enumerate() {
+                    let Some(name) = option.as_value().map(|value| value.to_string_value()) else {
+                        continue;
+                    };
+                    let enabled = index as i32 == reset;
+                    session.engine.context_mut().set_option(&name, enabled);
+                    session.option_state.insert(name, enabled);
+                }
+            }
+        }
+    }
+}
