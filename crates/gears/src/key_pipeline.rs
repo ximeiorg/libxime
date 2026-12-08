@@ -1107,6 +1107,8 @@ impl engine::translator::Translator for PunctTranslator {
 pub struct Punctuator {
     last_key: Option<u32>,
     press_count: usize,
+    /// 已插入的左括号/左引号：再按同一个键时补上右半边（参考实现 `PairPunct`）。
+    pending_pair: Option<(u32, String)>,
 }
 
 fn punct_values(item: &ConfigItem) -> Vec<String> {
@@ -1151,22 +1153,48 @@ impl Processor for Punctuator {
         let Some(ch) = char::from_u32(code) else {
             return ProcessResult::Noop;
         };
+        if ch == ' ' {
+            // 标点候选菜单：空格确认当前候选（参考实现靠 key_binder 把空格转成
+            // 选词键；这里按候选类型判断，不依赖按键状态）。
+            // 高亮下标可能停留在上一轮菜单的位置，先夹到当前菜单范围内。
+            let index = context.highlighted_index().min(
+                context
+                    .menu_mut()
+                    .map(|menu| menu.candidate_count().saturating_sub(1))
+                    .unwrap_or(0),
+            );
+            let punct_menu = context
+                .menu_mut()
+                .and_then(|menu| menu.get_candidate_at(index))
+                .map(|candidate| candidate.genuine_type().to_string())
+                .as_deref()
+                == Some("punct");
+            if punct_menu
+                && let Some(text) = context.first_menu_candidate_text()
+            {
+                context.request_commit(text, "punct");
+                context.set_input("");
+                return ProcessResult::Accepted;
+            }
+            // 组合中按空格是「选词」，不是标点。
+            if !context.input().is_empty() {
+                return ProcessResult::Noop;
+            }
+        }
         let shape = if context.get_option("full_shape") {
             "full_shape"
         } else {
             "half_shape"
         };
         let key_text = ch.to_string();
+        // 只查 `punctuator/{half,full}_shape`：参考实现没有别的兜底，未定义就放行
+        // 给应用（否则 `-`、`=` 这类没配的符号会被吞掉，打不出来）。
         let item = config
             .get_map(&format!("punctuator/{shape}"))
-            .and_then(|map| map.get(&key_text))
-            .or_else(|| {
-                config
-                    .get_map("punctuator/symbols")
-                    .and_then(|map| map.get(&key_text))
-            });
+            .and_then(|map| map.get(&key_text));
         let Some(item) = item else {
             self.last_key = None;
+            self.pending_pair = None;
             return ProcessResult::Noop;
         };
         let values = punct_values(item);
@@ -1189,8 +1217,34 @@ impl Processor for Punctuator {
                 .first_menu_candidate_text()
                 .unwrap_or_else(|| context.input().to_string())
         };
-        let commit_immediately =
-            matches!(item, ConfigItem::Map(map) if map.get_value("commit").is_some());
+        // 成对符号：同一个键再按一次，补上右半边（`PairPunct`）。
+        if let Some((pending_key, closing)) = self.pending_pair.clone() {
+            self.pending_pair = None;
+            if pending_key == code {
+                context.request_commit(format!("{prefix}{closing}"), "punct");
+                return ProcessResult::Accepted;
+            }
+        }
+        if let ConfigItem::Map(map) = item
+            && let Some(list) = map.get("pair").and_then(ConfigItem::as_list)
+        {
+            let marks: Vec<String> = list
+                .iter()
+                .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
+                .collect();
+            if let Some(opening) = marks.first() {
+                context.request_commit(format!("{prefix}{opening}"), "punct");
+                if let Some(closing) = marks.get(1) {
+                    self.pending_pair = Some((code, closing.clone()));
+                }
+                return ProcessResult::Accepted;
+            }
+        }
+        // 参考实现：定义是**单个字符串**时调用 `ConfirmCurrentSelection()`
+        // 直接上屏（`ConfirmUniquePunct`）；只有列表/映射才交给选词键。
+        let scalar_punct = matches!(item, ConfigItem::Value(_));
+        let commit_immediately = scalar_punct
+            || matches!(item, ConfigItem::Map(map) if map.get_value("commit").is_some());
         if commit_immediately {
             let symbol = values[offset % values.len()].clone();
             context.request_commit(format!("{prefix}{symbol}"), "punct");

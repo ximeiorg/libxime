@@ -1635,7 +1635,7 @@ impl Session {
 ///
 /// 改动码表/棱柱的编译逻辑（词条取舍、权重、排序、编码展开）时**必须**加一，
 /// 否则老用户的 `build/` 产物会一直被当成有效，候选和参考实现对不上。
-pub const COMPILE_FORMAT: u32 = 4;
+pub const COMPILE_FORMAT: u32 = 5;
 
 /// 记录 [`COMPILE_FORMAT`] 的文件名（放在 `build/` 下）。
 pub const COMPILE_FORMAT_FILE: &str = ".libxime-format";

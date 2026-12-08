@@ -25,6 +25,8 @@ pub struct ConfigCompiler<'a> {
     active: Vec<(ResourceId, String)>,
     /// 非可选引用解析失败等硬错误；`compile` 结束时统一报出。
     errors: Vec<String>,
+    /// 正在编译 `__patch` / `__merge` 的载荷：那里的键是路径而不是字面量。
+    path_keys: bool,
 }
 
 impl fmt::Debug for ConfigCompiler<'_> {
@@ -43,6 +45,7 @@ impl<'a> ConfigCompiler<'a> {
             compiled: HashMap::new(),
             active: Vec::new(),
             errors: Vec::new(),
+            path_keys: false,
         }
     }
 
@@ -144,6 +147,8 @@ impl<'a> ConfigCompiler<'a> {
 
     fn compile_map(&mut self, map: &ConfigMap, resource_id: &str, path: &str) -> ConfigItem {
         let mut include: Option<String> = None;
+        // `import_preset` 是「基底」：方案自己的 `__include` 要覆盖它。
+        let mut preset: Option<String> = None;
         let mut patches: Vec<ConfigItem> = Vec::new();
         let mut appends: Vec<ConfigItem> = Vec::new();
         let mut merges: Vec<ConfigItem> = Vec::new();
@@ -160,18 +165,21 @@ impl<'a> ConfigCompiler<'a> {
                 "__append" => appends.push(value.clone()),
                 "__merge" => merges.push(value.clone()),
                 "import_preset" => {
-                    if let Some(ConfigValue::String(preset)) = value.as_value()
+                    if let Some(ConfigValue::String(name)) = value.as_value()
                         && !path.is_empty()
                     {
-                        include = Some(format!("{preset}:/{path}"));
+                        preset = Some(format!("{name}:/{path}"));
                     }
                 }
                 _ => literals.push((key.clone(), value.clone())),
             }
         }
 
-        let has_include = include.is_some();
-        let mut base = match include {
+        let has_include = include.is_some() || preset.is_some();
+        // 基底是预设，`__include` 的内容盖在它上面（参考实现里方案显式 include
+        // 的那份才是最终意图：`symbols:/punctuator` 要压过预设的 punctuator）。
+        let base_reference = preset.clone().or(include.clone());
+        let mut base = match base_reference {
             Some(reference) => match self.resolve_reference(resource_id, &reference) {
                 Some(item) => item,
                 None => {
@@ -188,8 +196,21 @@ impl<'a> ConfigCompiler<'a> {
             None => ConfigItem::Map(ConfigMap::new()),
         };
 
+        // 预设作基底，`__include` 的内容递归盖上去：方案里显式 include 的那份
+        // （如 `symbols:/punctuator`）要压过预设的同名组件。
+        if let (Some(_), Some(reference)) = (preset.as_ref(), include.as_ref())
+            && let Some(overlay) = self.resolve_reference(resource_id, reference)
+        {
+            overlay_tree(&mut base, &overlay);
+        }
+
         for (key, raw) in literals {
-            if has_include {
+            // 节点上的字面量键不是路径：标点表里的 `/`、`=`、`$` 这些单字符键
+            // 一旦按 `/` 拆路径，整张映射就会被写坏（表现成序列）。
+            if key.chars().count() == 1 {
+                let compiled = self.compile_item(&raw, resource_id, &format!("{path}/{key}"));
+                merge_literal(&mut base, &key, compiled);
+            } else if has_include {
                 // include 的字面量是覆盖 tree；保留 directive map 供 merge 解读。
                 self.edit_node(&mut base, &key, &raw, true, resource_id);
             } else {
@@ -204,7 +225,10 @@ impl<'a> ConfigCompiler<'a> {
         for raw in merges {
             // `__merge` 的内容要按指令在原节点上解读，不能先单独编译，
             // 否则里面的 `__append` 会先作用到空节点上。
+            let saved_path_keys = self.path_keys;
+            self.path_keys = true;
             self.merge_map(&mut base, &raw, resource_id);
+            self.path_keys = saved_path_keys;
         }
         for patch in patches {
             self.apply_patch(&mut base, &patch, resource_id);
@@ -303,7 +327,15 @@ impl<'a> ConfigCompiler<'a> {
             if key.starts_with("__") {
                 continue;
             }
-            self.edit_node(target, key, child, true, resource_id);
+            // 键里带 `/` 但当前不是 `__merge`/`__patch` 载荷时，它是**字面量键**
+            // （标点表里的 `/`、符号表的 `/fh`），按路径拆会把映射写坏。
+            if key.contains('/') && !self.path_keys {
+                let compiled =
+                    self.compile_item(child, resource_id, &format!("{resource_id}/{key}"));
+                merge_literal(target, key, compiled);
+            } else {
+                self.edit_node(target, key, child, true, resource_id);
+            }
         }
         // 3. __append / __merge
         for directive in ["__append", "__merge"] {
@@ -322,6 +354,18 @@ impl<'a> ConfigCompiler<'a> {
     }
 
     fn apply_patch(&mut self, target: &mut ConfigItem, patch: &ConfigItem, resource_id: &str) {
+        let saved_path_keys = self.path_keys;
+        self.path_keys = true;
+        self.apply_patch_inner(target, patch, resource_id);
+        self.path_keys = saved_path_keys;
+    }
+
+    fn apply_patch_inner(
+        &mut self,
+        target: &mut ConfigItem,
+        patch: &ConfigItem,
+        resource_id: &str,
+    ) {
         match patch {
             ConfigItem::List(list) => {
                 for child in list.iter() {
@@ -447,6 +491,62 @@ fn container_for(next: &str) -> ConfigItem {
         ConfigItem::List(ConfigList::new())
     } else {
         ConfigItem::Map(ConfigMap::new())
+    }
+}
+
+/// 把 `source` 递归盖到 `target` 上：映射逐键合并，其余类型整体替换。
+fn overlay_tree(target: &mut ConfigItem, source: &ConfigItem) {
+    match (target, source) {
+        (ConfigItem::Map(existing), ConfigItem::Map(incoming)) => {
+            for (key, value) in incoming.iter() {
+                match existing.get_mut(key) {
+                    Some(slot) => overlay_tree(slot, value),
+                    None => {
+                        existing.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (slot, value) => *slot = value.clone(),
+    }
+}
+
+/// 按字面量键写入：键里的 `/` 不拆路径；两侧都是映射时递归合并（覆盖语义）。
+fn merge_literal(target: &mut ConfigItem, key: &str, value: ConfigItem) {
+    let ConfigItem::Map(map) = target else {
+        *target = match value {
+            ConfigItem::Map(inner) => {
+                let mut fresh = ConfigMap::new();
+                fresh.insert(key.to_string(), ConfigItem::Map(inner));
+                ConfigItem::Map(fresh)
+            }
+            other => other,
+        };
+        return;
+    };
+    match (map.get_mut(key), value) {
+        (Some(ConfigItem::Map(existing)), ConfigItem::Map(incoming)) => {
+            for (k, v) in incoming.iter() {
+                match existing.get_mut(k) {
+                    Some(ConfigItem::Map(child)) => match v.clone() {
+                        ConfigItem::Map(next) => {
+                            for (nk, nv) in next.iter() {
+                                child.insert(nk.clone(), nv.clone());
+                            }
+                        }
+                        other => {
+                            existing.insert(k.clone(), other);
+                        }
+                    },
+                    _ => {
+                        existing.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (_, value) => {
+            map.insert(key.to_string(), value);
+        }
     }
 }
 

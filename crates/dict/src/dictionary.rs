@@ -960,8 +960,12 @@ impl Dictionary {
         enable_completion: bool,
         strict_spelling: bool,
     ) -> Vec<DictEntry> {
-        let mut syllabifier =
-            algo::syllabifier::Syllabifier::with_options(delimiters, enable_completion, strict_spelling, None);
+        let mut syllabifier = algo::syllabifier::Syllabifier::with_options(
+            delimiters,
+            enable_completion,
+            strict_spelling,
+            None,
+        );
         let mut graph = SyllableGraph::default();
         if syllabifier.build_syllable_graph(input, self.prism(), &mut graph) == 0 {
             return Vec::new();
