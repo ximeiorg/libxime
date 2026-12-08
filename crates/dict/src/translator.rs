@@ -218,7 +218,12 @@ impl ScriptTranslator {
         if code.is_empty() {
             return None;
         }
-        let entries = self.dictionary.lookup_words(&code, self.enable_completion);
+        // 菜单只准备 100 条（`Menu::prepare(100)`），补全展开上千条纯属白干。
+        let entries = if self.enable_completion {
+            self.dictionary.lookup_words_limited(&code, true, 100)
+        } else {
+            self.dictionary.lookup_words(&code, false)
+        };
         if entries.is_empty() {
             return None;
         }

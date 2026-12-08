@@ -36,6 +36,12 @@ impl From<io::Error> for StringTableError {
 /// `MappedFile` 中未对齐的旧镜像。
 pub struct StringTable {
     trie: Trie,
+    /// `id -> 文本` 缓存。
+    ///
+    /// 取文本要走 trie 的 `reverse_lookup`（按 id 还原 key），单次是微秒级，
+    /// 但一次查询要还原几十上百条，累计就是每键十几毫秒。同一个 id 的文本
+    /// 不变，缓存住即可；上限防止长跑把内存撑大。
+    cache: std::sync::Mutex<std::collections::HashMap<u32, std::sync::Arc<str>>>,
 }
 
 impl StringTable {
@@ -44,7 +50,10 @@ impl StringTable {
         let mut reader = Reader::from_bytes(image);
         let mut trie = Trie::new();
         trie.read(&mut reader)?;
-        Ok(Self { trie })
+        Ok(Self {
+            trie,
+            cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+        })
     }
 
     pub fn has_key(&self, key: &str) -> bool {
@@ -84,11 +93,24 @@ impl StringTable {
     }
 
     pub fn get_string(&self, string_id: u32) -> Result<String, StringTableError> {
+        const CACHE_LIMIT: usize = 20_000;
+        if let Ok(cache) = self.cache.lock()
+            && let Some(text) = cache.get(&string_id)
+        {
+            return Ok(text.to_string());
+        }
         let mut agent = Agent::new();
         agent.set_query_id(string_id as usize);
         self.trie.reverse_lookup(&mut agent);
         let bytes = agent.key().as_bytes();
-        String::from_utf8(bytes.to_vec()).map_err(|_| StringTableError::InvalidId(string_id))
+        let text = String::from_utf8(bytes.to_vec())
+            .map_err(|_| StringTableError::InvalidId(string_id))?;
+        if let Ok(mut cache) = self.cache.lock()
+            && cache.len() < CACHE_LIMIT
+        {
+            cache.insert(string_id, std::sync::Arc::from(text.as_str()));
+        }
+        Ok(text)
     }
 
     pub fn num_keys(&self) -> usize {

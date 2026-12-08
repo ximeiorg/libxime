@@ -73,6 +73,12 @@ pub struct Session {
     user_dict: Option<dict::user_dictionary::UserDictionary>,
     user_dict_enabled: bool,
     user_db_path: Option<std::path::PathBuf>,
+    /// 常开的 LevelDB 句柄 + 写线程投递队列。
+    ///
+    /// 参考实现是「库一直开着、上屏时写」。但这里的 LevelDB 是单线程实现，
+    /// 合并（compaction）跑在写路径里，十万条的用户库一次写就可能阻塞几百毫秒。
+    /// 所以写入仍然落到同一个库，只是改由写线程执行，按键不等 I/O。
+    user_db: Option<UserDbWriter>,
     /// 用户词典用文本后端（`db_class: tabledb`）而不是 LevelDB。
     user_db_tabledb: bool,
     lua_translators: Vec<plugin_lua::LuaTranslator>,
@@ -916,6 +922,7 @@ impl Session {
     pub fn attach_user_dict(&mut self, user_dict: dict::user_dictionary::UserDictionary) {
         self.user_dict = Some(user_dict);
         self.user_db_path = None;
+        self.user_db = None;
     }
 
     pub fn attach_user_dict_with_path(
@@ -925,6 +932,27 @@ impl Session {
     ) {
         self.user_dict = Some(user_dict);
         self.user_db_path = Some(path);
+    }
+
+    /// 把改过的词条交给写线程（参考实现 `Memory::OnCommit` 的落点）。
+    fn persist_user_dict(&mut self) {
+        let Some(path) = self.user_db_path.clone() else {
+            return;
+        };
+        let tabledb = self.user_db_tabledb;
+        let Some(user_dict) = self.user_dict.as_ref() else {
+            return;
+        };
+        if tabledb {
+            sync_tabledb(user_dict, &path);
+            return;
+        }
+        if self.user_db.is_none() {
+            self.user_db = UserDbWriter::spawn(&path);
+        }
+        if let Some(writer) = self.user_db.as_mut() {
+            writer.push(user_dict.take_dirty_entries());
+        }
     }
 
     pub fn attach_reverse(&mut self, data_dir: &Path, name: &str) {
@@ -1071,13 +1099,7 @@ impl Session {
                 ..dict::user_dictionary::DictEntry::default()
             };
             user_dict.update_entry(&entry, -1);
-            if let Some(path) = &self.user_db_path {
-                schedule_user_dict_sync(
-                    user_dict.shared_clone(),
-                    path.clone(),
-                    self.user_db_tabledb,
-                );
-            }
+            self.persist_user_dict();
         }
         self.engine
             .context_mut()
@@ -1174,18 +1196,12 @@ impl Session {
             custom_code: code.to_string(),
             ..dict::user_dictionary::DictEntry::default()
         };
+        let _ = path;
         if let Some(user_dict) = &mut self.user_dict {
             user_dict.update_entry(&entry, 1);
-            if let Some(path) = &path {
-                // 内存里已更新，落盘交给后台合并写手（按键不等 I/O）。
-                schedule_user_dict_sync(
-                    user_dict.shared_clone(),
-                    path.clone(),
-                    self.user_db_tabledb,
-                );
-            }
-            self.learned_entries.push(entry);
         }
+        self.persist_user_dict();
+        self.learned_entries.push(entry);
     }
 
     pub fn select_candidate(&mut self, index: usize) -> bool {
@@ -1291,22 +1307,14 @@ impl Session {
             // Predictor 在 BackSpace 上清空预测（但通常返回 kNoop）。
             self.clear_prediction();
             self.prediction_iteration = 0;
-            if let Some(user_dict) = &mut self.user_dict {
-                // 只在这次上屏真的学过东西时回退并刷盘，否则整本重写纯属浪费。
-                if !self.learned_entries.is_empty() {
+            let reverting = !self.learned_entries.is_empty();
+            if reverting {
+                if let Some(user_dict) = &mut self.user_dict {
                     for entry in &self.learned_entries {
                         user_dict.update_entry(entry, -1);
                     }
-                    if let Some(path) = &self.user_db_path {
-                        // 写盘异步化：拷一份内存态交给
-                        // 后台线程，退格键不必等落盘。
-                        schedule_user_dict_sync(
-                            user_dict.shared_clone(),
-                            path.clone(),
-                            self.user_db_tabledb,
-                        );
-                    }
                 }
+                self.persist_user_dict();
             }
         }
         self.learned_entries.clear();
@@ -1626,13 +1634,84 @@ impl Session {
 /// 用户词典补全候选首轮取多少条（参考实现首轮搜索上限 10）。
 const USER_COMPLETION_LIMIT: usize = 10;
 
-/// 用户词典后台刷盘：按键只更新内存，写盘交给合并写手，避免阻塞输入。
-static SYNC_DIRTY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static SYNC_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 用户词典的写线程：独占一个常开的 LevelDB，按投递顺序落盘。
+///
+/// 主线程只做「取走脏词条 + 投递」，不等 I/O；LevelDB 是单线程实现，
+/// 合并会阻塞写调用，放到这里就不会卡按键。
+struct UserDbWriter {
+    queue: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<dict::user_db::LevelDbUserDb>>,
+}
 
-/// 后台写手的句柄：`flush_user_dict` 要能等它退出，避免同进程两个 LevelDB 连接打架。
-static SYNC_WORKER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
-    std::sync::Mutex::new(None);
+impl UserDbWriter {
+    fn spawn(path: &std::path::Path) -> Option<Self> {
+        let mut db = dict::user_db::LevelDbUserDb::new(path);
+        if !db.open() {
+            return None;
+        }
+        let queue = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_queue = std::sync::Arc::clone(&queue);
+        let worker_stop = std::sync::Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            loop {
+                let batch: Vec<(String, String)> = {
+                    let mut queue = worker_queue.lock().expect("user db queue");
+                    std::mem::take(&mut *queue)
+                };
+                for (key, value) in batch {
+                    db.update(&key, &value);
+                }
+                if worker_stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    // 收尾：把退出前又投递进来的写完再走。
+                    let rest: Vec<(String, String)> = {
+                        let mut queue = worker_queue.lock().expect("user db queue");
+                        std::mem::take(&mut *queue)
+                    };
+                    if rest.is_empty() {
+                        return db;
+                    }
+                    for (key, value) in rest {
+                        db.update(&key, &value);
+                    }
+                    return db;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+        });
+        Some(Self {
+            queue,
+            stop,
+            handle: Some(handle),
+        })
+    }
+
+    fn push(&self, entries: Vec<(String, String)>) {
+        if entries.is_empty() {
+            return;
+        }
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.extend(entries);
+        }
+    }
+
+    /// 等写线程把队列写完并退出，返回它持有的库（由调用方决定是否关闭）。
+    fn shutdown(&mut self) -> Option<dict::user_db::LevelDbUserDb> {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.handle.take().and_then(|handle| handle.join().ok())
+    }
+}
+
+impl Drop for UserDbWriter {
+    fn drop(&mut self) {
+        // 会话被关掉时也要停线程并释放句柄，否则库一直被占着，
+        // 外部（设置程序）打不开。
+        if let Some(db) = self.shutdown() {
+            drop(db);
+        }
+    }
+}
 
 /// 文本后端的写盘：`db_class: tabledb` 直接覆盖写 TSV 文件。
 fn sync_tabledb(user_dict: &dict::user_dictionary::UserDictionary, path: &std::path::Path) -> bool {
@@ -1643,62 +1722,6 @@ fn sync_tabledb(user_dict: &dict::user_dictionary::UserDictionary, path: &std::p
         .unwrap_or("user");
     let text = user_dict.export_tsv(name);
     std::fs::write(path, text).is_ok()
-}
-
-fn schedule_user_dict_sync(
-    user_dict: dict::user_dictionary::UserDictionary,
-    path: std::path::PathBuf,
-    tabledb: bool,
-) {
-    use std::sync::atomic::Ordering;
-    SYNC_DIRTY.fetch_add(1, Ordering::SeqCst);
-    let mut worker = SYNC_WORKER.lock().expect("sync worker");
-    if worker.is_some() {
-        // 已经有写手在跑：它结束时会看到脏标记，自动补写一轮。
-        return;
-    }
-    let handle = std::thread::spawn(move || {
-        // LevelDB 开库要回放一次日志（几十万条用户词时是几百毫秒级），
-        // 所以整个写手只开一次、循环里复用它。之前每轮都新开一次，
-        // 打字时写手一直在开库，主线程就周期性卡住。
-        let mut db = if tabledb {
-            None
-        } else {
-            Some(dict::user_db::LevelDbUserDb::new(&path))
-        };
-        loop {
-            let target = SYNC_DIRTY.load(Ordering::SeqCst);
-            if tabledb {
-                sync_tabledb(&user_dict, &path);
-            } else if let Some(db) = db.as_mut() {
-                user_dict.sync_to_leveldb(db);
-            }
-            if SYNC_DIRTY.load(Ordering::SeqCst) == target {
-                SYNC_RUNNING.store(false, Ordering::SeqCst);
-                // 收尾前再确认一次：刚落地的写入可能又置脏了。
-                if SYNC_DIRTY.load(Ordering::SeqCst) == target {
-                    break;
-                }
-                SYNC_RUNNING.store(true, Ordering::SeqCst);
-            }
-            // 连续打字时脏标记一直在涨：睡一小会儿把一批写入并到一轮里，
-            // 不然写手会空转抢 CPU。
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-        // 写手退出后把自己从登记表里摘掉，下次写入重新拉起。
-        if let Ok(mut slot) = SYNC_WORKER.lock() {
-            *slot = None;
-        }
-    });
-    *worker = Some(handle);
-}
-
-/// 等后台写手彻底退出（如有），保证接下来可以独占 LevelDB 连接。
-fn wait_user_dict_sync() {
-    let handle = SYNC_WORKER.lock().expect("sync worker").take();
-    if let Some(handle) = handle {
-        let _ = handle.join();
-    }
 }
 
 /// 把 `patch:` 节点应用到配置；`/+`、`+key` 追加，其余覆盖。
@@ -1963,6 +1986,7 @@ impl XimeApi {
                 user_dict: None,
                 user_dict_enabled: true,
                 user_db_path: None,
+                user_db: None,
                 user_db_tabledb: false,
                 lua_translators: Vec::new(),
                 lua_filters: Vec::new(),
@@ -2259,19 +2283,18 @@ impl XimeApi {
     /// 正常情况下写盘由后台合并写手完成，按键不等 I/O；但「测试断言落盘结果」
     /// 和「进程退出前」需要确定性，所以留一个同步入口。
     pub fn flush_user_dict(&mut self, session_id: u64) -> bool {
-        // 先等后台写手退出：同一进程里两个 LevelDB 连接会抢 LOCK 文件。
-        wait_user_dict_sync();
         let Some(session) = self.session(session_id) else {
             return false;
         };
-        let (Some(user_dict), Some(path)) = (&mut session.user_dict, &session.user_db_path) else {
+        if session.user_dict.is_none() || session.user_db_path.is_none() {
             return false;
-        };
-        if session.user_db_tabledb {
-            return sync_tabledb(user_dict, path);
         }
-        let mut db = dict::user_db::LevelDbUserDb::new(path);
-        user_dict.sync_to_leveldb(&mut db);
+        session.persist_user_dict();
+        // 写完就关库：这个入口的用途是「让别的进程/句柄能独占打开」，
+        // 参考实现的 `UserDb::Close` 也是这个语义。下一次学习会重新开。
+        if let Some(mut writer) = session.user_db.take() {
+            writer.shutdown();
+        }
         true
     }
 

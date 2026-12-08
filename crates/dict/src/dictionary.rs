@@ -947,14 +947,36 @@ impl Dictionary {
         self.lookup_words_filtered(code, predictive, None)
     }
 
+    /// 带上限的查询：补全（`enable_completion`）时一个字母前缀能展开上千条，
+    /// 菜单只放得下前 100 条，多出来的既占 CPU 又被丢掉。
+    pub fn lookup_words_limited(
+        &self,
+        code: &str,
+        predictive: bool,
+        limit: usize,
+    ) -> Vec<DictEntry> {
+        self.lookup_words_filtered_limited(code, predictive, None, limit)
+    }
+
     pub fn lookup_words_filtered(
         &self,
         code: &str,
         predictive: bool,
         blacklist: Option<&BTreeSet<String>>,
     ) -> Vec<DictEntry> {
+        self.lookup_words_filtered_limited(code, predictive, blacklist, 0)
+    }
+
+    pub fn lookup_words_filtered_limited(
+        &self,
+        code: &str,
+        predictive: bool,
+        blacklist: Option<&BTreeSet<String>>,
+        limit: usize,
+    ) -> Vec<DictEntry> {
         let keys = if predictive {
-            self.prism.expand_search(code.as_bytes(), 1000)
+            self.prism
+                .expand_search(code.as_bytes(), if limit == 0 { 1000 } else { limit })
         } else {
             self.prism
                 .get_value(code.as_bytes())

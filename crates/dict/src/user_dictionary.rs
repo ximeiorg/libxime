@@ -197,6 +197,33 @@ impl UserDictionary {
     }
 
     /// 同步全部条目到 LevelDB userdb，并写入 `/tick` 元数据。
+    /// 取走自上次落盘以来改过的词条（`key -> 打包后的 value`）。
+    ///
+    /// 供后台写线程使用：主线程只负责取走并投递，不同步等 LevelDB。
+    pub fn take_dirty_entries(&self) -> Vec<(String, String)> {
+        let keys: Vec<String> = {
+            let mut dirty = self.dirty.lock().expect("user dictionary dirty");
+            std::mem::take(&mut *dirty).into_iter().collect()
+        };
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let entries = self.entries.lock().expect("user dictionary");
+        keys.into_iter()
+            .filter_map(|key| {
+                entries.get(&key).map(|entry| {
+                    let value = UserDbValue {
+                        commits: entry.commits,
+                        dee: entry.dee,
+                        tick: entry.tick,
+                    }
+                    .pack();
+                    (key, value)
+                })
+            })
+            .collect()
+    }
+
     pub fn sync_to_leveldb(&self, db: &mut crate::user_db::LevelDbUserDb) -> bool {
         if !db.loaded() && !db.open() {
             return false;
