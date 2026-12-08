@@ -605,7 +605,14 @@ fn build_prism(
     }
     let mut script = Script::new();
     for syllable in syllabary {
-        script.add_syllable(syllable);
+        if script.add_syllable(syllable) {
+            // 记下音节 id：运算规则派生出的新串（如缩写 `w`）要靠它回指音节。
+            if let Some(items) = script.get_mut(syllable) {
+                for item in items {
+                    item.syllable_id = ids.get(item.str.as_str()).copied().unwrap_or(-1);
+                }
+            }
+        }
     }
     if !projection.apply_script(&mut script) || script.is_empty() {
         return identity();
@@ -614,7 +621,11 @@ fn build_prism(
     for (key, items) in script.iter() {
         let mut specs = Vec::with_capacity(items.len());
         for spelling in items {
-            let Some(&syllable_id) = ids.get(spelling.str.as_str()) else {
+            let syllable_id = if spelling.syllable_id >= 0 {
+                spelling.syllable_id
+            } else if let Some(&id) = ids.get(spelling.str.as_str()) {
+                id
+            } else {
                 continue;
             };
             let mut type_code = spelling.properties.r#type as i32;
@@ -937,6 +948,33 @@ impl Dictionary {
 
     pub fn loaded(&self) -> bool {
         true
+    }
+
+    /// 按音节切分查词：`wq` 这类「缩写串」不是任何单个音节的前缀，
+    /// 平铺的前缀搜索找不到，必须切成 `w` + `q` 再按码查（参考实现
+    /// `Syllabifier::BuildSyllableGraph` + `Dictionary::Lookup` 那条路）。
+    pub fn lookup_segmented(
+        &self,
+        input: &str,
+        delimiters: &str,
+        enable_completion: bool,
+        strict_spelling: bool,
+    ) -> Vec<DictEntry> {
+        let mut syllabifier =
+            algo::syllabifier::Syllabifier::with_options(delimiters, enable_completion, strict_spelling, None);
+        let mut graph = SyllableGraph::default();
+        if syllabifier.build_syllable_graph(input, self.prism(), &mut graph) == 0 {
+            return Vec::new();
+        }
+        let Some(result) = self.lookup(&graph, 0, None) else {
+            return Vec::new();
+        };
+        let mut groups: Vec<_> = result.into_iter().collect();
+        groups.sort_by_key(|(end, _)| std::cmp::Reverse(*end));
+        groups
+            .into_iter()
+            .flat_map(|(_, entries)| entries)
+            .collect()
     }
 
     pub fn prism(&self) -> &Prism<'static> {

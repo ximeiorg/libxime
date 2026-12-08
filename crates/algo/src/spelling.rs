@@ -63,6 +63,11 @@ impl SpellingProperties {
 pub struct Spelling {
     pub str: String,
     pub properties: SpellingProperties,
+    /// 这个拼写来自哪个音节（`-1` 表示未知）。
+    ///
+    /// 运算规则会派生新串（`derive`/`abbrev`），串本身不再是音节名；
+    /// 棱柱要靠这个 id 把派生拼写映射回音节，否则缩写（`wq`）会被丢掉。
+    pub syllable_id: i32,
 }
 
 impl Spelling {
@@ -70,6 +75,7 @@ impl Spelling {
         Self {
             str: s.into(),
             properties: SpellingProperties::default(),
+            syllable_id: -1,
         }
     }
 }

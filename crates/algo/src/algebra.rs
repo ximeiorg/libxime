@@ -52,6 +52,11 @@ impl Script {
         self.map.is_empty()
     }
 
+    /// 按音节名取到它的拼写列表（可变），用于回填音节 id。
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Vec<Spelling>> {
+        self.map.get_mut(key)
+    }
+
     pub fn get(&self, key: &str) -> Option<&Vec<Spelling>> {
         self.map.get(key)
     }

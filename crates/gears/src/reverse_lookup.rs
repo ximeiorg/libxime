@@ -110,12 +110,23 @@ impl ReverseLookup {
             .strip_suffix(&self.suffix)
             .unwrap_or(input);
         let mut out: Vec<CandidatePtr> = Vec::new();
-        for entry in self
-            .dictionary
-            .lookup_words(code, self.enable_completion)
-            .into_iter()
-            .take(100)
-        {
+        // 平铺前缀搜索 + 按音节切分两条路都要走：`wq`（wan quan 的首字母缩写）
+        // 不是任何单个音节的前缀，前缀搜索命中不了；而 `fggg` 这种四音节缩写
+        // 只有切分那条路能查到。参考实现的棱柱里两者都能命中，这里合并去重。
+        let mut entries = self.dictionary.lookup_words(code, self.enable_completion);
+        if self.enable_completion {
+            let mut seen: std::collections::BTreeSet<String> =
+                entries.iter().map(|entry| entry.text.clone()).collect();
+            for entry in self
+                .dictionary
+                .lookup_segmented(code, "", self.enable_completion, false)
+            {
+                if seen.insert(entry.text.clone()) {
+                    entries.push(entry);
+                }
+            }
+        }
+        for entry in entries.into_iter().take(100) {
             let comment = self
                 .reverse
                 .lookup(&entry.text)

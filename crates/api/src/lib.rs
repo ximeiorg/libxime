@@ -1631,6 +1631,23 @@ impl Session {
     }
 }
 
+/// 编译产物格式版本。
+///
+/// 改动码表/棱柱的编译逻辑（词条取舍、权重、排序、编码展开）时**必须**加一，
+/// 否则老用户的 `build/` 产物会一直被当成有效，候选和参考实现对不上。
+pub const COMPILE_FORMAT: u32 = 4;
+
+/// 记录 [`COMPILE_FORMAT`] 的文件名（放在 `build/` 下）。
+pub const COMPILE_FORMAT_FILE: &str = ".libxime-format";
+
+/// 现有产物是不是当前格式编出来的。
+pub fn compile_format_matches(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("build").join(COMPILE_FORMAT_FILE))
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        == Some(COMPILE_FORMAT)
+}
+
 /// 用户词典补全候选首轮取多少条（参考实现首轮搜索上限 10）。
 const USER_COMPLETION_LIMIT: usize = 10;
 
@@ -3542,13 +3559,29 @@ impl XimeApi {
                 compiled = true;
                 continue;
             }
-            let schema_checksum = dict::dictionary::checksum_file(checksum_source).unwrap_or(0);
+            // 依赖词典（`schema/dependencies`，例如五笔方案依赖拼音）必须用它
+            // **自己的** schema 来编棱柱：棱柱的拼写规则来自 `speller/algebra`，
+            // 用宿主方案的规则编出来，`wq`→`完全`（拼音首字母缩写）这类匹配就没了。
+            // 参考实现的棱柱按词典名落地，谁编都只按该词典对应的方案。
+            let own_schema = data_dir.join(format!("{dictionary}.schema.yaml"));
+            let dict_config = if own_schema.is_file() && own_schema != schema_path {
+                Self::load_schema_config(&own_schema).unwrap_or_else(|_| config.clone())
+            } else {
+                config.clone()
+            };
+            let dict_checksum_source = if own_schema.is_file() && own_schema != schema_path {
+                own_schema.as_path()
+            } else {
+                checksum_source
+            };
+            let schema_checksum =
+                dict::dictionary::checksum_file(dict_checksum_source).unwrap_or(0);
             DictCompiler::compile_with_schema_checksum(
                 &[dict_yaml],
                 &table,
                 &prism,
                 &char_codes,
-                Some(&config),
+                Some(&dict_config),
                 schema_checksum,
             )?;
             compiled = true;
@@ -3603,6 +3636,28 @@ impl XimeApi {
         std::fs::create_dir_all(dir)?;
         let build_dir = dir.join("build");
         std::fs::create_dir_all(&build_dir)?;
+
+        // 编译产物格式版本不一致时先清掉旧产物：引擎升级改了编译逻辑后，
+        // 旧的 `*.table.bin` 用 mtime 判断「还在有效期内」，会一直不重建，
+        // 表现为「某些编码的候选和参考实现不一致」。
+        let format_file = build_dir.join(COMPILE_FORMAT_FILE);
+        let current = std::fs::read_to_string(&format_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok());
+        if current != Some(COMPILE_FORMAT) {
+            if let Ok(entries) = std::fs::read_dir(&build_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.ends_with(".table.bin")
+                        || name.ends_with(".prism.bin")
+                        || name.ends_with(".reverse.bin")
+                    {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+            let _ = std::fs::write(&format_file, format!("{COMPILE_FORMAT}\n"));
+        }
         if let Some(default_yaml) = patched_preset(dir, "default") {
             std::fs::write(build_dir.join("default.yaml"), default_yaml)?;
         }
