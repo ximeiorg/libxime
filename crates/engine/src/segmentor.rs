@@ -5,7 +5,7 @@ use crate::engine::Engine;
 use crate::segmentation::{Segment, SegmentStatus, Segmentation};
 use crate::ticket::Ticket;
 
-pub trait Segmentor {
+pub trait Segmentor: Send {
     fn proceed(&mut self, segmentation: &mut Segmentation, context: &Context) -> bool;
 }
 

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use engine::candidate::{CandidatePtr, SimpleCandidate};
@@ -30,6 +31,11 @@ impl LuaFilter {
             tags: Vec::new(),
             tags_match,
         }
+    }
+
+    /// 组件模块名。
+    pub fn module_name(&self) -> &str {
+        &self.module
     }
 
     /// 为空表示匹配所有段。
@@ -141,6 +147,187 @@ impl LuaFilter {
             }
         }
         Box::new(result)
+    }
+
+    /// 惰性版本：上游候选按需拉取，Lua 协程只在菜单需要候选时推进。
+    pub fn apply_lazy_with_segments(
+        &mut self,
+        source: Box<dyn Translation>,
+        input_text: &str,
+        segments: &[engine::segmentation::Segment],
+    ) -> Box<dyn Translation> {
+        if !self.matches_segments(segments) {
+            return source;
+        }
+        let id = match self.runtime.lock() {
+            Ok(runtime) => match runtime.filter_begin(&self.module, input_text) {
+                Ok(id) => id,
+                Err(error) => {
+                    eprintln!(
+                        "lua filter {} error: {}",
+                        self.module,
+                        runtime.error_text(&error)
+                    );
+                    return source;
+                }
+            },
+            Err(_) => return source,
+        };
+        Box::new(LuaFilterTranslation {
+            runtime: self.runtime.clone(),
+            module: self.module.clone(),
+            id,
+            source: Some(source),
+            buffer: VecDeque::new(),
+            finished: false,
+            error_logged: false,
+        })
+    }
+}
+
+fn to_candidate(item: LuaCandidate) -> CandidatePtr {
+    Arc::new(
+        SimpleCandidate::new(
+            if item.kind.is_empty() {
+                "Simple"
+            } else {
+                &item.kind
+            },
+            item.start.max(0) as usize,
+            item.end.max(0) as usize,
+            item.text,
+        )
+        .with_comment(item.comment)
+        .with_quality(item.quality),
+    )
+}
+
+/// 把 Lua 过滤协程包装成候选流。
+struct LuaFilterTranslation {
+    runtime: Arc<std::sync::Mutex<LuaRuntime>>,
+    module: String,
+    id: i64,
+    source: Option<Box<dyn Translation>>,
+    buffer: VecDeque<CandidatePtr>,
+    finished: bool,
+    error_logged: bool,
+}
+
+impl LuaFilterTranslation {
+    fn pull_source(&mut self, max: usize) -> (Vec<LuaCandidate>, bool) {
+        let mut chunk = Vec::new();
+        if let Some(source) = self.source.as_mut() {
+            // 批量向上游要：上游也是惰性过滤器时，这一次请求只跨一次解释器。
+            let mut candidates = Vec::new();
+            source.pull(&mut candidates, max.min(4096));
+            chunk.reserve(candidates.len());
+            for candidate in candidates {
+                chunk.push(LuaCandidate {
+                    text: candidate.text().to_string(),
+                    comment: candidate.comment(),
+                    kind: candidate.candidate_type().to_string(),
+                    start: candidate.start() as i64,
+                    end: candidate.end() as i64,
+                    quality: candidate.quality(),
+                });
+            }
+        }
+        let eof = match self.source.as_ref() {
+            Some(source) => source.exhausted(),
+            None => true,
+        };
+        (chunk, eof)
+    }
+
+    fn fill(&mut self, want: usize) {
+        while self.buffer.len() < want && !self.finished {
+            let trace = std::env::var_os("XIME_LUA_TRACE").is_some();
+            let need = want - self.buffer.len();
+            let started = std::time::Instant::now();
+            let (chunk, eof) = self.pull_source(need);
+            let inputs = chunk.len();
+            let step = match self.runtime.lock() {
+                Ok(runtime) => runtime.filter_step(self.id, need, &chunk, eof),
+                Err(_) => {
+                    self.finished = true;
+                    break;
+                }
+            };
+            let out = step.output.len();
+            for item in step.output {
+                self.buffer.push_back(to_candidate(item));
+            }
+            if trace {
+                eprintln!(
+                    "[fill] {} need={} inputs={} out={} eof={} took={}us",
+                    self.module,
+                    need,
+                    inputs,
+                    out,
+                    eof,
+                    started.elapsed().as_micros()
+                );
+            }
+            if let Some(error) = step.error {
+                if !self.error_logged {
+                    eprintln!("lua filter {} error: {}", self.module, error);
+                    self.error_logged = true;
+                }
+                // 出错时保留上游剩余候选，不能把候选清空。
+                let (rest, _) = self.pull_source(usize::MAX);
+                for item in rest {
+                    self.buffer.push_back(to_candidate(item));
+                }
+                self.finished = true;
+                break;
+            }
+            if step.done {
+                self.finished = true;
+                break;
+            }
+        }
+    }
+}
+
+impl Translation for LuaFilterTranslation {
+    fn next(&mut self) -> bool {
+        if self.buffer.is_empty() {
+            self.fill(1);
+        }
+        self.buffer.pop_front().is_some()
+    }
+
+    fn pull(&mut self, out: &mut Vec<CandidatePtr>, count: usize) {
+        if self.buffer.len() < count {
+            self.fill(count);
+        }
+        let take = count.min(self.buffer.len());
+        out.extend(self.buffer.drain(..take));
+    }
+
+    fn peek(&mut self) -> Option<CandidatePtr> {
+        if self.buffer.is_empty() {
+            self.fill(1);
+        }
+        self.buffer.front().cloned()
+    }
+
+    fn exhausted(&self) -> bool {
+        self.buffer.is_empty() && self.finished
+    }
+
+    fn set_exhausted(&mut self, exhausted: bool) {
+        if exhausted {
+            self.finished = true;
+        }
+    }
+}
+
+impl Drop for LuaFilterTranslation {
+    fn drop(&mut self) {
+        if let Ok(runtime) = self.runtime.try_lock() {
+            runtime.filter_release(self.id);
+        }
     }
 }
 

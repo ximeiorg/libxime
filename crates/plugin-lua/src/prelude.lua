@@ -1,5 +1,68 @@
 yield = coroutine.yield
 
+-- 集合：对应参考实现运行时注册的全局 `Set`（`+` 并、`-` 差、`*` 交、
+-- `:empty()` 判空）。方案脚本用它拼 `segment.tags`，缺了这个全局会直接报错。
+local set_mt = {}
+set_mt.__index = function(set, key)
+  if key == "empty" then
+    return function(self)
+      return next(self) == nil
+    end
+  end
+  return nil
+end
+
+local function make_set(list)
+  local set = {}
+  if type(list) == "table" then
+    -- 两种写法都收：`{ "a", "b" }`（列表）和 `{ ["a"] = true }`（集合）。
+    for key, value in pairs(list) do
+      if type(key) == "number" then
+        set[value] = true
+      else
+        set[key] = true
+      end
+    end
+  end
+  return setmetatable(set, set_mt)
+end
+
+function Set(values)
+  return make_set(values)
+end
+
+set_mt.__add = function(left, right)
+  local out = make_set()
+  for key in pairs(left) do out[key] = true end
+  for key in pairs(right) do out[key] = true end
+  return out
+end
+
+set_mt.__sub = function(left, right)
+  local out = make_set()
+  for key in pairs(left) do
+    if right[key] == nil then out[key] = true end
+  end
+  return out
+end
+
+set_mt.__mul = function(left, right)
+  local out = make_set()
+  for key in pairs(left) do
+    if right[key] ~= nil then out[key] = true end
+  end
+  return out
+end
+
+-- 方案脚本里也常直接写 `{ "a", "b" }` 形式的 tags：统一转成集合。
+function __xime_tag_set(tags)
+  if type(tags) == "table" then
+    if getmetatable(tags) == set_mt then return tags end
+    return make_set(tags)
+  end
+  return make_set()
+end
+
 local cand_mt = {}
 cand_mt.__index = cand_mt
 __xime_candidate_mt = cand_mt
@@ -839,7 +902,7 @@ function __xime_make_segmentation(input_text)
   function seg:pop_back() table.remove(self.segments) end
   function seg:add_segment(start, end_, tags)
     table.insert(self.segments, { start = start or 0, _end = end_ or #self.input,
-      tags = tags or {} })
+      tags = __xime_tag_set(tags) })
   end
   function seg:reset_input(text) self.input = text; self.segments = {} end
   function seg:get_current_start_position() return 0 end
@@ -939,7 +1002,7 @@ end
 
 function __xime_make_env(input_text)
   local seg = { start = 0, _start = 0, _end = #input_text, length = #input_text,
-    tags = {}, status = "kGuess" }
+    tags = Set(), status = "kGuess" }
   function seg:has_tag(tag) return self.tags[tag] == true end
   function seg:get_selected_candidate() return nil end
   local comp = { input = input_text, segments = { seg }, cursor = #input_text }
@@ -1101,8 +1164,7 @@ function __xime_update_context(env, input_text)
   comp.cursor = #input_text
   local segments = {}
   for _, source in ipairs(__xime_engine_segments or {}) do
-    local tags = {}
-    for _, tag in ipairs(source.tags or {}) do tags[tag] = true end
+    local tags = __xime_tag_set(source.tags)
     segments[#segments + 1] = {
       start = source.start, _start = source.start, _end = source._end,
       length = source._end - source.start, tags = tags, status = "kGuess",
@@ -1110,7 +1172,7 @@ function __xime_update_context(env, input_text)
   end
   if #segments == 0 then
     segments[1] = { start = 0, _start = 0, _end = #input_text,
-      length = #input_text, tags = {}, status = "kGuess" }
+      length = #input_text, tags = Set(), status = "kGuess" }
   end
   for _, segment in ipairs(segments) do
     function segment:has_tag(tag) return self.tags[tag] == true end
@@ -1297,4 +1359,155 @@ function __xime_run_filter(module, input, input_text)
   end
   if not ok then error(value) end
   return __xime_encode(out)
+end
+
+-- 流式过滤器。过滤链只在菜单真正需要候选时才推进，所以把 Lua 协程挂起在
+-- 表里，由 Rust 按需分批喂入上一级的候选。
+local FILTER_NEED_INPUT = {}
+
+__xime_pending_filters = {}
+__xime_next_filter_id = 1
+
+function __xime_translation_stream()
+  local t = { candidates = {}, index = 0, input_done = false }
+  local function ensure(index)
+    while t.candidates[index] == nil do
+      if t.input_done then return false end
+      coroutine.yield(FILTER_NEED_INPUT)
+    end
+    return true
+  end
+  function t:iter()
+    local i = 0
+    return function()
+      i = i + 1
+      if not ensure(i) then return nil end
+      return __xime_candidate(t.candidates[i])
+    end
+  end
+  function t:get()
+    if not ensure(self.index + 1) then return nil end
+    return __xime_candidate(t.candidates[self.index + 1])
+  end
+  function t:peek()
+    return self:get()
+  end
+  function t:next()
+    self.index = self.index + 1
+  end
+  function t:exhausted()
+    if t.candidates[self.index + 1] ~= nil then return false end
+    return not ensure(self.index + 1)
+  end
+  function t:empty()
+    if t.candidates[1] ~= nil then return false end
+    return not ensure(1)
+  end
+  function t:set_exhausted(value)
+    if value then self.index = #t.candidates end
+  end
+  function t:compare(other)
+    local a = self:get()
+    local b = other and other:get() or nil
+    if not a then return b and 1 or 0 end
+    if not b then return -1 end
+    if (a.quality or 0) > (b.quality or 0) then return -1 end
+    if (a.quality or 0) < (b.quality or 0) then return 1 end
+    return 0
+  end
+  return t
+end
+
+function __xime_filter_begin(module, input_text)
+  local module_name, mode, sub = __xime_component(module)
+  local mod = __xime_resolve(module_name)
+  local func = __xime_component_func(mod, mode, "filter", sub)
+  if type(func) ~= "function" then
+    error("lua filter " .. module .. " has no func/filter")
+  end
+  local env = __xime_envs[module] or __xime_make_env(input_text)
+  __xime_update_context(env, input_text)
+  local translation = __xime_translation_stream()
+  local co = coroutine.create(func)
+  local id = __xime_next_filter_id
+  __xime_next_filter_id = id + 1
+  local ok, value = coroutine.resume(co, translation, env)
+  if not ok then
+    __xime_pending_filters[id] = { done = true, error = tostring(value) }
+    return tostring(id)
+  end
+  __xime_pending_filters[id] = {
+    co = co,
+    value = value,
+    translation = translation,
+    candidates = translation.candidates,
+    done = coroutine.status(co) == "dead",
+    input_done = false,
+  }
+  return tostring(id)
+end
+
+function __xime_filter_release(id)
+  __xime_pending_filters[id] = nil
+end
+
+function __xime_filter_clear()
+  __xime_pending_filters = {}
+end
+
+-- 返回「已产出的候选」和状态：I=还需要输入，C=还有候选，D=结束，E=出错。
+-- 候选按「text, comment, type, start, _end, quality」六元组平铺在可变参数里，
+-- 避免每次推进都重新编译一段 Lua 源码。
+function __xime_filter_step(id, want, eof, ...)
+  local state = __xime_pending_filters[id]
+  if not state then return "", "E" end
+  local args = { ... }
+  local appended = 0
+  for i = 1, #args, 6 do
+    state.candidates[#state.candidates + 1] = {
+      text = args[i],
+      comment = args[i + 1],
+      type = args[i + 2],
+      start = args[i + 3],
+      _end = args[i + 4],
+      quality = args[i + 5],
+    }
+    appended = appended + 1
+  end
+  if appended == 0 and eof then
+    state.input_done = true
+    -- 流对象自己也有 input_done：不置位的话 iter 会一直 yield 要输入。
+    if state.translation then state.translation.input_done = true end
+  end
+  local out = {}
+  while #out < want do
+    if state.done or coroutine.status(state.co) == "dead" then
+      state.done = true
+      break
+    end
+    local value = state.value
+    state.value = nil
+    if value == FILTER_NEED_INPUT then
+      if not state.input_done and appended == 0 then
+        state.value = FILTER_NEED_INPUT
+        return __xime_encode(out), "I"
+      end
+      -- 这一批已经喂进去了，再要候选就得回头向 Rust 要，否则原地空转。
+      appended = 0
+    elseif value ~= nil then
+      out[#out + 1] = value
+    end
+    local ok, next_value = coroutine.resume(state.co)
+    if not ok then
+      state.error = tostring(next_value)
+      break
+    end
+    state.value = next_value
+  end
+  if state.error then
+    local message = state.error
+    __xime_pending_filters[id] = nil
+    return __xime_encode(out), "E" .. message
+  end
+  return __xime_encode(out), state.done and "D" or "C"
 end

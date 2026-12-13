@@ -328,3 +328,20 @@ fn best_effort_resolution() {
         Some("excited")
     );
 }
+
+#[test]
+fn slash_prefixed_map_keys_stay_literal() {
+    // `punctuator/symbols` 的分类键是字面量（`/fh`、`/1`）：按 `/` 拆路径会被
+    // 写成 `fh`、`1`，于是按数字键会冒出符号候选。
+    let sources = std::collections::HashMap::from([(
+        "literal_slash",
+        "punctuator:\n  symbols:\n    '/fh': [\"©\", \"®\"]\n    '/1': [\"一\", \"壹\"]\n",
+    )]);
+    let loader = |resource: &str| sources.get(resource).map(|text| text.to_string());
+    let mut compiler = ConfigCompiler::new(&loader);
+    let config = compiler.compile("literal_slash").expect("compile");
+    let symbols = config.get_map("punctuator/symbols").expect("symbols map");
+    assert!(symbols.get("/fh").is_some(), "以斜杠开头的键必须原样保留");
+    assert!(symbols.get("/1").is_some());
+    assert!(symbols.get("fh").is_none(), "不能把 / 拆成路径");
+}

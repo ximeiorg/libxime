@@ -15,6 +15,25 @@ pub trait Translation: Send {
     fn exhausted(&self) -> bool;
     fn set_exhausted(&mut self, exhausted: bool);
 
+    /// 批量抽取至多 `count` 个候选。
+    ///
+    /// 默认逐个 `peek`/`next`；惰性实现的过滤器用一次调用备好一批，避免
+    /// 每要一个候选就跨一次解释器。
+    fn pull(&mut self, out: &mut Vec<CandidatePtr>, count: usize) {
+        for _ in 0..count {
+            if self.exhausted() {
+                break;
+            }
+            let Some(candidate) = self.peek() else {
+                break;
+            };
+            out.push(candidate);
+            if !self.next() {
+                break;
+            }
+        }
+    }
+
     /// 默认比较规则：保持一致。
     fn compare(&mut self, other: Option<&mut dyn Translation>, _previous: &[CandidatePtr]) -> i32 {
         let Some(other) = other else {
@@ -259,6 +278,32 @@ impl Translation for MergedTranslation {
         }
         self.elect();
         !self.exhausted
+    }
+
+    /// 只有一条候选流时直接透传：这是常态（整条过滤链就是一条），
+    /// 逐条走选举会让每层过滤器每次只产出一个候选。
+    fn pull(&mut self, out: &mut Vec<CandidatePtr>, count: usize) {
+        if self.translations.len() != 1 {
+            for _ in 0..count {
+                if self.exhausted {
+                    break;
+                }
+                let Some(candidate) = self.peek() else {
+                    break;
+                };
+                out.push(candidate);
+                if !self.next() {
+                    break;
+                }
+            }
+            return;
+        }
+        let translation = &mut self.translations[0];
+        translation.pull(out, count);
+        if translation.exhausted() {
+            self.translations.clear();
+            self.exhausted = true;
+        }
     }
 
     fn peek(&mut self) -> Option<CandidatePtr> {

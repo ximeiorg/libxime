@@ -290,9 +290,20 @@ impl Session {
     }
 
     /// 组合串的显示文本：已选段用候选文本，未选定段用原始输入，末尾附提示符。
-    pub(crate) fn preedit_text(&self) -> String {
+    pub(crate) fn preedit_text(&mut self) -> String {
         let input = self.engine.context().input().to_string();
         let caret = self.engine.context().caret_pos();
+        // 标点段的候选挂在组合区菜单上（段本身不带菜单）：取选中项作为显示文本，
+        // 与参考实现一致——按 `>` 时组合串显示的是 `》`，而不是原始按键。
+        let punct_selected = {
+            let highlighted = self.engine.context().highlighted_index();
+            self.engine
+                .context_mut()
+                .menu_mut()
+                .and_then(|menu| menu.get_candidate_at(highlighted))
+                .filter(|candidate| candidate.genuine_type() == "punct")
+                .map(|candidate| candidate.text().to_string())
+        };
         let composition = self.engine.context().composition();
         let segments = composition.segments();
         if segments.is_empty() {
@@ -319,6 +330,11 @@ impl Session {
                         } else {
                             text.push_str(&preedit);
                         }
+                    } else if segment.has_tag("punct")
+                        && segment.end == segment.start + 1
+                        && let Some(selected) = &punct_selected
+                    {
+                        text.push_str(selected);
                     } else if let Some(slice) = input.get(segment.start..segment.end) {
                         text.push_str(slice);
                     }

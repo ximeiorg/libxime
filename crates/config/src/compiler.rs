@@ -59,6 +59,26 @@ impl<'a> ConfigCompiler<'a> {
         Ok(Config::from_root(item))
     }
 
+    /// 编译方案配置：`menu`、`navigator`、`selector` 三段以 `default` 为基底。
+    ///
+    /// 参考实现在编译 `.schema` 资源时统一把这三段 include 进来，方案自己写的
+    /// 字面量再盖在基底上（`menu/page_size` 就是这么来的）。
+    pub fn compile_schema(&mut self, resource_id: &str) -> Result<Config, ConfigError> {
+        let mut config = self.compile(resource_id)?;
+        for section in ["menu", "navigator", "selector"] {
+            let Some(mut base) =
+                self.resolve_reference(resource_id, &format!("default:/{section}"))
+            else {
+                continue;
+            };
+            if let Some(current) = config.get_item(section) {
+                overlay_tree(&mut base, current);
+            }
+            config.set_item(section, base);
+        }
+        Ok(config)
+    }
+
     fn ensure_raw(&mut self, resource_id: &str) -> bool {
         if self.raw.contains_key(resource_id) {
             return true;
@@ -205,9 +225,10 @@ impl<'a> ConfigCompiler<'a> {
         }
 
         for (key, raw) in literals {
-            // 节点上的字面量键不是路径：标点表里的 `/`、`=`、`$` 这些单字符键
-            // 一旦按 `/` 拆路径，整张映射就会被写坏（表现成序列）。
-            if key.chars().count() == 1 {
+            // 节点上的字面量键不是路径：标点表里的 `/`、`=`、`$` 这些单字符键，
+            // 以及 `punctuator/symbols` 的 `/fh`、`/1` 这类分类键，一旦按 `/`
+            // 拆路径就会被写坏（`/1` 变成 `1`，按数字键会冒出一堆符号候选）。
+            if key.starts_with('/') || key.chars().count() == 1 {
                 let compiled = self.compile_item(&raw, resource_id, &format!("{path}/{key}"));
                 merge_literal(&mut base, &key, compiled);
             } else if has_include {

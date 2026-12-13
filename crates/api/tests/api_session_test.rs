@@ -4742,9 +4742,11 @@ fn punctuator_alternates_consecutive_presses() {
     let dir = std::env::temp_dir().join(format!("xime-punct-alt-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // 标点候选由分段 + 翻译流程产出：列表定义的第 N 次按键只移动选中项
+    // （参考实现 `AlternatePunct`），候选顺序不变。
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\npunctuator:\n  half_shape:\n    \",\": [\"，\", \"、\"]\n",
+        "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - punct_segmentor\n  translators:\n    - punct_translator\npunctuator:\n  half_shape:\n    \",\": [\"，\", \"、\"]\n",
     )
     .unwrap();
     let mut api = api::XimeApi::new();
@@ -4755,12 +4757,49 @@ fn punctuator_alternates_consecutive_presses() {
     let context = api.get_context(id).unwrap();
     assert!(context.has_menu);
     assert_eq!(context.candidates, vec!["，".to_string(), "、".to_string()]);
-    // 再按一次同键，候选轮转，首个候选变为下一个符号。
+    assert_eq!(context.composition, ",");
+    // 再按一次同键：选中项前进一个，候选顺序不变。
     assert!(api.process_key(id, u32::from(b','), 0));
     let context = api.get_context(id).unwrap();
-    assert_eq!(context.candidates.first().map(String::as_str), Some("、"));
-    assert!(api.select_candidate(id, 0));
+    assert_eq!(context.candidates, vec!["，".to_string(), "、".to_string()]);
+    assert_eq!(context.highlighted_candidate, 1);
+    // 空格确认选中的那个符号。
+    assert!(api.process_key(id, u32::from(b' '), 0));
     assert_eq!(api.get_context(id).unwrap().committed_text, "、");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn shifted_symbol_shows_punct_composition_and_commits_selection() {
+    let dir = std::env::temp_dir().join(format!("xime-punct-shift-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Shift+`.` 送进来的是符号键码 `>`：候选列表要进组合区，应用里才有组合串
+    // 与候选窗；再按一次换选中项，空格上屏选中的符号。
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - punct_segmentor\n  translators:\n    - punct_translator\npunctuator:\n  half_shape:\n    \">\": [\"》\", \"〉\"]\n",
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    const SHIFT: i32 = 1;
+    assert!(api.process_key(id, u32::from(b'>'), SHIFT));
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.composition, ">");
+    assert_eq!(context.preedit, "》");
+    assert!(context.has_menu);
+    assert_eq!(context.candidates, vec!["》".to_string(), "〉".to_string()]);
+    // 再按一次：选中项前进，候选顺序不变。
+    assert!(api.process_key(id, u32::from(b'>'), SHIFT));
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.highlighted_candidate, 1);
+    assert_eq!(context.preedit, "〉");
+    // 空格上屏选中的那个。
+    assert!(api.process_key(id, u32::from(b' '), 0));
+    assert_eq!(api.get_context(id).unwrap().committed_text, "〉");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -5627,5 +5666,60 @@ fn space_selection_keeps_first_candidate_on_next_input() {
         after, before,
         "上屏第一候选后，再输入同一编码候选变了：before={before:?} after={after:?}"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 翻页要真的换一页候选，并且高亮在页内保持同一相对位置；
+/// 空格确认的是高亮项，不是永远第一条。
+#[test]
+fn page_down_advances_page_and_confirm_uses_highlight() {
+    let dir = std::env::temp_dir().join(format!("xime-paging-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nmenu:\n  page_size: 2\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    // 同码四条、权重递减，顺序稳定：一 > 二 > 三 > 四。
+    let body = "---\nname: test\nversion: \"1\"\nsort: original\n...\n一\tni\t40\n二\tni\t30\n三\tni\t20\n四\tni\t10\n";
+    std::fs::write(dir.join("test.dict.yaml"), body).unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dir.join("test.dict.yaml")],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+
+    let first = api.get_context(id).unwrap();
+    assert_eq!(first.candidates, vec!["一".to_string(), "二".to_string()]);
+
+    // 页内高亮移到第 2 个，再翻页：下一页的页内高亮仍应停在第 2 个。
+    assert!(api.highlight_candidate(id, 1));
+    assert!(api.page_down(id), "page_down 失败");
+    let second = api.get_context(id).unwrap();
+    assert_eq!(
+        second.candidates,
+        vec!["三".to_string(), "四".to_string()],
+        "翻页后候选没有换页"
+    );
+    assert_eq!(second.highlighted_candidate, 1, "高亮没有跟随翻页");
+
+    // 往回翻页回到第一页，高亮也回到页内同一位置。
+    assert!(api.page_up(id), "page_up 失败");
+    let back = api.get_context(id).unwrap();
+    assert_eq!(back.candidates, vec!["一".to_string(), "二".to_string()]);
+    assert_eq!(back.highlighted_candidate, 1, "回翻后高亮没有跟随");
+
+    // 再翻过去，空格确认高亮项（四），而不是第一条（三）。
+    assert!(api.page_down(id), "再次 page_down 失败");
+    assert!(api.process_key(id, 0x20, 0));
+    assert_eq!(api.get_context(id).unwrap().committed_text, "四");
     let _ = std::fs::remove_dir_all(dir);
 }

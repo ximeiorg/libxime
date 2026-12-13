@@ -1,15 +1,29 @@
 //! Translator/echo_translator 的最小实现
 
 use crate::candidate::{CandidatePtr, SimpleCandidate};
+use crate::context::Context;
 use crate::segmentation::Segmentation;
 use crate::translation::{FifoTranslation, Translation};
 
-pub trait Translator {
+pub trait Translator: Send {
     fn translate(
         &mut self,
         input: &str,
         segmentation: &Segmentation,
     ) -> Option<Box<dyn Translation>>;
+
+    /// 带上下文的翻译入口。
+    ///
+    /// 需要读方案开关的翻译器（标点要按 `full_shape` 换全/半角表）覆盖这个
+    /// 方法；默认忽略上下文，行为与 [`Translator::translate`] 相同。
+    fn translate_in(
+        &mut self,
+        input: &str,
+        segmentation: &Segmentation,
+        _context: &Context,
+    ) -> Option<Box<dyn Translation>> {
+        self.translate(input, segmentation)
+    }
 }
 
 /// 把每个输入段原样作为候选。

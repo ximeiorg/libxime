@@ -41,8 +41,10 @@ pub struct Engine {
     post_processor_instances: Vec<Option<Box<dyn Processor>>>,
     segmentor_factories: BTreeMap<String, SegmentorFactory>,
     segmentors: Vec<ProcessorSpec>,
+    segmentor_instances: Vec<Option<Box<dyn Segmentor>>>,
     translator_factories: BTreeMap<String, TranslatorFactory>,
     translators: Vec<ProcessorSpec>,
+    translator_instances: Vec<Option<Box<dyn Translator>>>,
     filter_factories: BTreeMap<String, FilterFactory>,
     filters: Vec<ProcessorSpec>,
 }
@@ -59,8 +61,10 @@ impl Default for Engine {
             post_processor_instances: Vec::new(),
             segmentor_factories: BTreeMap::new(),
             segmentors: Vec::new(),
+            segmentor_instances: Vec::new(),
             translator_factories: BTreeMap::new(),
             translators: Vec::new(),
+            translator_instances: Vec::new(),
             filter_factories: BTreeMap::new(),
             filters: Vec::new(),
         }
@@ -161,26 +165,40 @@ impl Engine {
         self.post_processor_instances
             .resize_with(self.post_processors.len(), || None);
         self.segmentors = self.read_specs("engine/segmentors");
+        // 组件实例与参考实现一致：方案确定后只创建一次，按键不再重建。
+        self.segmentor_instances.clear();
+        self.segmentor_instances
+            .resize_with(self.segmentors.len(), || None);
         self.translators = self.read_specs("engine/translators");
+        self.translator_instances.clear();
+        self.translator_instances
+            .resize_with(self.translators.len(), || None);
         self.filters = self.read_specs("engine/filters");
     }
 
     /// 设置输入并运行启用的 Segmentor。
     pub fn set_input(&mut self, input: impl Into<String>) {
+        let prof = std::env::var_os("XIME_PROFILE").is_some();
+        let t_all = std::time::Instant::now();
         self.context.set_input(input);
         let mut segmentation = Segmentation::new();
         segmentation.reset(self.context.input());
         // `ConcreteEngine::CalculateSegmentation` 的多轮循环。
         while !segmentation.has_finished_segmentation() {
             let start_pos = segmentation.get_current_start_position();
-            for spec in &self.segmentors {
+            for (index, spec) in self.segmentors.iter().enumerate() {
                 if !condition_matches(spec.when.as_ref(), &self.context) {
                     continue;
                 }
                 let Some(factory) = self.segmentor_factories.get(&spec.name) else {
                     continue;
                 };
-                let mut segmentor = factory();
+                if self.segmentor_instances[index].is_none() {
+                    self.segmentor_instances[index] = Some(factory());
+                }
+                let segmentor = self.segmentor_instances[index]
+                    .as_mut()
+                    .expect("segmentor instance");
                 if !segmentor.proceed(&mut segmentation, &self.context) {
                     break;
                 }
@@ -207,19 +225,33 @@ impl Engine {
         {
             segmentation.forward();
         }
+        let t_seg = t_all.elapsed();
         let input = self.context.input().to_string();
         let mut translations: Vec<Box<dyn Translation>> = Vec::new();
-        for spec in &self.translators {
+        for (index, spec) in self.translators.iter().enumerate() {
             if !condition_matches(spec.when.as_ref(), &self.context) {
                 continue;
             }
             let Some(factory) = self.translator_factories.get(&spec.name) else {
                 continue;
             };
-            let mut translator = factory();
-            if let Some(translation) = translator.translate(&input, &segmentation) {
+            if self.translator_instances[index].is_none() {
+                self.translator_instances[index] = Some(factory());
+            }
+            let translator = self.translator_instances[index]
+                .as_mut()
+                .expect("translator instance");
+            if let Some(translation) = translator.translate_in(&input, &segmentation, &self.context)
+            {
                 translations.push(translation);
             }
+        }
+        if prof {
+            eprintln!(
+                "[engine] seg={:.3}ms translators={:.3}ms",
+                t_seg.as_secs_f64() * 1000.0,
+                t_all.elapsed().as_secs_f64() * 1000.0 - t_seg.as_secs_f64() * 1000.0
+            );
         }
         self.context.set_composition(segmentation);
         let translation: Option<Box<dyn Translation>> = match translations.len() {

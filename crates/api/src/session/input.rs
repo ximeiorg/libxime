@@ -4,15 +4,32 @@ use crate::*;
 
 impl Session {
     pub fn set_input(&mut self, input: &str) {
+        let prof_started = std::time::Instant::now();
+        let prof_on = std::env::var_os("XIME_PROFILE").is_some();
+        let mut prof_marks: Vec<(&'static str, std::time::Duration)> = Vec::new();
+        macro_rules! mark {
+            ($label:expr) => {
+                if prof_on {
+                    prof_marks.push(($label, prof_started.elapsed()));
+                }
+            };
+        }
         self.page_no = 0;
         // 重建候选前先清空旧菜单，否则候选会跨输入累积。
         self.engine.context_mut().clear_menu();
+        // 上一次输入挂起的 Lua 过滤协程一并释放。
+        for runtime in &self.lua_runtimes {
+            if let Ok(runtime) = runtime.lock() {
+                runtime.clear_pending_filters();
+            }
+        }
         if !input.is_empty()
             && let Some(predictor) = &mut self.predictor
         {
             predictor.clear();
         }
         self.engine.set_input(input);
+        mark!("engine.set_input");
         self.syllable_spans = self.syllable_spans_for(input);
         self.engine
             .context_mut()
@@ -133,6 +150,7 @@ impl Session {
                 collected = switches;
             }
         }
+        mark!("prepare");
         for translator in &mut self.translators {
             if let Some(mut translation) =
                 Translator::translate(translator, &translator_input, &segmentation)
@@ -154,6 +172,7 @@ impl Session {
                 }
             }
         }
+        mark!("translators");
         if let Some(history) = &self.history_translator
             && !history.input.is_empty()
             && history.input == lookup_input
@@ -222,6 +241,7 @@ impl Session {
                 ));
             }
         }
+        mark!("user_dict");
         let had_candidates = !collected.is_empty();
         if let Some((text, weight)) = self.sentence_candidate(lookup_input) {
             let sentence = std::sync::Arc::new(
@@ -250,6 +270,7 @@ impl Session {
             let sentence = collected.remove(index);
             collected.insert(0, sentence);
         }
+        mark!("sentence");
         for translator in &mut self.lua_translators {
             let segmentation = engine::segmentation::Segmentation::default();
             if let Some(mut translation) = translator.translate(input, &segmentation) {
@@ -259,6 +280,7 @@ impl Session {
                 }
             }
         }
+        mark!("lua_translators");
         if let Some(correction) = &mut self.correction {
             let user_dict_disabled = self
                 .translators
@@ -273,6 +295,7 @@ impl Session {
                 }
             }
         }
+        mark!("correction");
         if let Some(config) = &self.t9_date
             && let Some(candidates) = plugin_t9::date_translator::query_now(config, input)
         {
@@ -288,6 +311,7 @@ impl Session {
                 collected.insert(insert_at + offset, std::sync::Arc::new(cand));
             }
         }
+        mark!("t9");
         if !lookup_input.is_empty() {
             // 只有分段带反查标签时才反查：方案用 `abc_segmentor: extra_tags`
             // 决定哪些输入参与反查（五笔拼音方案靠它做五笔/拼音混输）。
@@ -306,6 +330,7 @@ impl Session {
                     .unwrap_or(collected.len());
                 collected.splice(insert_at..insert_at, reverse_candidates);
             }
+            mark!("reverse");
             // 用户词：精确词跟码表精确候选并列，码表已有精确命中时排在其后
             // （`PreferUserPhrase`）；补全词排在反查之后、码表补全之前。
             let has_user_words = !user_candidates.is_empty() || !user_completions.is_empty();
@@ -335,6 +360,7 @@ impl Session {
                 collected = filter.apply(collected);
             }
         }
+        mark!("user_merge");
         if self
             .engine
             .schema()
@@ -346,6 +372,7 @@ impl Session {
             let preceding = self.last_committed.clone().unwrap_or_default();
             collected = rerank_contextual(collected, grammar, &preceding);
         }
+        mark!("misc");
         if self.charset_filter && !self.engine.context().get_option("extended_charset") {
             collected = gears::charset_filter::filter_candidates(collected);
         }
@@ -398,6 +425,7 @@ impl Session {
                     .collect();
             }
         }
+        mark!("filters");
         // 只有方案声明 `uniquifier` 时才合并同文本候选。
         let mut filtered = engine::translation::FifoTranslation::new();
         let unique = if self.uniquifier {
@@ -408,15 +436,53 @@ impl Session {
         for candidate in unique {
             filtered.append(candidate);
         }
+        mark!("uniquify");
         if filtered.size() > 0 || !self.lua_filters.is_empty() {
             let mut translation: Box<dyn Translation> = Box::new(filtered);
             for filter in &mut self.lua_filters {
                 translation =
-                    filter.apply_with_segments(translation, input, segmentation.segments());
+                    filter.apply_lazy_with_segments(translation, input, segmentation.segments());
             }
             let menu = self.engine.context_mut().ensure_menu();
             menu.add_translation(translation);
-            self.engine.context_mut().ensure_menu().prepare(100);
+            mark!("lua_filters");
+            // 菜单惰性拉取：先备好当前页，翻页时再继续推进过滤链。
+            self.engine
+                .context_mut()
+                .ensure_menu()
+                .prepare(self.page_size);
+            mark!("prepare_menu");
+            // 过滤后没有候选就把空菜单清掉：留着它会让 `has_menu` 条件恒真，
+            // 数字/减号这类「有候选才生效」的 key_binder 绑定会把按键吞掉。
+            if self
+                .engine
+                .context_mut()
+                .menu_mut()
+                .is_some_and(|menu| menu.candidate_count() == 0)
+            {
+                self.engine.context_mut().clear_menu();
+            }
+        }
+        if prof_on {
+            let total = prof_started.elapsed();
+            let mut parts = Vec::new();
+            let mut prev = std::time::Duration::ZERO;
+            for (label, at) in &prof_marks {
+                parts.push(format!(
+                    "{label}={:.3}ms",
+                    (at.saturating_sub(prev)).as_secs_f64() * 1000.0
+                ));
+                prev = *at;
+            }
+            eprintln!(
+                "[profile] input={input:?} total={:.3}ms 候选={} {}",
+                total.as_secs_f64() * 1000.0,
+                self.engine
+                    .context()
+                    .menu()
+                    .map_or(0, |menu| menu.candidate_count()),
+                parts.join(" ")
+            );
         }
     }
 

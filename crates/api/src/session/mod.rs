@@ -82,16 +82,25 @@ impl Session {
         let mut candidates = Vec::new();
         let mut candidate_comments = Vec::new();
         let mut candidate_preedits = Vec::new();
+        let page_start = self.page_no.saturating_mul(self.page_size);
         if let Some(menu) = self.engine.context_mut().menu_mut() {
-            let count = menu.candidate_count();
-            for index in 0..count {
-                if let Some(candidate) = menu.get_candidate_at(index) {
+            // 按当前页取候选：翻页键（Page_Up/Page_Down、方案里把 `-`/`=`/方向键
+            // 绑到翻页的 key_binder）只改 page_no，界面拿到的必须是这一页。
+            if let Some(page) = menu.create_page(self.page_size, self.page_no) {
+                for candidate in &page.candidates {
                     candidates.push(candidate.text().to_string());
                     candidate_comments.push(candidate.comment());
                     candidate_preedits.push(candidate.preedit());
                 }
             }
         }
+        // 参考实现报的是页内高亮（`selected_index % page_size`）。
+        let highlighted = self
+            .engine
+            .context()
+            .highlighted_index()
+            .saturating_sub(page_start)
+            .min(candidates.len().saturating_sub(1));
         XimeContext {
             candidates,
             candidate_comments,
@@ -101,7 +110,7 @@ impl Session {
             committed_text: self.last_committed.clone().unwrap_or_default(),
             has_menu,
             caret_pos: self.engine.context().caret_pos(),
-            highlighted_candidate: self.engine.context().highlighted_index(),
+            highlighted_candidate: highlighted,
         }
     }
 
@@ -114,6 +123,10 @@ impl Session {
     pub fn page_down(&mut self) -> bool {
         if self.has_next_page() {
             self.page_no += 1;
+            // 参考实现翻页是移动 `selected_index`（±page_size），高亮在页内
+            // 保持同一个相对位置，而不是每页都回到第一个。
+            let target = self.engine.context().highlighted_index() + self.page_size;
+            self.engine.context_mut().highlight(target);
             true
         } else {
             false
@@ -123,19 +136,27 @@ impl Session {
     pub fn page_up(&mut self) -> bool {
         if self.page_no > 0 {
             self.page_no -= 1;
+            let target = self
+                .engine
+                .context()
+                .highlighted_index()
+                .saturating_sub(self.page_size);
+            self.engine.context_mut().highlight(target);
             true
         } else {
             false
         }
     }
 
-    pub fn has_next_page(&self) -> bool {
-        let count = self
-            .engine
-            .context()
-            .menu()
-            .map_or(0, engine::menu::Menu::candidate_count);
-        (self.page_no + 1) * self.page_size < count
+    pub fn has_next_page(&mut self) -> bool {
+        // 菜单是惰性的，候选条数只反映已取出的部分。这里顺手把**下一页整页**
+        // 备好：翻页时高亮要跟着挪到下一页的同一相对位置，目标下标必须已经可取。
+        let end_of_current = (self.page_no + 1) * self.page_size;
+        let next_page_end = (self.page_no + 2) * self.page_size;
+        self.engine
+            .context_mut()
+            .menu_mut()
+            .is_some_and(|menu| menu.prepare(next_page_end) > end_of_current)
     }
 
     pub fn has_prev_page(&self) -> bool {

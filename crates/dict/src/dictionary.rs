@@ -960,6 +960,19 @@ impl Dictionary {
         enable_completion: bool,
         strict_spelling: bool,
     ) -> Vec<DictEntry> {
+        self.lookup_segmented_limited(input, delimiters, enable_completion, strict_spelling, 0)
+    }
+
+    /// 切分查询的限量版：反查只用到前 100 条，没必要把整段音节匹配的
+    /// 几千条都解出来（`khtk` 在拼音表上能命中 597 条）。
+    pub fn lookup_segmented_limited(
+        &self,
+        input: &str,
+        delimiters: &str,
+        enable_completion: bool,
+        strict_spelling: bool,
+        limit: usize,
+    ) -> Vec<DictEntry> {
         let mut syllabifier = algo::syllabifier::Syllabifier::with_options(
             delimiters,
             enable_completion,
@@ -970,15 +983,21 @@ impl Dictionary {
         if syllabifier.build_syllable_graph(input, self.prism(), &mut graph) == 0 {
             return Vec::new();
         }
-        let Some(result) = self.lookup(&graph, 0, None) else {
+        let Some(result) = self.lookup_limited(&graph, 0, None, limit) else {
             return Vec::new();
         };
         let mut groups: Vec<_> = result.into_iter().collect();
         groups.sort_by_key(|(end, _)| std::cmp::Reverse(*end));
-        groups
-            .into_iter()
-            .flat_map(|(_, entries)| entries)
-            .collect()
+        let mut out = Vec::new();
+        for (_, entries) in groups {
+            for entry in entries {
+                out.push(entry);
+                if limit != 0 && out.len() >= limit {
+                    return out;
+                }
+            }
+        }
+        out
     }
 
     pub fn prism(&self) -> &Prism<'static> {
@@ -1077,6 +1096,28 @@ impl Dictionary {
         start_pos: usize,
         blacklist: Option<&BTreeSet<String>>,
     ) -> Option<BTreeMap<i32, Vec<DictEntry>>> {
+        self.lookup_inner(graph, start_pos, blacklist, 0)
+    }
+
+    /// 带上限的查询：反查只需要前若干条，扫满整张码表纯属浪费。
+    /// `limit` 是「大致够用」的上限，按权重降序的扫描顺序截断，不影响靠前的条目。
+    pub fn lookup_limited(
+        &self,
+        graph: &SyllableGraph,
+        start_pos: usize,
+        blacklist: Option<&BTreeSet<String>>,
+        limit: usize,
+    ) -> Option<BTreeMap<i32, Vec<DictEntry>>> {
+        self.lookup_inner(graph, start_pos, blacklist, limit)
+    }
+
+    fn lookup_inner(
+        &self,
+        graph: &SyllableGraph,
+        start_pos: usize,
+        blacklist: Option<&BTreeSet<String>>,
+        limit: usize,
+    ) -> Option<BTreeMap<i32, Vec<DictEntry>>> {
         let mut result: BTreeMap<i32, Vec<DictEntry>> = BTreeMap::new();
         // 逐表处理：条目文本要用产出它的那张表来解（扩展包有自己的字符串表）。
         for table in &self.tables {
@@ -1108,6 +1149,9 @@ impl Dictionary {
                                 self.to_dict_entry(table, &accessor, Some(matching_code_size));
                             if blacklist.is_none_or(|blacklist| !blacklist.contains(&entry.text)) {
                                 table_entries.push((matched_end as i32, entry));
+                                if limit != 0 && table_entries.len() >= limit {
+                                    break;
+                                }
                             }
                         }
                         if !accessor.next() {

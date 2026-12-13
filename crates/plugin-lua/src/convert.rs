@@ -102,6 +102,25 @@ pub(crate) fn lua_string(text: &str) -> String {
     out
 }
 
+/// 把一批候选拼成 Lua 表字面量。
+pub(crate) fn candidates_to_lua(input: &[LuaCandidate]) -> String {
+    input
+        .iter()
+        .map(|candidate| {
+            format!(
+                "{{text={},comment={},type={},start={},_end={},quality={}}}",
+                lua_string(&candidate.text),
+                lua_string(&candidate.comment),
+                lua_string(&candidate.kind),
+                candidate.start,
+                candidate.end,
+                candidate.quality
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 pub(crate) fn decode_candidates(encoded: &str) -> Vec<LuaCandidate> {
     let mut result = Vec::new();
     for record in encoded.split(';') {

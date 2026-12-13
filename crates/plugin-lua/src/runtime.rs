@@ -16,6 +16,15 @@ use crate::native::{component_module, install_native_libraries};
 /// `rime_api` 的 Lua 侧垫片，放在 `.lua` 里便于查看与格式化。
 pub(crate) const PRELUDE: &str = include_str!("prelude.lua");
 
+/// 流式过滤器一次推进的结果。
+#[derive(Default)]
+pub(crate) struct FilterStep {
+    pub output: Vec<LuaCandidate>,
+    /// 协程已经结束。
+    pub done: bool,
+    pub error: Option<String>,
+}
+
 pub struct LuaRuntime {
     vm: SendVm,
     dictionary_id: Arc<AtomicU64>,
@@ -72,7 +81,7 @@ impl LuaRuntime {
                     .map(|tag| lua_string(tag))
                     .collect::<Vec<_>>()
                     .join(",");
-                format!("{{start={start},_end={end},tags={{{tags}}}}}")
+                format!("{{start={start},_end={end},tags=Set({{{tags}}})}}")
             })
             .collect::<Vec<_>>()
             .join(",");
@@ -372,18 +381,23 @@ impl LuaRuntime {
     /// collect every yielded candidate.
     pub fn run_translator(&self, module: &str, input: &str) -> Option<Vec<LuaCandidate>> {
         let module = component_module(module);
-        let script = format!(
-            "return __xime_run_translator({}, {})",
-            lua_string(module),
-            lua_string(input)
-        );
-        let encoded = match self.eval_text(&script) {
-            Ok(encoded) => encoded,
+        // 直接调用，不每次拼 Lua 源码再编译。
+        let function = self.vm.get_global("__xime_run_translator");
+        if matches!(function, Value::Nil) {
+            return None;
+        }
+        let args = [
+            Value::Str(self.vm.intern_str(module)),
+            Value::Str(self.vm.intern_str(input)),
+        ];
+        let values = match self.vm.call_value(function, &args) {
+            Ok(values) => values,
             Err(error) => {
                 eprintln!("lua translator error: {}", self.error_text(&error));
                 return None;
             }
         };
+        let encoded = values.first().and_then(value_text).unwrap_or_default();
         Some(decode_candidates(&encoded))
     }
 
@@ -394,29 +408,110 @@ impl LuaRuntime {
         input_text: &str,
     ) -> Result<Vec<LuaCandidate>, LuaError> {
         let module = component_module(module);
-        let candidates = input
-            .iter()
-            .map(|candidate| {
-                format!(
-                    "{{text={},comment={},type={},start={},_end={},quality={}}}",
-                    lua_string(&candidate.text),
-                    lua_string(&candidate.comment),
-                    lua_string(&candidate.kind),
-                    candidate.start,
-                    candidate.end,
-                    candidate.quality
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",");
         let script = format!(
             "return __xime_run_filter({}, {{{}}}, {})",
             lua_string(module),
-            candidates,
+            candidates_to_lua(input),
             lua_string(input_text)
         );
         let encoded = self.eval_text(&script)?;
         Ok(decode_candidates(&encoded))
+    }
+
+    /// 开始一次流式过滤；返回 Lua 侧挂起协程的 id。
+    pub(crate) fn filter_begin(&self, module: &str, input_text: &str) -> Result<i64, LuaError> {
+        let module = component_module(module);
+        let function = self.vm.get_global("__xime_filter_begin");
+        if matches!(function, Value::Nil) {
+            return Err(LuaError::nil());
+        }
+        let args = [
+            Value::Str(self.vm.intern_str(module)),
+            Value::Str(self.vm.intern_str(input_text)),
+        ];
+        let values = self.vm.call_value(function, &args)?;
+        let id = values.first().and_then(value_text).unwrap_or_default();
+        id.trim().parse::<i64>().map_err(|_| LuaError::nil())
+    }
+
+    /// 推进一次流式过滤：喂入 `chunk`，最多取出 `want` 个候选。
+    pub(crate) fn filter_step(
+        &self,
+        id: i64,
+        want: usize,
+        chunk: &[LuaCandidate],
+        eof: bool,
+    ) -> FilterStep {
+        let function = self.vm.get_global("__xime_filter_step");
+        if matches!(function, Value::Nil) {
+            return FilterStep {
+                error: Some("missing __xime_filter_step".to_string()),
+                ..FilterStep::default()
+            };
+        }
+        let trace = std::env::var_os("XIME_LUA_TRACE").is_some();
+        let t_start = std::time::Instant::now();
+        let mut args = Vec::with_capacity(3 + chunk.len() * 6);
+        args.push(Value::Int(id));
+        args.push(Value::Int(want as i64));
+        args.push(Value::Bool(eof));
+        for candidate in chunk {
+            args.push(Value::Str(self.vm.intern_str(&candidate.text)));
+            args.push(Value::Str(self.vm.intern_str(&candidate.comment)));
+            args.push(Value::Str(self.vm.intern_str(&candidate.kind)));
+            args.push(Value::Int(candidate.start));
+            args.push(Value::Int(candidate.end));
+            args.push(Value::Float(candidate.quality));
+        }
+        let t_args = t_start.elapsed();
+        let values = match self.vm.call_value(function, &args) {
+            Ok(values) => values,
+            Err(error) => {
+                return FilterStep {
+                    error: Some(self.error_text(&error)),
+                    ..FilterStep::default()
+                };
+            }
+        };
+        let t_call = t_start.elapsed();
+        let text = |index: usize| values.get(index).and_then(value_text).unwrap_or_default();
+        let output = decode_candidates(&text(0));
+        if trace {
+            eprintln!(
+                "[step] want={} in={} out={} args={}us call={}us total={}us",
+                want,
+                chunk.len(),
+                output.len(),
+                t_args.as_micros(),
+                (t_call - t_args).as_micros(),
+                t_start.elapsed().as_micros()
+            );
+        }
+        let status = text(1);
+        match status.as_str() {
+            "D" => FilterStep {
+                output,
+                done: true,
+                ..FilterStep::default()
+            },
+            "" | "C" | "I" => FilterStep {
+                output,
+                ..FilterStep::default()
+            },
+            _ => FilterStep {
+                output,
+                error: Some(status[1..].to_string()),
+                ..FilterStep::default()
+            },
+        }
+    }
+
+    pub fn filter_release(&self, id: i64) {
+        let _ = self.eval_text(&format!("return __xime_filter_release({id})"));
+    }
+
+    pub fn clear_pending_filters(&self) {
+        let _ = self.eval_text("return __xime_filter_clear()");
     }
 
     /// 组件是否定义了 Lua `tags_match`。
@@ -445,7 +540,7 @@ impl LuaRuntime {
                     .map(|tag| format!("[{}]=true", lua_string(tag)))
                     .collect::<Vec<_>>()
                     .join(",");
-                format!("{{start={start},_end={end},tags={{{tags}}}}}")
+                format!("{{start={start},_end={end},tags=Set({{{tags}}})}}")
             })
             .collect::<Vec<_>>()
             .join(",");

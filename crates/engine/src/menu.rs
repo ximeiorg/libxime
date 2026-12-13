@@ -42,10 +42,12 @@ impl Menu {
     /// 预先取出 `requested` 个候选；返回当前候选数。
     pub fn prepare(&mut self, requested: usize) -> usize {
         while self.candidates.len() < requested && !self.merged.exhausted() {
-            if let Some(candidate) = self.merged.peek() {
-                self.candidates.push(candidate);
+            let before = self.candidates.len();
+            // 一次批量请求，整条过滤链每层只跨一次解释器。
+            self.merged.pull(&mut self.candidates, requested - before);
+            if self.candidates.len() == before {
+                break;
             }
-            self.merged.next();
         }
         self.candidates.len()
     }

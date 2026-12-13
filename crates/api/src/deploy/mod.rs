@@ -180,7 +180,6 @@ pub(crate) fn standard_engine() -> Engine {
     engine
 }
 
-
 impl XimeApi {
     /// 最小部署：扫描 userDataDir 下的 `*.schema.yaml`，写出 manifest 与部署标记。
     pub fn deploy(&self, user_data_dir: impl AsRef<Path>) -> std::io::Result<usize> {

@@ -76,7 +76,7 @@ impl XimeApi {
         };
         let mut compiler = config::ConfigCompiler::new(&loader);
         let mut config = compiler
-            .compile(stem)
+            .compile_schema(stem)
             .map_err(|error| std::io::Error::other(error.to_string()))?;
         let custom = schema_path.with_file_name(format!("{stem}.custom.yaml"));
         if let Ok(patch) = config::Config::load_from_file(&custom) {

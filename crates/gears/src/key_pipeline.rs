@@ -826,8 +826,14 @@ impl ExpressEditor {
     fn run_action(&mut self, action: EditorAction, context: &mut Context) -> ProcessResult {
         match action {
             EditorAction::Confirm => {
-                if context.menu().is_some() && context.select_menu_candidate(0) {
-                    return ProcessResult::Accepted;
+                // 与参考实现 `Editor::Confirm` 一致：先确认**当前高亮**的候选，
+                // 没有候选菜单才把整串编码原样上屏。原来写死选第 0 个，
+                // 用方向键移动高亮之后按空格就会上屏错的候选。
+                if context.menu().is_some() {
+                    let index = context.highlighted_index();
+                    if context.select_menu_candidate(index) {
+                        return ProcessResult::Accepted;
+                    }
                 }
                 if context.input().is_empty() {
                     return ProcessResult::Noop;
@@ -859,8 +865,13 @@ impl ExpressEditor {
                 ProcessResult::Accepted
             }
             EditorAction::CommitComposition => {
-                if context.menu().is_some() && context.select_menu_candidate(0) {
-                    return ProcessResult::Accepted;
+                // 参考实现 `Editor::CommitComposition`：有高亮候选就确认它，
+                // 否则提交整串输入。
+                if context.menu().is_some() {
+                    let index = context.highlighted_index();
+                    if context.select_menu_candidate(index) {
+                        return ProcessResult::Accepted;
+                    }
                 }
                 if context.input().is_empty() {
                     return ProcessResult::Noop;
@@ -1010,11 +1021,7 @@ impl PunctSegmentorWithConfig {
     }
 
     fn definition(&self, shape: &str, key: &str) -> Option<&ConfigItem> {
-        // 只查全/半角映射；`punctuator/symbols` 的键是符号分类名，不适用于单字符分段。
-        self.shapes
-            .iter()
-            .find(|(name, _)| name == shape)
-            .and_then(|(_, map)| map.get(key))
+        punct_definition_in(&self.shapes, shape, key)
     }
 }
 
@@ -1059,14 +1066,6 @@ impl PunctTranslator {
             .clone()
             .into()
     }
-
-    fn definition(&self, shape: &str, key: &str) -> Option<&ConfigItem> {
-        // 只查全/半角映射；`punctuator/symbols` 的键是符号分类名，不适用于单字符分段。
-        self.shapes
-            .iter()
-            .find(|(name, _)| name == shape)
-            .and_then(|(_, map)| map.get(key))
-    }
 }
 
 impl From<Vec<(String, ConfigMapClone)>> for PunctTranslator {
@@ -1078,16 +1077,32 @@ impl From<Vec<(String, ConfigMapClone)>> for PunctTranslator {
 impl engine::translator::Translator for PunctTranslator {
     fn translate(
         &mut self,
+        _input: &str,
+        _segmentation: &Segmentation,
+    ) -> Option<Box<dyn engine::translation::Translation>> {
+        // 没有上下文就不知道全/半角，留给 `translate_in`。
+        None
+    }
+
+    fn translate_in(
+        &mut self,
         input: &str,
         segmentation: &Segmentation,
+        context: &Context,
     ) -> Option<Box<dyn engine::translation::Translation>> {
+        // 参考实现按当前开关取表；翻译的是「当前段」，多段标点累积时是末尾那段。
+        let shape = if context.get_option("full_shape") {
+            "full_shape"
+        } else {
+            "half_shape"
+        };
         let segment = segmentation
             .segments()
             .iter()
+            .rev()
             .find(|segment| segment.has_tag("punct"))?;
-        let shape = "half_shape";
-        let key = input.get(segment.start..segment.end)?.to_string();
-        let item = self.definition(shape, &key)?;
+        let key = input.get(segment.start..segment.end)?;
+        let item = punct_definition_in(&self.shapes, shape, key)?;
         let values = punct_values(item);
         if values.is_empty() {
             return None;
@@ -1105,10 +1120,93 @@ impl engine::translator::Translator for PunctTranslator {
 /// `punctuator`：`punctuator/<shape>` 映射。
 #[derive(Default)]
 pub struct Punctuator {
-    last_key: Option<u32>,
-    press_count: usize,
     /// 已插入的左括号/左引号：再按同一个键时补上右半边（参考实现 `PairPunct`）。
     pending_pair: Option<(u32, String)>,
+}
+
+/// 标点定义查询：先查当前形状的表，再退回 `punctuator/symbols`（参考实现
+/// `PunctConfig::GetPunctDefinition` 的顺序）。
+fn punct_definition<'a>(config: &'a Config, shape: &str, key: &str) -> Option<&'a ConfigItem> {
+    config
+        .get_map(&format!("punctuator/{shape}"))
+        .and_then(|map| map.get(key))
+        .or_else(|| {
+            config
+                .get_map("punctuator/symbols")
+                .and_then(|map| map.get(key))
+        })
+}
+
+fn punct_definition_in<'a>(
+    shapes: &'a [(String, ConfigMapClone)],
+    shape: &str,
+    key: &str,
+) -> Option<&'a ConfigItem> {
+    let find = |name: &str| {
+        shapes
+            .iter()
+            .find(|(candidate, _)| candidate == name)
+            .and_then(|(_, map)| map.get(key))
+    };
+    find(shape).or_else(|| find("symbols"))
+}
+
+/// 组合区在界面上显示的文本：词典组合取已选候选，纯标点组合按定义逐个符号渲染。
+fn composition_prefix(context: &mut Context, config: &Config, shape: &str) -> String {
+    let input = context.input().to_string();
+    if input.is_empty() {
+        return String::new();
+    }
+    // 段结构先抄出来，后面要按定义查表（不能再借 Context）。
+    let spans: Vec<(usize, usize, bool)> = context
+        .composition()
+        .segments()
+        .iter()
+        .map(|segment| (segment.start, segment.end, segment.has_tag("punct")))
+        .collect();
+    if spans.iter().any(|(_, _, punct)| !punct) {
+        // 组合区里还有词典候选：沿用「已选候选优先」的文本。
+        let highlighted = context.highlighted_index();
+        let index = highlighted.min(
+            context
+                .menu_mut()
+                .map(|menu| menu.candidate_count().saturating_sub(1))
+                .unwrap_or(0),
+        );
+        return context
+            .menu_mut()
+            .and_then(|menu| menu.get_candidate_at(index))
+            .map(|candidate| candidate.text().to_string())
+            .unwrap_or(input);
+    }
+    let highlighted = context.highlighted_index();
+    let mut text = String::new();
+    let mut end = 0usize;
+    for (start, span_end, punct) in spans {
+        let Some(slice) = input.get(start..span_end) else {
+            continue;
+        };
+        let rendered = punct
+            .then(|| punct_definition(config, shape, slice))
+            .flatten()
+            .map(punct_values)
+            .filter(|values| !values.is_empty());
+        match rendered {
+            Some(values) => {
+                // 只有最后一段（菜单对应的那段）会因反复按键改变选中项。
+                let index = if span_end == input.len() {
+                    highlighted
+                } else {
+                    0
+                };
+                text.push_str(&values[index % values.len()]);
+            }
+            None => text.push_str(slice),
+        }
+        end = span_end;
+    }
+    text.push_str(&input[end..]);
+    text
 }
 
 fn punct_values(item: &ConfigItem) -> Vec<String> {
@@ -1154,26 +1252,26 @@ impl Processor for Punctuator {
             return ProcessResult::Noop;
         };
         if ch == ' ' {
-            // 标点候选菜单：空格确认当前候选（参考实现靠 key_binder 把空格转成
-            // 选词键；这里按候选类型判断，不依赖按键状态）。
-            // 高亮下标可能停留在上一轮菜单的位置，先夹到当前菜单范围内。
+            // 标点候选菜单：空格确认当前候选。高亮下标可能停留在上一轮菜单位置，
+            // 先夹到当前菜单范围内。
             let index = context.highlighted_index().min(
                 context
                     .menu_mut()
                     .map(|menu| menu.candidate_count().saturating_sub(1))
                     .unwrap_or(0),
             );
-            let punct_menu = context
+            let candidate = context
                 .menu_mut()
-                .and_then(|menu| menu.get_candidate_at(index))
-                .map(|candidate| candidate.genuine_type().to_string())
-                .as_deref()
-                == Some("punct");
+                .and_then(|menu| menu.get_candidate_at(index));
+            let punct_menu = candidate
+                .as_ref()
+                .is_some_and(|candidate| candidate.genuine_type() == "punct");
             if punct_menu
-                && let Some(text) = context.first_menu_candidate_text()
+                && let Some(text) = candidate.map(|candidate| candidate.text().to_string())
             {
                 context.request_commit(text, "punct");
                 context.set_input("");
+                context.clear_menu();
                 return ProcessResult::Accepted;
             }
             // 组合中按空格是「选词」，不是标点。
@@ -1187,41 +1285,24 @@ impl Processor for Punctuator {
             "half_shape"
         };
         let key_text = ch.to_string();
-        // 只查 `punctuator/{half,full}_shape`：参考实现没有别的兜底，未定义就放行
-        // 给应用（否则 `-`、`=` 这类没配的符号会被吞掉，打不出来）。
-        let item = config
-            .get_map(&format!("punctuator/{shape}"))
-            .and_then(|map| map.get(&key_text));
-        let Some(item) = item else {
-            self.last_key = None;
+        // 未定义就放行给应用（否则 `-`、`=` 这类没配的符号会被吞掉，打不出来）。
+        let Some(item) = punct_definition(config, shape, &key_text) else {
             self.pending_pair = None;
             return ProcessResult::Noop;
         };
         let values = punct_values(item);
         if values.is_empty() {
-            self.last_key = None;
+            self.pending_pair = None;
             return ProcessResult::Noop;
         }
-        let offset = if self.last_key == Some(code) {
-            self.press_count += 1;
-            self.press_count
-        } else {
-            self.press_count = 0;
-            0
-        };
-        self.last_key = Some(code);
-        let prefix = if context.input().is_empty() {
-            String::new()
-        } else {
-            context
-                .first_menu_candidate_text()
-                .unwrap_or_else(|| context.input().to_string())
-        };
+        let prefix = composition_prefix(context, config, shape);
         // 成对符号：同一个键再按一次，补上右半边（`PairPunct`）。
         if let Some((pending_key, closing)) = self.pending_pair.clone() {
             self.pending_pair = None;
             if pending_key == code {
                 context.request_commit(format!("{prefix}{closing}"), "punct");
+                context.set_input("");
+                context.clear_menu();
                 return ProcessResult::Accepted;
             }
         }
@@ -1237,38 +1318,36 @@ impl Processor for Punctuator {
                 if let Some(closing) = marks.get(1) {
                     self.pending_pair = Some((code, closing.clone()));
                 }
+                context.set_input("");
+                context.clear_menu();
                 return ProcessResult::Accepted;
             }
         }
         // 参考实现：定义是**单个字符串**时调用 `ConfirmCurrentSelection()`
-        // 直接上屏（`ConfirmUniquePunct`）；只有列表/映射才交给选词键。
-        let scalar_punct = matches!(item, ConfigItem::Value(_));
-        let commit_immediately = scalar_punct
+        // 直接上屏（`ConfirmUniquePunct`）；只有列表才交给选词键。
+        let commit_immediately = matches!(item, ConfigItem::Value(_))
             || matches!(item, ConfigItem::Map(map) if map.get_value("commit").is_some());
         if commit_immediately {
-            let symbol = values[offset % values.len()].clone();
+            let symbol = values[0].clone();
             context.request_commit(format!("{prefix}{symbol}"), "punct");
+            context.set_input("");
+            context.clear_menu();
             return ProcessResult::Accepted;
         }
-        // 无 `commit`：按 语义生成 punct 候选，由 selector/editor 确认。
-        let mut rotated = Vec::with_capacity(values.len());
-        for index in 0..values.len() {
-            rotated.push(values[(index + offset) % values.len()].clone());
+        // 候选列表：同一个键再按一次换下一个候选（参考实现 `AlternatePunct`），
+        // 否则把标点推进组合区——候选由 `punct_segmentor` + `punct_translator`
+        // 生成，应用里才有组合串与候选窗（不再自己拼一个空组合的菜单）。
+        let menu_count = context
+            .menu_mut()
+            .map(|menu| menu.candidate_count())
+            .unwrap_or(0);
+        if context.input().ends_with(&key_text) && menu_count > 1 {
+            let next = (context.highlighted_index() + 1) % menu_count;
+            context.highlight(next);
+            return ProcessResult::Accepted;
         }
-        let input_length = context.input().chars().count();
-        context.clear_menu();
-        let menu = context.ensure_menu();
-        for symbol in rotated {
-            menu.add_candidate(std::sync::Arc::new(
-                engine::candidate::SimpleCandidate::new(
-                    "punct",
-                    0,
-                    input_length,
-                    format!("{prefix}{symbol}"),
-                ),
-            ));
-        }
-        context.highlight(0);
+        self.pending_pair = None;
+        context.push_input(&key_text);
         ProcessResult::Accepted
     }
 }

@@ -113,20 +113,29 @@ impl ReverseLookup {
         // 平铺前缀搜索 + 按音节切分两条路都要走：`wq`（wan quan 的首字母缩写）
         // 不是任何单个音节的前缀，前缀搜索命中不了；而 `fggg` 这种四音节缩写
         // 只有切分那条路能查到。参考实现的棱柱里两者都能命中，这里合并去重。
-        let mut entries = self.dictionary.lookup_words(code, self.enable_completion);
+        // 反查最多取 100 条，查询阶段就按这个上限收手：`khtk` 在拼音表上
+        // 能切出 597 条，全解出来再丢掉 80% 是白花几百微秒。
+        const LIMIT: usize = 100;
+        let mut entries = self
+            .dictionary
+            .lookup_words_limited(code, self.enable_completion, LIMIT);
         if self.enable_completion {
-            let mut seen: std::collections::BTreeSet<String> =
+            // 去重只用来合并两条来路，顺序仍按原样保留，用 HashSet 足够。
+            let mut seen: std::collections::HashSet<String> =
                 entries.iter().map(|entry| entry.text.clone()).collect();
-            for entry in self
-                .dictionary
-                .lookup_segmented(code, "", self.enable_completion, false)
-            {
+            for entry in self.dictionary.lookup_segmented_limited(
+                code,
+                "",
+                self.enable_completion,
+                false,
+                LIMIT,
+            ) {
                 if seen.insert(entry.text.clone()) {
                     entries.push(entry);
                 }
             }
         }
-        for entry in entries.into_iter().take(100) {
+        for entry in entries.into_iter().take(LIMIT) {
             let comment = self
                 .reverse
                 .lookup(&entry.text)
