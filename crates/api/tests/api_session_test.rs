@@ -5721,5 +5721,17 @@ fn page_down_advances_page_and_confirm_uses_highlight() {
     assert!(api.page_down(id), "再次 page_down 失败");
     assert!(api.process_key(id, 0x20, 0));
     assert_eq!(api.get_context(id).unwrap().committed_text, "四");
+
+    // 上一次输入的选中序号不能带到下一次输入：高亮到第 2 个，重新输入后
+    // 首次候选必须回到第一个。
+    api.set_input(id, "ni");
+    assert!(api.highlight_candidate(id, 1));
+    assert_eq!(api.get_context(id).unwrap().highlighted_candidate, 1);
+    assert!(api.process_key(id, b'i' as u32, 0));
+    assert_eq!(
+        api.get_context(id).unwrap().highlighted_candidate,
+        0,
+        "下一次输入没有把选中序号重置到第一个"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

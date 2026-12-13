@@ -522,6 +522,10 @@ impl Context {
 
     pub fn clear_menu(&mut self) {
         self.menu = None;
+        // 菜单清空后“当前选中”也随之失效。下一次输入是一段新的组合，参考实现
+        // 里选中项来自新组合段、默认是第一个候选；不归零的话，上一次用方向键
+        // 选到第几个，下一次输入的首次候选就还是第几个。
+        self.highlighted_index = 0;
     }
 
     pub fn menu_mut(&mut self) -> Option<&mut Menu> {
