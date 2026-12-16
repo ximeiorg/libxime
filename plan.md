@@ -1,0 +1,292 @@
+# libxime 行为对齐 librime 移植计划
+
+> 基线日期：2026-12-16  
+> Rust 基线：`dc95c6c`  
+> 参考实现：`Xime/app/src/main/jni` 下的 `librime`（`11418168`）、`librime-lua`（`ec52e48`）、`librime-octagram`（`dfcc151`）和 `librime-t9`。
+
+## 1. 目标
+
+让 `libxime` 对相同输入、相同初始状态、相同方案和数据，产生与参考实现一致的可观察行为：
+
+- 按键消费/透传、组合区、预编辑、分段与选中状态一致；
+- 候选文本、类型、来源、注释、预编辑、权重和顺序一致；
+- 确认、部分上屏、回滚、撤销、历史、预测和学习行为一致；
+- Lua 脚本看到的对象、事件和可修改状态一致；
+- 词典编译产物、用户词库、备份同步数据可互读，写入可互用；
+- C API/JNI 的生命周期、提交队列、配置和部署行为一致；
+- Octagram 和 T9 不只是“能出结果”，而是各分支和状态转移一致。
+
+优先级：**行为正确性 > 数据兼容性 > API 兼容性 > 性能优化**。性能目标在功能基线稳定后单独设定，但不能接受无界缓存、永久泄漏或明显退化的交互延迟。
+
+## 2. 现状基线
+
+状态：`✅` 接近完整；`⚠️` 有实现但简化或语义不同；`❌` 缺失或只是占位。
+
+| 领域 | 状态 | 主要问题 | 工作包 |
+|---|---|---|---|
+| Engine / Context / Session | ⚠️ | Session 绕过核心管线；缺真实分段确认、部分上屏、重开选择和通知生命周期 | W1 |
+| Gears / Translator / Poet | ⚠️ | 多数组件只有简化版；缺完整 ScriptTranslator、TableTranslator、BeamSearch、多句和实例配置 | W2 |
+| Lua 插件 | ⚠️ | 自写 Lua table 仿真对象；KeyEvent、通知器、Config、Memory/UserDb 等大量缺失或静默失效 | W3 |
+| 词典 / 算法 / 存储 | ⚠️ | 主路径可用；编译产物、纠错、Prism/Table 排序权重、用户词事务与恢复不等价 | W4 |
+| API / JNI / 配置 / 部署 | ⚠️ | 维护线程、提交队列、会话隔离、配置 ABI、levers patch、部署迁移大量缺失 | W5 |
+| Octagram | ⚠️ | 查询和打分主体存在；编码兼容、BeamSearch、上下文、切方案清理、构建工具不完整 | W6 |
+| T9 | ⚠️ | Buffer/日期/对齐/部分用户词算法有；主处理器、右选、撤销、调频、过滤和补丁不完整 | W7 |
+
+已经接近完整、应保持不回退的部分：基础 Config/YAML、KeyTable、拼写代数主体、BFS Syllabifier、abc/ascii/fallback/affix segmentor、charset_filter、uniquifier、基础 Table/Prism 读取、Octagram 查分核心、T9 Buffer/对齐/日期格式化主体。
+
+`docs/schema-coverage.md` 中部分结论已经过时或过于乐观。每个工作包完成时同步更新实际覆盖情况，不把“配置名被读取”等同于“行为完整”。
+
+## 3. 执行原则
+
+1. **先有 oracle，再改行为。** 以 C++ 参考实现为差分基准；每个缺陷先补能复现差异的用例，再修复。
+2. **以核心状态机为单一事实来源。** `Session` 只做宿主适配，不再维护与 `Engine/Context/Composition` 平行的候选、选择、历史和提交状态。
+3. **小步、可单独合并的垂直切片。** 不同时重写 Engine、Lua 和 T9；每个切片都可编译、可测试、可回滚。
+4. **默认兼容参考格式和行为。** 包括历史二进制布局与已有模型；修正上游 bug 只能作为显式新版本/新选项，不能静默破坏兼容。
+5. **不能静默降级。** Lua 初始化、dyn 编译、回调异常必须记录并在测试中失败；不能长期靠 `pcall` 吞错。
+6. **生产代码不得新增 `unwrap()` / `expect()`。** 优先返回明确错误；已有 panic 风险在对应工作包中清除。
+7. **测试数量不是完成证据。** 验收以参考实现差分、真实方案回放、互操作和错误场景为准。
+8. **每项完成即更新本计划。** 开工前同步上游，完成一个可验证闭环后提交推送。
+
+## 4. 工作包
+
+### W0. 差分测试与参考 Oracle（P0，最先做）
+
+- [ ] W0.1 在可控的 Linux/WSL 环境构建参考 `librime` 及 Lua、Octagram、T9 插件，提供固定版本 oracle；不依赖 Android 真机。
+- [ ] W0.2 定义可机读 trace：输入序列、方案、选项、初始用户数据、每一步 preedit、composition、segments/tags/status/cursor/highlight、候选全字段、提交事件、通知、写入文件差异。
+- [ ] W0.3 实现差分执行器，输入同一份 schema/词典/按键序列分别驱动两端；浮点权重先按约定容差比较，顺序和类型必须精确。
+- [ ] W0.4 建立分层 fixture：合成最小 schema、五笔方案、万象基础/常用/高级特性、每个 gear 单独覆盖、带/不带 `.gram`、T9 全部状态序列。
+- [ ] W0.5 CI 分层：每个 PR 跑快速差分；定时任务跑完整真实词典；保留大模型/真实用户数据为按需套件，避免测试依赖机器私有状态。
+- [ ] W0.6 修复现有测试可移植性：Windows 上 `api_session_test` 的 Unix symlink 测试不能编译；补齐可跨平台运行的集成测试入口。
+- [ ] W0.7 建立“已知差异账本”，每条包含复现输入、Rust/C++ 输出、关联工作项；P0 完成标准是对应套件无未解释差异。
+
+**验收：** 一条命令得到逐步骤差异报告；至少覆盖 `baidu/baidusileba` 等句候选、部分确认、用户词学习和每个插件的最小用例。
+
+### W1. Engine / Context / Session 核心状态机（P0）
+
+- [ ] W1.1 补齐统一数据模型：Phrase/Sentence/Shadow/Unified 候选及 genuine 解包；Segment 的 guess/selected/confirmed/partial、tags、prompt、spans、真实起止；Context 的 input/caret/highlight/options/properties/历史；统一 UTF-8 字节位置语义。
+- [ ] W1.2 移植原生组合生命周期：`Compose → CalculateSegmentation → TranslateSegments`，保留同前缀已确认段，按段惰性翻译。
+- [ ] W1.3 实现真实选择语义：`Select → OnSelect → Close/Forward`、部分上屏、自动上屏、重开旧选择/旧段、Backspace 回退、取消恢复。
+- [ ] W1.4 补齐翻译流类型：`CacheTranslation`、`DistinctTranslation`、`PrefetchTranslation`；修正 `MergedTranslation` 的实时已发候选比较；Menu 按需 `Prepare` 和页面/高亮语义对齐。
+- [ ] W1.5 Filter 作为持久组件按 tag/segment 延迟挂入，不再每次输入新建并全量 apply。
+- [ ] W1.6 统一通知生命周期：Context update/option/property/select/commit/delete；未处理键进入 `CommitHistory`；按段真实类型上屏并触发学习；预测、历史、Lua 通知都基于同一事件源。
+- [ ] W1.7 将 Session 收缩为宿主协议适配层：只负责 IPC/TSF/UI 状态、预算时间与宿主动作，不再手动重排候选、模拟分段或维护影子提交。
+- [ ] W1.8 保留并回归已有修复：空闲 Backspace 透传、ASCII 模式切换、方案切换异步化、句候选顺序与精确词抑制。
+
+**验收：** 合成用例和五笔/拼音用例逐按键状态一致；部分确认/回选/取消/重开/预测/学习形成闭环；移除 Session 侧重复管线后无行为回退。
+
+**依赖：** W0。
+
+### W2. Gears、Translator 与 Poet（P0，可与 W4 并行）
+
+- [ ] W2.1 移植 `TranslatorOptions/TranslatorCommons`：每个 `translator@namespace` 独立配置、tags、delimiter、整串正则、blacklist、contextual/max_sentences/cutoff 等；按 `engine/translators` 真正装配全部实例，而非只根据主 dictionary 和固定名称特判。
+- [ ] W2.2 完整 `ScriptTranslator`：系统词/用户词进入同一查询，`user_phrase`、拼写提示/preedit/comment、quality 全码长度积分、补全排序和限制、黑名单、`enable_*` 开关、`core_word_length/max_word_length` 的提交学习与衰减、纠错接入、T9 增量、可靠整句判定。
+- [ ] W2.3 完整 `Poet`：无 grammar 的 DP 与参考一致；有 grammar 的 BeamSearch（宽度、末词分桶、LeftAssociateCompare 破平局）；首词 preceding_text、后续前两词 context；`max_sentences`/cutoff；缓存失效包含 grammar 与句尾状态。
+- [ ] W2.4 完整 `TableTranslator` 与码表语义：系统/用户词按码长与权重交错、`table/user_table`、unity/encoder 标记、注释与 preedit、惰性扩容、独立配置。
+- [ ] W2.5 Processor 对齐：`ascii_composer`（继承/确认语义）、`recognizer/matcher`（confirmed position、分段回退）、`key_binder`（`send_sequence`、条件、索引、单选组）、`speller`（自动/手动上屏规则）、`punctuator`（数字分隔、配对、形状与提示）、`selector/navigator`（配置化按键、音节/spans）、`express_editor` 全部动作、`fluid_editor`。
+- [ ] W2.6 Filter 对齐：`simplifier/opencc` 真实词级多形式与随机转换；`contextual_translation` 仅对指定类型按原权重+grammar+真实句尾；`reverse_lookup_filter` 多实例/tag/原地注释；`single_char_filter` 解包 genuine；`memory` 完整提交学习；`unity_table_encoder`；`cjk_minifier`。
+- [ ] W2.7 补齐特殊 Translator：`reverse_lookup_*` 完整元数据、`echo` 原生惰性语义、`history` tag/排序、`schema_list` 活跃列表与时间排序、`switch` 单选/折叠/持久化。
+- [ ] W2.8 OpenCC 词库多译、异体字与配置（`tips/comment_format/show_in_comment/excluded_types` 等）按参考实现核对。
+
+**验收：** 每个组件至少一组独立参考差分；五笔/拼音及万象常用/高级配置候选文本、类型、顺序、注释一致；带真实 `.gram` 时造句一致。
+
+**依赖：** W0、W1（流与通知），W4（查询权重/用户词），W6（真实 grammar）。
+
+### W3. librime-lua 兼容层（P0；决定万象真实上限）
+
+#### W3.0 架构决策门
+
+- [ ] 比较两条路线并形成决策记录：
+  1. 嵌入与上游一致的 PUC Lua 5.4 C 运行时及 FFI userdata（推荐用于完全行为对齐，也可获得 C 扩展、时区、GC、debug 语义）；
+  2. 保留 `luna-core`，逐项证明可补齐且不依赖 C 模块/本地时区。
+- [ ] 在投入大面积补 API 前冻结决定，禁止两套 Lua 兼容层长期并存。
+
+#### 兼容实现
+
+- [ ] W3.1 修正基础全局对象：真实版本/路径/时间、本机时区、日志、`rime_api.regex_match/search/replace`、`require` 搜索路径、`librime.lua` 加载顺序。
+- [ ] W3.2 完成真实 `KeyEvent`/`KeySequence`：repr、release、modifier/super/caps、按键解析与消费语义。
+- [ ] W3.3 建立真实 userdata 对象：`Engine/Context/Composition/Segmentation/Segment/Spans/Candidate/Translation/Menu/Phrase/Sentence/CommitEntry`，全部方法、属性、返回值、继承/多态和可变性对齐。
+- [ ] W3.4 完整 `Config*/ConfigValue/List/Map/Item`：只读、写入、构造、类型判断、列表操作、`/@n` 路径、加载保存及回写引擎。
+- [ ] W3.5 完整 Dictionary/UserDictionary/Iterator/Memory：真实查询迭代器、decode、namespace、schema/language 归属、memorize/update_candidate、CommitEntry get/update、丢弃/提交动作。
+- [ ] W3.6 完整 Reverse/OpenCC/Regex/UserDb/TableDb/DbAccessor：真实路径和数据库、只读/禁用/开关、reset/jump、转换函数和错误语义。
+- [ ] W3.7 重做调用协议：translator/filter 真惰性协程、filter 三参数 CandidateList、真实 Segment/tags/status、候选全字段保留、错误记录不吞错、Drop/fini/GC 生命周期。
+- [ ] W3.8 接通通知器：option/property/update/select/commit/delete 与真实 Engine 状态双向同步；修正 `super` 位、上下文选项读取、候选菜单和选中项。
+- [ ] W3.9 建立万象兼容清单：每个 `wanxiang.*` 脚本显示真实初始化错误；覆盖 key_binder 自定义键、super_sequence 排序、auto_phrase 自动造词、user_predict 学习与预测、super_lookup 辅助码、charset_filter 配置读取、super_tips/prompt、日期时区等。
+
+**验收：** 上游 `librime-lua/sample/lua` 能按参考运行；万象加载日志无被吞掉的初始化/回调错误；高级脚本的候选/通知/写入与 C++ 参考一致；关闭 pcall 掩码后差分套件仍通过。
+
+**依赖：** W0、W1；部分查询依赖 W4。
+
+### W4. 词典、算法、存储与用户词典（P0/P1）
+
+- [ ] W4.1 对齐 `DictCompiler`：依据词典/schema/反查校验和决定重建、临时 staging、不无故覆盖；`import_tables` 直接/递归语义、校验和范围、权重 `%`、`vocabulary/preset` 发现与权重、只对正确词条应用 encoder/阈值；生成 `reverse.bin` 与 DictSettings。
+- [ ] W4.2 对齐 Encoder：`ScriptEncoder`、短语递归取码与 32 次上限、相对总权重 5% 阈值、排除规则整串匹配、Unity/规则编码词典路径。
+- [ ] W4.3 对齐拼写代数与 Syllabifier：lookaround/反向引用方案的可预期行为；取消 Rust 独有 `reorder` 或按参考禁用；实现真正 `TryExtendSyllableGraph`/缓存与有效性检查。
+- [ ] W4.4 对齐纠错：Darts 状态容错搜索、阈值/邻键/描述符、多位置替换、调用侧过滤；Prism v4 读取不得令纠错上限为 0；EditDistanceCorrector 保持参考的本树状态。
+- [ ] W4.5 对齐二进制与内存模型：默认 Prism/Table 格式与参考读写兼容；Darts 真正兼容或行为等价且可校验；Table 保留 long-entry credibility/quality_len；避免查询克隆整表/整页；共享映射可失效、可释放，不永久泄漏。
+- [ ] W4.6 对齐查询：多 pack 的单一优先队列（精确→剩余码→credibility+weight）；`lookup_words` 排序/限制；`LookupAll`、多起点、`min_end_pos` 供 T9 增量。
+- [ ] W4.7 重建用户词典语义：仅正提交推进 tick、读时衰减但不污染持久态；真实 WriteBatch/事务窗口与失败回滚；dirty 在实际落盘成功后清除；`DfsLookup`、encoded 用户词可查询、补全顺序和限制、只读/禁用。
+- [ ] W4.8 持久化互操作：LevelDB 元数据（真实版本/user_id、不每次覆盖）、真实 Repair/损坏隔离重建、TextDb 三列与 metadata、Uniform export/import、备份恢复、设备合并、legacy 升级、UserDictManager。
+- [ ] W4.9 补充 C++ 产物交叉测试：Rust 编译 → C++ 加载/查询/写用户库 → Rust 再读取；覆盖 pack、百分比、preset、纠错、sync/recovery。
+
+**验收：** 新编译产物双向可读且候选权重/顺序在容差内；用户词写入、衰减、回滚、恢复、合并和 encoded 查询差分通过；默认不再写私有不兼容格式。
+
+**依赖：** W0；W4.5/W4.6 是 W2、W7 的前置。
+
+### W5. C API / JNI / 配置 / 部署 / Levers（P1）
+
+- [ ] W5.1 修正会话状态隔离：option/property/status/page_size/input 均绑定指定 session 并实时读取。
+- [ ] W5.2 重建提交队列：按键/选择产生真实提交事件，`get_commit` 读取即清，JNI `committed_text` 不重复旧值；`commit_composition`、raw commit 语义区分。
+- [ ] W5.3 对齐上下文 API：preedit、composition、commit_text_preview、候选 preview、select_keys/labels、模拟按键完整 KeySequence。
+- [ ] W5.4 真实维护生命周期：异步 maintenance 线程/状态、join、finalize；部署任务不再恒 true；迁移/清理/symlink/legacy userdb/log 清理任务名与参考一致。
+- [ ] W5.5 配置 ABI：config/schema/user_config 的搜索回退、对象类型、路径和迭代器键语义、严格标量转换、签名格式；与 C++ 互通。
+- [ ] W5.6 Levers：读取 staging/prebuilt 基配置与 custom；写入 `patch/`、单选组和签名；`select_schemas`、hotkeys 等行为按参考或明确返回未实现。
+- [ ] W5.7 部署与数据管理：预构建、副本/校验、词典同步、用户词合并和备份恢复采用兼容格式；清理只移旧垃圾不删除有效数据。
+- [ ] W5.8 JNI：补缺失导出；替换 ASCII/维护/同步/T9 补丁/模块查询等恒值或空实现；页面大小/目录/初始化按参考；Android 交叉编译与宿主 JNI 冒烟。
+- [ ] W5.9 单独决策二进制 ABI 目标：若要直接替换 `rime_get_api/rime_api.h`，保留现有 `Xime*` 为扩展并提供严格兼容入口；若不要求 ABI，至少保证符号语义与调用结果一致。
+
+**验收：** C harness 对两端调用相同 API 序列结果一致；JNI 导出对比无缺失；多会话、维护、配置签名与 levers 写入能被参考读取。
+
+**依赖：** W1、W4；JNI 部分依赖 W7 补丁接口。
+
+### W6. Octagram 与语法造句（P1）
+
+- [ ] W6.1 先冻结编码兼容策略：做 C++/Rust 编码向量对照；默认必须复现参考 fork 的实际行为以保证现有 `.gram` 命中。若要修正多字节漏移位，只能新增显式格式版本/迁移工具，不能默认破坏兼容。
+- [ ] W6.2 二进制互操作：Rust 读取真实 C++ `.gram` 查询一致；Rust 构建器产物由 C++ 读取并命中；覆盖 CJK、扩展区、假名、西里尔、emoji、标点，记录已知最大规模；革除构建路径 `expect` panic。
+- [ ] W6.3 接入真实 Poet：按 W2.3 实现 grammar BeamSearch、正确 preceding/context、多句；用真实 `.gram` 而非假 Grammar 证明能改变并改善候选。
+- [ ] W6.4 生命周期：切方案清除/替换 grammar；grammar 身份进入增量缓存键；无模型、空库、打开失败时降级行为与参考一致。
+- [ ] W6.5 资源：模式只读映射/按语言共享可释放；避免整文件多次复制和每会话重复加载。
+- [ ] W6.6 工具：如要求完整插件能力，补 `build_grammar` CLI（stdin/文件、编码、排序、输出、错误码）和金文件；训练/频估计算法不属于参考插件范围，单列后续。
+
+**验收：** C++ 生成的模型查询与造句一致；Rust 生成的模型能互读；切换有/无 grammar 方案无旧模型污染；真实大模型内存无无界增长。
+
+**依赖：** W0、W2.3；W1 生命周期。
+
+### W7. T9 完整行为（P1；规模大，W0 后建立独立子计划）
+
+#### 基础模型与输入
+
+- [ ] W7.1 `PinyinMap`：补全 413 音节（含缺失 9 个）、完整声调归一、从长到短的 FirstSyllableOptions、缓存与错误边界；长度/顺序差分。
+- [ ] W7.2 消费计算：从真实 RIME 候选 `end()`/code/派生拼写、声调与分隔符计算数字消费；支持用户词整段消费；与 `T9RightCommitUtils` 对齐。
+- [ ] W7.3 状态机/Buffer/Processor：完整按键、锁定、左选替换、分隔符、待发送动作、zombie RC/外部清空、从 undo/段阶段重建状态；移除不必要全局克隆与串行化。
+
+#### 右选、撤销与过滤
+
+- [ ] W7.4 拆分并移植三种右选策略：apostrophe、letter-buffer、digit-segment 的全部分支、回退、部分/全提交收尾、清 undo/分隔符及异常防御。
+- [ ] W7.5 UndoModel：`delete_min_pos`、全拼/简拼阶段、TailConsume、删除位置比较、联动撤销防连击、删除操作栈同步；替换生产路径 `expect`。
+- [ ] W7.6 T9Filter：默认值与 script translator 判定、全数字前置条件、真实 Phrase 单音节单汉字/非 completion 校验、惰性 100 项窗口、`'t9` 包装/genuine/码缓存。
+- [ ] W7.7 面板状态：unassigned 非空清零、selection digits/separator 多级回退、候选选中与 JNI 视图一致。
+
+#### 翻译、学习与接线
+
+- [ ] W7.8 DateTranslator：完整 keyword/全拼数字码/简拼/声调分隔/中文触发/农历别名；真实 Translator 合并排序；去掉错误 `jt` 或改为参考规则。
+- [ ] W7.9 用户词闭环：候选捕获编码→Memory 优先 RIME userdb、不可解析才落 T9 数字库；Forget 回滚；数字库 lookup 真正参与召回/调频；正确事务、声调/规则编码/Prism 兜底。
+- [ ] W7.10 组件注册：`t9_processor/t9_filter/t9_date_translator` 真实注册，按参考生成并维护 schema 补丁；JNI `nativeEnsureT9SchemaPatches` 不再假成功。
+- [ ] W7.11 将 C++ T9 全部场景迁移为参考差分（不仅镜像单测），补跨轮状态机序列与用户词持久化测试。
+
+**验收：** 左选/右选/替换、输入/选择/撤销全组合序列与参考一致；数字用户词学习可被下一轮召回并跨重启持久化；所有 T9 schema 自动补丁可用；JNI 面板和操作不再空转。
+
+**依赖：** W0、W1；候选生成依赖 W2，用户库依赖 W4。
+
+## 5. 里程碑
+
+### M0：测量与决策基线
+
+- W0 最小 oracle、trace 格式、快速差分 CI 完成；
+- W0.6 跨平台测试入口修好；
+- W3.0 与 W6.1 两项架构决策有记录；
+- 记录当前 Rust/C++ 已知差异账本。
+
+### M1：核心状态机可替换
+
+- W1 完成部分确认、上屏、回滚、通知、真实 lazy translation/menu；
+- Session 不再维护第二套候选/选择/提交逻辑；
+- 简单方案及五笔/拼音基础回放零差异。
+
+### M2：词典与持久化互操作
+
+- W4.1–W4.9 完成；Rust/C++ 编译产物和用户库交叉读写通过；
+- ScriptTranslator 查询权重与排序可依赖 W4 的稳定输出。
+
+### M3：核心翻译与高级方案行为
+
+- W2 的 ScriptTranslator、Poet、TableTranslator、主要 processors/filters 完成；
+- W6 的真实 Octagram 接入通过（至少无模型路径先通过，有模型随后）。
+- 万象基础/常用候选与参考一致，已有自动回归。
+
+### M4：Lua 高级能力
+
+- W3 完成；上游样例与万象高级脚本真实生效；
+- 去除静默吞错后套件通过，通知/学习/排序/提示链路一致。
+
+### M5：宿主接口与 T9
+
+- W5 完成；C API/JNI/maintenance/部署/levers 一致；
+- W7 完成，T9 全状态序列、学习闭环与自动补丁通过。
+
+### M6：性能、资源与发布验收
+
+- [ ] W8.1 以 oracle 场景做 CPU、输入到首屏延迟、峰值/稳态内存、会话增长基准；设定并达到预算。
+- [ ] W8.2 消除永久缓存、无界日志、重复映射/整表克隆和不必要全局锁。
+- [ ] W8.3 长稳/压力：大量用户词、多会话、方案反复切换、损坏数据库、大 grammar、连续 T9 撤销。
+- [ ] W8.4 更新 README、schema-coverage 等文档，只将已通过差分和真实回放的项标为完成。
+- [ ] W8.5 发布候选在 Windows 实机回归基本输入、已有修复与主要方案，再按正常部署流程安装。
+
+## 6. 依赖关系与建议推进顺序
+
+```text
+W0 差分基础设施 ──┬──> W1 Engine 状态机 ──┬──> W2 Gears/Translator/Poet ──> W6 Octagram
+                  │                       ├──> W3 Lua 兼容层
+                  │                       └──> W5 API/JNI/配置/部署
+                  ├──> W4 词典/存储/用户库 ──> W2、W7 的查询与学习
+                  └──> W7 T9（在 W0 后即可独立补纯函数/状态，最终接 W1/W2/W4）
+```
+
+建议先做第一轮可交付切片：
+
+1. W0 oracle + 把本计划中的已知差异变成失败测试/账本。
+2. W3.0 Lua 运行时决策、W6.1 Octagram 编码决策、W4 Prism/Table 兼容格式决策——这三项会决定后续返工量。
+3. W1.1–W1.3 状态模型和真实选择/确认，同时从 Session 迁出已有句候选顺序逻辑。
+4. W4 中低风险高价值修复先行：Prism v4 纠错上限、encoded 用户词、tick 语义、compact/查询排序。
+5. W3 Lua 先做 KeyEvent/上下文通知/候选富字段，让万象高级功能可被真实测试，而不是继续堆黑盒兼容。
+6. W2 的 ScriptTranslator/Poet 与 W6 同步推进，避免语法模型两次返工。
+7. W7 T9 在 oracle 下拆成输入/右选撤销/过滤/学习四段，逐段合入。
+
+## 7. 验收矩阵
+
+| 层级 | 检查内容 | 要求 |
+|---|---|---|
+| 单元 | 状态转移不变量、纯函数、边界 | 快速、跨平台；新增行为必须有回归用例 |
+| 状态差分 | 每一步 input/segments/status/tags/caret/options/highlight | 与参考精确一致 |
+| 候选差分 | 文本、来源、注释、preedit、顺序、权重 | 元数据/顺序精确，浮点按约定容差 |
+| 事件差分 | commit/select/delete/update/option 通知与参数 | 次数、顺序、对象状态一致 |
+| 数据互操作 | table/prism/reverse/userdb/.gram/配置/备份 | 双向可读、写入可被另一端继续使用 |
+| API/JNI | 生命周期、多会话、错误码、符号覆盖 | 语义一致；ABI 若列为目标则二进制替换可运行 |
+| 真实方案 | 五笔、拼音、万象常用与高级模块 | 无脚本初始化/回调静默失效；输出与参考一致或有明确批准的差异 |
+| 性能资源 | 首屏延迟、CPU、RSS、会话/连续切换增长 | 无泄漏/无界缓存，达到 M6 预算 |
+
+所有已知差异必须显式登记，不能通过删除断言、放宽顺序比较或永久关闭测试来“通过”。真实私有数据/大型模型可放按需套件，但公开最小复现要留在快速套件。
+
+## 8. 风险与决策记录
+
+| 风险/决策 | 处理 |
+|---|---|
+| Lua 自研兼容层持续补洞仍不等价 | W3.0 尽早决策；行为对齐优先考虑真实 PUC Lua/C ABI |
+| 一次重写 Engine 导致主路径大回退 | W1 按模型→选择→流→通知切片；差分与功能开关并行验证 |
+| 修正“明显 bug”造成与现有 C++ 模型不兼容 | Octagram 编码、Prism/Darts 格式默认兼容参考；新格式单独版本化 |
+| 万象高级脚本表面可用、实际 pcall 吞错 | 初始化/回调错误计入测试失败；建立每个模块的冒烟检查 |
+| 用户数据丢失或衰减错误 | 用户库修复先补互操作/恢复/回滚测试，再切默认持久化路径 |
+| T9 范围过大拖慢核心 | 核心 W0–W4/M1–M3 优先；T9 建独立详细任务和里程碑，按可验证子路径交付 |
+| 性能优化掩盖语义差异 | 先行为差分通过，再 W8 基准优化；不以缓存改变结果 |
+| 文档/测试造成“已完成”假象 | 以 W0 oracle 与真实方案回放作为完成证据，完成时同步更新覆盖表 |
+
+重大架构选择（Lua 运行时、Octagram 编码、Prism/Table 文件兼容、是否提供 `rime_get_api` 二进制 ABI）应留下简短决策记录，写清选项、依据、影响范围及回滚方式。
+
+## 9. 总完成定义
+
+- [ ] P0 差分套件对参考实现无未解释差异。
+- [ ] C++ 词典/prism/反查/用户库/grammar/配置与 Rust 可双向互操作。
+- [ ] 万象等真实复杂方案加载无静默失败，常用与高级功能达到参考行为。
+- [ ] T9 完整输入、选择、撤销、过滤、学习、持久化和自动补丁通过全场景差分。
+- [ ] C API/JNI 生命周期、维护、部署、配置和提交语义一致；JNI 无缺失/假成功导出。
+- [ ] `cargo fmt --all -- --check`、严格 clippy、跨平台测试、差分套件和长稳基准全部通过。
+- [ ] 文档与真实覆盖一致；不把“有函数/有单测/能出候选”冒充完整移植。
