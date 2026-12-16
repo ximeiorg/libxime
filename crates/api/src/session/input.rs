@@ -151,6 +151,7 @@ impl Session {
             }
         }
         mark!("prepare");
+        let translator_start = collected.len();
         for translator in &mut self.translators {
             if let Some(mut translation) =
                 Translator::translate(translator, &translator_input, &segmentation)
@@ -173,6 +174,13 @@ impl Session {
             }
         }
         mark!("translators");
+        // 与 `ScriptTranslation::Evaluate` 一致：已有整段严格匹配码表词时不造句。
+        let has_reliable_phrase = collected[translator_start..].iter().any(|candidate| {
+            candidate.candidate_type() == "phrase"
+                && candidate.start() == 0
+                && candidate.end() == lookup_input.len()
+        });
+        let mut history_prefix = 0usize;
         if let Some(history) = &self.history_translator
             && !history.input.is_empty()
             && history.input == lookup_input
@@ -195,6 +203,7 @@ impl Session {
                     break;
                 }
             }
+            history_prefix = history_candidates.len();
             history_candidates.append(&mut collected);
             collected = history_candidates;
         }
@@ -243,12 +252,25 @@ impl Session {
         }
         mark!("user_dict");
         let had_candidates = !collected.is_empty();
-        if let Some((text, weight)) = self.sentence_candidate(lookup_input) {
+        // 与 `ScriptTranslation::Evaluate` 一致：整段严格匹配系统词或用户词时
+        // 不生成句候选；句候选属于脚本翻译器，必须排在其前缀词条之前。
+        let has_reliable_user_phrase = user_candidates
+            .iter()
+            .any(|candidate| candidate.end() == lookup_input.len());
+        let raw_sentence = if has_reliable_phrase || has_reliable_user_phrase {
+            None
+        } else {
+            self.sentence_candidate(lookup_input)
+        };
+        if let Some((text, weight)) = raw_sentence {
             let sentence = std::sync::Arc::new(
                 engine::candidate::SimpleCandidate::new("sentence", 0, lookup_input.len(), text)
                     .with_quality(weight),
             );
-            collected.push(sentence);
+            collected.insert(
+                (translator_start + history_prefix).min(collected.len()),
+                sentence,
+            );
             // 参考实现的句式翻译还带出「比输入短的前缀词条」，只在没有码表候选时才有。
             if !had_candidates {
                 collected.extend(self.prefix_entries(lookup_input));
