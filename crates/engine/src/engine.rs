@@ -50,6 +50,9 @@ pub struct Engine {
     filter_instances: Vec<Option<Box<dyn Filter>>>,
     /// 已同步到组合的 Context `update_serial`（同 C++ `OnContextUpdate` 触发口径）。
     composed_update_serial: u64,
+    /// 最近一次提交上屏的文本（同 C++ `Engine::sink` 输出）。
+    last_committed: String,
+    commit_serial: u64,
 }
 
 impl Default for Engine {
@@ -72,6 +75,8 @@ impl Default for Engine {
             filters: Vec::new(),
             filter_instances: Vec::new(),
             composed_update_serial: 0,
+            last_committed: String::new(),
+            commit_serial: 0,
         }
     }
 }
@@ -161,6 +166,20 @@ impl Engine {
                 when: None,
             })
             .collect();
+        }
+        // 同 C++ `Editor` 构造：组件实例化时写入 `_auto_commit`，
+        // `express_editor` 为真、`fluid_editor`/`fluency_editor` 为假。
+        // 方案未声明编辑器组件时保持未设置。
+        let mut auto_commit = None;
+        for spec in &self.processors {
+            match spec.name.split('@').next().unwrap_or(&spec.name) {
+                "express_editor" => auto_commit = Some(true),
+                "fluid_editor" | "fluency_editor" => auto_commit = Some(false),
+                _ => {}
+            }
+        }
+        if let Some(value) = auto_commit {
+            self.context.set_option("_auto_commit", value);
         }
         self.processor_instances.clear();
         self.processor_instances
@@ -346,6 +365,134 @@ impl Engine {
             return true;
         }
         false
+    }
+
+    /// 原生选择语义：`Context::Select` 状态 + `ConcreteEngine::OnSelect`
+    /// （`Close → Confirm/Forward → Commit/Compose`）。
+    pub fn select(&mut self, index: usize) -> bool {
+        if !self.context.set_selected_candidate(index) {
+            return false;
+        }
+        self.on_select();
+        self.context.notify_select();
+        self.sync_composition();
+        true
+    }
+
+    /// 按键选词走原生提交：候选按整串输入确认（保持旧键盘路径直接上屏）。
+    pub fn select_covering_input(&mut self, index: usize) -> bool {
+        if !self.context.set_selected_candidate_covering_input(index) {
+            return false;
+        }
+        self.on_select();
+        self.context.notify_select();
+        self.sync_composition();
+        true
+    }
+
+    /// 原生确认语义：`Context::ConfirmCurrentSelection` + `OnSelect`。
+    pub fn confirm_current_selection(&mut self) -> bool {
+        if !self.context.mark_confirmed_selection() {
+            return false;
+        }
+        self.on_select();
+        self.context.notify_select();
+        self.sync_composition();
+        true
+    }
+
+    /// 同 C++ `ConcreteEngine::OnSelect`：截断部分候选、确认/前移分段，
+    /// 到末尾按 `_auto_commit` 直接提交或继续留空段，否则推进 caret 并重组。
+    fn on_select(&mut self) {
+        let input_len = self.context.input().len();
+        let end = {
+            let Some(segment) = self.context.composition_mut().back_mut() else {
+                return;
+            };
+            segment.close();
+            let end = segment.end;
+            if end == input_len {
+                segment.status = crate::segmentation::SegmentStatus::Confirmed;
+            }
+            end
+        };
+        if end == input_len {
+            if self.context.get_option("_auto_commit") {
+                self.commit_composition();
+            } else {
+                self.context.composition_mut().forward();
+            }
+            return;
+        }
+        let reached_caret_pos = end >= self.context.caret_pos();
+        self.context.composition_mut().forward();
+        if reached_caret_pos {
+            self.context.set_caret_pos(input_len);
+        }
+        self.compose();
+    }
+
+    /// 同 C++ `Context::Commit` + `ConcreteEngine::OnCommit`：
+    /// 按段写入提交历史、记录上屏文本、发 commit 通知后清空组合。
+    pub fn commit_composition(&mut self) -> bool {
+        if !self.context.is_composing() {
+            return false;
+        }
+        let input = self.context.input().to_string();
+        let mut records: Vec<(String, String)> = Vec::new();
+        let mut last_index: Option<usize> = None;
+        let mut end = 0usize;
+        for segment in self.context.composition().segments() {
+            if let Some(candidate) = segment.get_selected_candidate() {
+                let candidate_type = candidate.candidate_type();
+                if let Some(index) = last_index.filter(|&index| records[index].0 == candidate_type)
+                {
+                    records[index].1.push_str(candidate.text());
+                } else {
+                    records.push((candidate_type.to_string(), candidate.text().to_string()));
+                    last_index = Some(records.len() - 1);
+                }
+                if segment.status >= crate::segmentation::SegmentStatus::Confirmed {
+                    last_index = None;
+                }
+                end = candidate.end();
+            } else {
+                let text = input
+                    .get(segment.start..segment.end)
+                    .unwrap_or("")
+                    .to_string();
+                records.push(("raw".to_string(), text));
+                end = segment.end;
+            }
+        }
+        if input.len() > end {
+            records.push((
+                "raw".to_string(),
+                input.get(end..).unwrap_or("").to_string(),
+            ));
+        }
+        for (commit_type, text) in records {
+            self.context.push_commit_record(commit_type, text);
+        }
+        self.last_committed = if self.context.get_option("dumb") {
+            String::new()
+        } else {
+            crate::composition::commit_text(self.context.composition())
+        };
+        self.commit_serial = self.commit_serial.wrapping_add(1);
+        self.context.notify_commit();
+        self.context.clear();
+        self.composed_update_serial = self.context.update_serial();
+        true
+    }
+
+    /// 最近一次提交文本（同 C++ `Engine::sink` 收到的内容）。
+    pub fn committed_text(&self) -> &str {
+        &self.last_committed
+    }
+
+    pub fn commit_serial(&self) -> u64 {
+        self.commit_serial
     }
 
     /// Session 影子管线兑底：末段菜单无候选时走整串翻译建 context 菜单

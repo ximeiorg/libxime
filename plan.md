@@ -74,6 +74,8 @@
   - [x] 2026-12-17：补齐 `Spans` 类型与 `PhraseEntry`/`PhraseCandidate`/`SentenceCandidate`（结构化 entry、components、word_lengths、`GraphSyllabifier`/`SentenceSyllabifier`/静态 spans、`PhraseSyllabifier` 惰性 spans）；`Segment.spans` 字段与 `refresh_spans`/`effective_spans`；`Context::spans` 按 lua `CompositionReg::spans` 口径汇总段候选与边界；脚本/码表/用户词/句候选全部迁到结构化候选，Poet 输出组件词条；Navigator/Editor 按音节跳转改走 `Spans`；学习链路仍沿用 `Candidate::code` 字符串（W2/W3.3 再切 entry）
 - [x] W1.2 移植原生组合生命周期：`Compose → CalculateSegmentation → TranslateSegments`，保留同前缀已确认段，按段惰性翻译。（2026-12-17：Engine 提供 `compose`/`calculate_segmentation`/`translate_segments`/`sync_composition`；Context 记录 `update_serial`，处理器修改输入/清空/高亮后按键收尾自动 Compose；`Context::set_option` 按 `OnOptionUpdate` 清未确认段并由 `sync_composition` 重组；`Context::has_menu` 同 C++ 认段菜单非空；新增 `composition_lifecycle_test` 5 条覆盖同前缀段保留、按段不重译、caret 后多译一段、选项刷新）
 - [ ] W1.3 实现真实选择语义：`Select → OnSelect → Close/Forward`、部分上屏、自动上屏、重开旧选择/旧段、Backspace 回退、取消恢复。
+  - [x] 2026-12-17：Engine 原生 `select`/`confirm_current_selection`/`OnSelect`（`Segment::Close`、Confirm/Forward、`_auto_commit`、部分选择截断与余段重组、`reopen_previous_selection`）与 `commit_composition`（按段写 `CommitHistory`、`committed_text`、commit→update→select 通知顺序）；新增 `selection_lifecycle_test` 6 条
+  - [x] 2026-12-17：Session 候选选择改走 Engine 原生流程：API `select_candidate`/按键选择（Selector/ExpressEditor 经 `pending_select_index`）调用 `Engine::select`（按键路径 `select_covering_input`），提交与后续管线复用原生 commit；`Context` 将菜单候选装入段菜单时对零长注入候选按整串输入归一。补 3 条引擎级回归：`backspace_rolls_back_confirmed_selection_to_guess`、`backspace_after_partial_selection_pops_input_and_recomposes`、`cancel_composition_clears_and_allows_fresh_input`（`selection_lifecycle_test` 9 条全过）
 - [x] W1.4 补齐翻译流类型：`CacheTranslation`、`DistinctTranslation`、`PrefetchTranslation`；修正 `MergedTranslation` 的实时已发候选比较；Menu 按需 `Prepare` 和页面/高亮语义对齐。（2026-12-17：实现并移植 `Cache/Distinct/PrefetchTranslation` 测试；`MergedTranslation` 与 `Menu::candidates` 共享实时已供候选列表；`Menu` 的 Prepare/CreatePage/GetCandidateAt 按需拉取；码表/脚本翻译器外包 `DistinctTranslation`）
 - [ ] W1.5 Filter 作为持久组件按 tag/segment 延迟挂入，不再每次输入新建并全量 apply。
 - [ ] W1.6 统一通知生命周期：Context update/option/property/select/commit/delete；未处理键进入 `CommitHistory`；按段真实类型上屏并触发学习；预测、历史、Lua 通知都基于同一事件源。
@@ -81,6 +83,7 @@
   - [x] 2026-12-17：Context property 存储/通知、`clear_composition` 走 `AbortComposition`（补 abort 通知）；oracle-diff 采集并比较 `properties`
   - [ ] 剩余：Context `option`/`property`/`delete` 通知全链路统一（含 Lua 同步）、按段真实类型上屏并触发学习、预测/历史/Lua 通知同源事件
 - [ ] W1.7 将 Session 收缩为宿主协议适配层：只负责 IPC/TSF/UI 状态、预算时间与宿主动作，不再手动重排候选、模拟分段或维护影子提交。
+  - [x] 2026-12-17：候选选择已改走 Engine 原生选择/提交链路（部分候选仍由 Session 续接余下输入重组）；保留学习/Lua/预测/提交历史语义
 - [ ] W1.8 保留并回归已有修复：空闲 Backspace 透传、ASCII 模式切换、方案切换异步化、句候选顺序与精确词抑制。
 
 **验收：** 合成用例和五笔/拼音用例逐按键状态一致；部分确认/回选/取消/重开/预测/学习形成闭环；移除 Session 侧重复管线后无行为回退。

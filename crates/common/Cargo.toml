@@ -5,5 +5,5 @@ edition = "2024"
 
 [dependencies]
 
-[dev-dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"

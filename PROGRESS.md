@@ -8,9 +8,10 @@
 ## 当前基线
 
 - Rust 基线：`dc95c6c`（+ plan.md 提交 `8d5703b`；本轮基于 `4a666b7`）
-- `cargo test --workspace --offline --no-fail-fast`：**975 passed / 0 failed / 17 ignored**（2026-12-17）
+- `cargo test --workspace --offline --no-fail-fast`（Windows）：**980 passed / 0 failed / 17 ignored**（2026-12-17；macOS 另有 2 条 unix 日志用例）
   - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 通过。
   - 修复基线的 2 个失败用例（`dict` `predictive_lookup` / `predictive_lookup_follows_prism_order`）：它们断言的是旧排序（同层按字母序），而 HEAD 已按 C++ `compare_head_entries` 改为「剩余码长度 → chunk 头权重降序 → 插入序」，同步改断言。
+  - 跨平台测试补齐（W0.6）：`common` 日志的 fd/byte 用例按 `cfg(unix)` 隔离、`lua_runtime_test` 的 `package.path` 路径统一 `/`、`resource_resolver_test::resolve_path` 改用临时目录断言，Windows 全量测试不再有编译/运行失败。
   - 合成差分：54 cases，0 未解释差异（326 条已登记，0 过期）；账本按本轮新差异重生成。W2.2 用户词/句候选相关条目已清零（仅 `min-learn-commit-again` 的 `files` 浮点格式留在 W4.7）；本轮 W1.4/W1.1 改动后 9 条 T9 过期差异消解。
 - 官方核心用例 216/216；T9 用例 348/348；JNI 70 符号；双 ABI Android 交叉编译通过
 - C++ 参考实现：`/Users/kingzcheung/StudioProjects/Xime/app/src/main/jni`
@@ -56,8 +57,9 @@
 
 ### 下一步
 
-- [ ] W1 剩余：W1.3 选择语义接入 Engine；W1.5 Filter 持久组件；W1.6 option/property/delete 通知与按段学习统一；W1.7 Session 收缩；W1.8 补方案切换异步化回归
-- [ ] 合成账本最大簇：W2.5 affix 116 条、W7.3 T9 56 条、W2.4 码表 37 条（按账本 work_item 逐条修，W2/W3/W4/W6/W7）
+- [ ] W1.3 收尾/W1.7：Session 确认/取消等剩余路径继续走原生 `confirm_current_selection`/`abort_composition`，并迁出会话侧其余影子管线（W1.5/W1.6）
+- [ ] W1.5 Filter 持久组件；W1.6 option/property/delete 通知与按段学习统一；W1.8 补方案切换异步化回归
+- [ ] 合成账本最大簇：W2.5 affix 116 条（夹具 `minimal_affix` 缺 `engine/processors`/`translators`，C++ 侧无组件而 Rust 走兜底链；需先决定夹具与默认链口径）、W7.3 T9 56 条、W2.4 码表 37 条（按账本 work_item 逐条修，W2/W3/W4/W6/W7）
 - [ ] W4.7 `UserDbValue::pack` 浮点格式（C++ `std::ostringstream` 默认 6 位有效数字 vs Rust 全精度）及剩余用户库学习链路
 - [ ] t9_flush() 挂接（`tools/oracle-diff` 每键调 `t9_flush`，引擎侧无对应入口）；T9 空格/候选路径（W7.3/W7.9）
 - [ ] CI workflow 上线后复核 scheduled 真实词典任务与 PR 缓存命中
@@ -105,6 +107,23 @@
 - [x] 新增 `engine/tests/composition_lifecycle_test.rs` 5 条：处理器触发生成组合、同前缀已确认段保留且只译新段、caret 后只多译一段、选项变化清未确认段并重组、已译段不重复翻译
 - [x] 全量 975 passed / 0 failed；fmt/clippy 通过；合成差分 0 条差异（326 条已登记，0 过期）
 
+### 本轮（W1.3 原生选择语义，2026-12-17）
+
+- [x] 跨平台测试基线：`logging_test` 两条 unix 专项用例按 `cfg(unix)` 隔离（`libc` 改为 unix dev-dependency）；`supports_require_and_coroutines` 的 Lua `package.path` 路径统一正斜杠；`resource_resolver_test::resolve_path` 用临时目录断言
+- [x] `Engine::apply_schema` 按 C++ `Editor` 构造口径写入 `_auto_commit`（`express_editor` 真、`fluid_editor`/`fluency_editor` 假，无编辑器组件不设置），去掉 `create_session`/`switch_schema` 的无条件写入
+- [x] `Engine` 原生选择：`select`/`confirm_current_selection` → `OnSelect`（`Segment::Close` 部分截断、到末尾确认后按 `_auto_commit` 提交或补空段、未到末尾 `Forward` + caret 推进 + `Compose` 余段重组）；`commit_composition` 按段写 `CommitHistory`（邻接同类型合并、确认段断组、raw 尾段）、记录 `committed_text`/`commit_serial`，通知顺序 `commit → update(clear) → select`
+- [x] `Context` 拆分 `set_selected_candidate`/`mark_confirmed_selection` 状态部分供 Engine 编排；`CommitRecord` 增加 `commit_type` 与 20 条上限的 `push_commit_record`；`composition::commit_text` 供 Engine 复用
+- [x] 新增 `engine/tests/selection_lifecycle_test.rs` 6 条：自动上屏提交与通知顺序、部分候选截断+余段重组、重开旧选择恢复段、非自动上屏补空段、raw 段确认提交、无效选择不通知
+- [x] 合成差分 `check_golden.sh`：0 条未解释差异（326 条已登记，0 过期）；全量 977 passed / 0 failed；fmt/clippy 通过（未提交 git）
+
+### 本轮（W1.7 候选选择原生流程，2026-12-17）
+
+- [x] `Context`：`select_menu_candidate` 记录 `pending_select_index`；新增 `set_selected_candidate_covering_input` 与 `install_context_selection_menu`（将 Context 菜单前 `index+1` 个候选装入末段 `Segment.menu`，零长注入候选按整串输入归一化 `end=input.len()`，重建整段 Guess 组合）；`Engine` 新增 `select_covering_input`
+- [x] `Session::select_candidate` 改走 `Engine::select`：部分候选截断后清空输入、提交已选部分、余下输入重新 `set_input` 重组；整段候选交给原生提交，`trim` 后无自动提交时补 `commit_composition`；保留 `finish_selected_candidate`（学习/Lua/预测/历史/`commit_serial`）
+- [x] 按键路径（Selector/ExpressEditor 的 `select_menu_candidate`）经 `pending_select_index` 改走 `Session::select_candidate_from_key` → `Engine::select_covering_input`，同步清理旧 pending commit 字段
+- [x] 新增 3 条引擎级回归：`backspace_rolls_back_confirmed_selection_to_guess`、`backspace_after_partial_selection_pops_input_and_recomposes`、`cancel_composition_clears_and_allows_fresh_input`（`selection_lifecycle_test` 9 passed）
+- [x] 全量 980 passed / 0 failed / 17 ignored；`api_session_test` 165 passed / 1 ignored；fmt/clippy 通过；合成差分 54 cases 0 差异（326 条已登记，0 过期）；未提交 git
+
 ## 上班打卡记录
 
 - 读 plan.md、local_docs/progress.md、final-status.md、completeness-review.md；基线 949 tests 复核通过。
@@ -118,3 +137,5 @@
 - 2026-12-17 续做 W1：补齐 W1.4 翻译流类型与实时比较、W1.1 Context 数据模型/字节位置/选择编辑方法、W1.6 property/abort 通知链路；合成账本 326 条（9 条过期消解）、0 未解释；全量 958 passed / 0 failed；fmt/clippy 通过。未提交 git。
 - 2026-12-17 续做 W1.1 收尾：新增 `Spans`、`PhraseEntry`/`PhraseCandidate`/`SentenceCandidate`/syllabifier、`Segment.spans` 与 `Context::spans`，脚本/码表/用户词/句候选迁移到结构化候选，Poet 输出组件词条，Navigator/Editor 改走 `Spans`；合成差分 0 未解释（326 条已登记）；全量 970 passed / 0 failed；fmt/clippy 通过。未提交 git。
 - 2026-12-17 续做 W1.2：Engine 原生 `compose`/`calculate_segmentation`/`translate_segments`/`sync_composition`，Context `update_serial` 驱动按键收尾自动重组，选项变化清未确认段并重组，`has_menu` 认段菜单；新增 5 条生命周期测试；合成差分 0 未解释；全量 975 passed / 0 failed；fmt/clippy 通过。未提交 git。
+- 2026-12-17 续做 W1.3：修 Windows 测试可移植性（3 处）；`apply_schema` 按编辑器组件写 `_auto_commit`；Engine 原生 `select`/`confirm_current_selection`/`OnSelect`/`commit_composition` 与按段提交历史；新增 6 条选择生命周期测试；合成差分 0 未解释（326 条已登记）；全量 977 passed / 0 failed；fmt/clippy 通过。未提交 git。
+- 2026-12-17 续做 W1.7：Session 候选选择改走 Engine 原生流程（`select_candidate`/按键选择），`Context` 支持 Context 菜单装入段菜单与整串归一化；补 3 条引擎级回退/取消回归；全量 980 passed / 0 failed / 17 ignored；合成差分 0 差异；fmt/clippy 通过。未提交 git。

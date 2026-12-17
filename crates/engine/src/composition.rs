@@ -144,23 +144,7 @@ impl Composition {
     }
 
     pub fn get_commit_text(&self) -> String {
-        let mut result = String::new();
-        let mut end = 0usize;
-        for segment in self.segments() {
-            if let Some(candidate) = segment.get_selected_candidate() {
-                end = candidate.end();
-                result.push_str(candidate.text());
-            } else {
-                end = segment.end;
-                if !segment.has_tag("phony") {
-                    result.push_str(slice(self.input(), segment.start, segment.end));
-                }
-            }
-        }
-        if self.input().len() > end {
-            result.push_str(slice(self.input(), end, self.input().len()));
-        }
-        result
+        commit_text(&self.segmentation)
     }
 
     pub fn get_script_text(&self, keep_selection: bool) -> String {
@@ -265,6 +249,27 @@ impl Composition {
         }
         preview
     }
+}
+
+/// 组合的提交文本；同 C++ `Composition::GetCommitText`。
+pub fn commit_text(segmentation: &Segmentation) -> String {
+    let mut result = String::new();
+    let mut end = 0usize;
+    for segment in segmentation.segments() {
+        if let Some(candidate) = segment.get_selected_candidate() {
+            end = candidate.end();
+            result.push_str(candidate.text());
+        } else {
+            end = segment.end;
+            if !segment.has_tag("phony") {
+                result.push_str(slice(segmentation.input(), segment.start, segment.end));
+            }
+        }
+    }
+    if segmentation.input().len() > end {
+        result.push_str(slice(segmentation.input(), end, segmentation.input().len()));
+    }
+    result
 }
 
 /// 按字节切片；非法边界返回空串。

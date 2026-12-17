@@ -25,13 +25,15 @@ fn supports_require_and_coroutines() {
         "return { name = 'xime', hello = function() return 'hi' end }",
     )
     .unwrap();
+    // Lua 字符串里的 Windows 反斜杠路径会被当作转义符，统一成正斜杠。
+    let dir_text = dir.display().to_string().replace('\\', "/");
     let script = format!(
         "package.path = '{}' .. '/?.lua;' .. package.path\n\
          local greet = require('greet')\n\
          local co = coroutine.create(function(a) coroutine.yield(a + 1); return a + 2 end)\n\
          local _, value = coroutine.resume(co, 41)\n\
          return greet.hello() .. ':' .. greet.name .. ':' .. tostring(value)",
-        dir.display()
+        dir_text
     );
     let lua = LuaRuntime::new();
     assert_eq!(lua.eval_text(&script).unwrap(), "hi:xime:42");

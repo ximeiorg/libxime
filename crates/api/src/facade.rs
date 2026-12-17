@@ -80,12 +80,11 @@ impl XimeApi {
                 max_encode_phrase_length: 0,
             },
         );
-        // `Editor::Editor` 构造时写入 `_auto_commit`（同 C++，非空输入直接上屏）。
-        if let Some(session) = self.sessions.get_mut(&id) {
-            session
-                .engine
-                .context_mut()
-                .set_option("_auto_commit", true);
+        // `_auto_commit` 由 `Engine::apply_schema` 按编辑器组件装配结果写入
+        // （同 C++ `Editor` 构造）；会话侧只同步选项缓存。
+        if let Some(session) = self.sessions.get_mut(&id)
+            && session.engine.context().get_option("_auto_commit")
+        {
             session
                 .option_state
                 .insert("_auto_commit".to_string(), true);

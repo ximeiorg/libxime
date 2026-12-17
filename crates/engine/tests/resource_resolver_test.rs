@@ -19,11 +19,13 @@ fn temp_root(name: &str) -> PathBuf {
 
 #[test]
 fn resolve_path() {
+    let root = temp_root("resolve");
     let mut resolver = ResourceResolver::new(minerals());
-    resolver.set_root_path("/starcraft");
+    resolver.set_root_path(&root);
     let actual = resolver.resolve_path("enough");
     assert!(actual.is_absolute());
-    assert_eq!(actual, PathBuf::from("/starcraft/not_enough.minerals"));
+    assert_eq!(actual, root.join("not_enough.minerals"));
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]

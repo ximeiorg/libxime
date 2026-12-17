@@ -674,6 +674,17 @@ impl Session {
         let before = self.engine.context().input().to_string();
         let key_event = engine::key_event::KeyEvent::new(keycode, modifier);
         let accepted = self.engine.process_key(&key_event);
+        if let Some(index) = self.engine.context_mut().take_pending_select_index() {
+            // 候选选择走 Engine 原生选择链路；清掉按键处理器留下的影子提交字段。
+            let _ = self.engine.context_mut().take_pending_commit();
+            let _ = self.engine.context_mut().take_pending_commit_input();
+            let _ = self.engine.context_mut().take_pending_commit_code();
+            let _ = self.engine.context_mut().take_pending_commit_select();
+            if self.select_candidate_from_key(index) {
+                return true;
+            }
+            return accepted;
+        }
         if let Some((text, commit_type)) = self.engine.context_mut().take_pending_commit() {
             let remainder = self.engine.context_mut().take_pending_commit_input();
             let code = self.engine.context_mut().take_pending_commit_code();
@@ -804,6 +815,18 @@ impl Session {
             for (key, fallback_text) in keys {
                 let before = self.engine.context().input().to_string();
                 let accepted = self.engine.process_synthetic_key(&key);
+                if let Some(index) = self.engine.context_mut().take_pending_select_index() {
+                    let _ = self.engine.context_mut().take_pending_commit();
+                    let _ = self.engine.context_mut().take_pending_commit_input();
+                    let _ = self.engine.context_mut().take_pending_commit_code();
+                    let _ = self.engine.context_mut().take_pending_commit_select();
+                    if !fallback.is_empty() {
+                        self.commit_text_typed(&fallback, "raw");
+                        fallback.clear();
+                    }
+                    self.select_candidate_from_key(index);
+                    continue;
+                }
                 if let Some((text, commit_type)) = self.engine.context_mut().take_pending_commit() {
                     let code = self.engine.context_mut().take_pending_commit_code();
                     let selected = self.engine.context_mut().take_pending_commit_select();

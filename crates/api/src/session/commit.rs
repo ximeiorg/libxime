@@ -227,6 +227,8 @@ impl Session {
         self.learned_entries.push(entry);
     }
 
+    /// 走 Engine 原生 `Select → OnSelect → Close/Confirm/Commit` 选候选；
+    /// 会话层只补学习、Lua 同步与部分选择的余段重建。
     pub fn select_candidate(&mut self, index: usize) -> bool {
         let Some(candidate) = self
             .engine
@@ -240,39 +242,114 @@ impl Session {
         let candidate_code = candidate.code().map(str::to_string);
         let candidate_type = candidate.candidate_type().to_string();
         if candidate_type == "switch"
-            && let Some(option) = candidate.code().map(str::to_string)
+            && let Some(option) = candidate_code.clone()
         {
             let enabled = self.engine.context().get_option(&option);
             self.engine.context_mut().set_option(&option, !enabled);
             self.option_state.insert(option, !enabled);
             self.page_no = 0;
             self.engine.set_input("");
+            self.engine.context_mut().clear_menu();
             return true;
         }
-        self.engine.context_mut().notify_select();
-        self.learn_selected_entry(&text, candidate_code.as_deref(), &candidate_type);
-        self.run_lua_select();
         let input = self.engine.context().input().to_string();
         let end = candidate.end().min(input.len());
         // `Context::Select` 只确认候选覆盖的段；补全/部分匹配候选
         // 选择后应保留剩余输入继续组合。
         let partial = end > 0 && end < input.len() && candidate_type != "prediction";
-        let remainder = if partial {
-            input.get(end..).map(str::to_string)
-        } else {
-            None
-        };
-        self.engine.set_input("");
-        self.last_committed = Some(text.clone());
-        self.last_commit_type = Some(candidate_type.clone());
-        self.push_commit_history(&text, &candidate_type);
-        self.run_lua_memorize(&text);
-        if let Some(remainder) = remainder.filter(|remainder| !remainder.is_empty()) {
-            self.set_input(&remainder);
-        } else {
-            self.refresh_prediction();
+        let before_commit_serial = self.engine.commit_serial();
+        if partial {
+            if !self.engine.select(index) {
+                return false;
+            }
+            let remainder = input.get(end..).map(str::to_string);
+            // 原生选择已按 `OnSelect` 截断末段；会话约定已选部分立即上屏、
+            // 余下输入按新串重新组合。
+            self.engine.set_input("");
+            self.finish_selected_candidate(&text, candidate_code.as_deref(), &candidate_type);
+            if let Some(remainder) = remainder.filter(|remainder| !remainder.is_empty()) {
+                self.set_input(&remainder);
+            } else {
+                self.refresh_prediction();
+            }
+            return true;
         }
+        if !self.engine.select(index) {
+            return false;
+        }
+        self.complete_full_selection(
+            &text,
+            candidate_code.as_deref(),
+            &candidate_type,
+            before_commit_serial,
+        );
         true
+    }
+
+    /// 按键选词入口：旧按键路径按整串确认候选；仍走 Engine 原生提交。
+    pub(crate) fn select_candidate_from_key(&mut self, index: usize) -> bool {
+        let Some(candidate) = self
+            .engine
+            .context_mut()
+            .menu_mut()
+            .and_then(|menu| menu.get_candidate_at(index))
+        else {
+            return false;
+        };
+        let text = candidate.text().to_string();
+        let candidate_code = candidate.code().map(str::to_string);
+        let candidate_type = candidate.candidate_type().to_string();
+        let before_commit_serial = self.engine.commit_serial();
+        if !self.engine.select_covering_input(index) {
+            return false;
+        }
+        self.complete_full_selection(
+            &text,
+            candidate_code.as_deref(),
+            &candidate_type,
+            before_commit_serial,
+        );
+        true
+    }
+
+    fn complete_full_selection(
+        &mut self,
+        text: &str,
+        candidate_code: Option<&str>,
+        candidate_type: &str,
+        before_commit_serial: u64,
+    ) {
+        if self.engine.commit_serial() == before_commit_serial {
+            // 方案未启用自动上屏时 `OnSelect` 只补空尾段；取消空尾段后提交。
+            self.engine.context_mut().composition_mut().trim();
+            self.engine.commit_composition();
+        }
+        let committed = self.engine.committed_text().to_string();
+        let text = if committed.is_empty() {
+            text.to_string()
+        } else {
+            committed
+        };
+        self.engine.context_mut().clear_menu();
+        self.finish_selected_candidate(&text, candidate_code, candidate_type);
+        self.encode_commit_history();
+        self.refresh_prediction();
+    }
+
+    /// 原生选择后的会话收尾：学习、Lua 通知、提交历史与记忆。
+    fn finish_selected_candidate(
+        &mut self,
+        text: &str,
+        candidate_code: Option<&str>,
+        candidate_type: &str,
+    ) {
+        self.learn_selected_entry(text, candidate_code, candidate_type);
+        self.run_lua_select();
+        self.last_committed = Some(text.to_string());
+        self.last_commit_type = Some(candidate_type.to_string());
+        self.commit_serial = self.commit_serial.wrapping_add(1);
+        self.push_commit_history(text, candidate_type);
+        self.run_lua_memorize(text);
     }
 
     pub fn commit_history(&self) -> &[CommitRecord] {

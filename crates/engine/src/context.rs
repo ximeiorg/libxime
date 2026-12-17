@@ -1,17 +1,20 @@
 //! Context。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Instant;
 
-use crate::candidate::phrase_spans;
+use crate::candidate::{SimpleCandidate, phrase_spans};
 use crate::key_event::KeyEvent;
 use crate::menu::Menu;
-use crate::segmentation::Segmentation;
+use crate::segmentation::{Segment, SegmentStatus, Segmentation};
 use crate::spans::Spans;
+use crate::translation::FifoTranslation;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct CommitRecord {
     pub text: String,
+    pub commit_type: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -126,6 +129,8 @@ pub struct Context {
     /// 本次提交是否来自「确认/选择候选」；只有它才会触发 select 通知，
     /// 原始上屏（Return / 标点直出等）对应参考实现的 `Context::Commit` 路径，不发 select。
     pending_commit_select: bool,
+    /// Processor 请求走 Engine 原生选择的候选下标；由 `select_menu_candidate` 写入。
+    pending_select_index: Option<usize>,
     /// Processor 请求的翻页动作：-1 上一页，1 下一页。
     pending_page: Option<i32>,
     pending_schema_select: Option<String>,
@@ -553,23 +558,106 @@ impl Context {
         self.notify_abort();
     }
 
-    /// 选中组合末段候选；同 C++ `Context::Select`。
-    pub fn select(&mut self, index: usize) -> bool {
-        let Some(segment) = self.composition.back() else {
-            return false;
-        };
-        let Some(menu) = &segment.menu else {
-            return false;
-        };
-        if menu.borrow_mut().get_candidate_at(index).is_none() {
-            return false;
+    /// 选中组合末段候选并更新状态（不通知）；同 C++ `Context::Select` 的状态部分。
+    ///
+    /// 会话侧候选挂在 Context 菜单（段菜单只是引擎翻译的中间产物）；
+    /// 指针落在 Context 菜单上时把它装入末段菜单，让原生 `Close/Confirm`
+    /// 与提交历史看到同一份候选。
+    pub fn set_selected_candidate(&mut self, index: usize) -> bool {
+        self.set_selected_candidate_mode(index, false)
+    }
+
+    /// 按键选词语义（旧会话路径）：候选视为覆盖整串输入，随后由原生
+    /// `OnSelect` 直接确认上屏（不保留部分选择的余段）。
+    pub fn set_selected_candidate_covering_input(&mut self, index: usize) -> bool {
+        self.set_selected_candidate_mode(index, true)
+    }
+
+    fn set_selected_candidate_mode(&mut self, index: usize, cover_input: bool) -> bool {
+        let has_context_candidate = self
+            .menu
+            .as_mut()
+            .and_then(|menu| menu.get_candidate_at(index))
+            .is_some();
+        if has_context_candidate {
+            if !self.install_context_selection_menu(index, cover_input) {
+                return false;
+            }
+        } else {
+            let has_segment_candidate = self
+                .composition
+                .back()
+                .and_then(|segment| segment.menu.as_ref())
+                .is_some_and(|menu| menu.borrow_mut().get_candidate_at(index).is_some());
+            if !has_segment_candidate {
+                return false;
+            }
         }
         if let Some(segment) = self.composition.back_mut() {
             segment.selected_index = index;
-            segment.status = crate::segmentation::SegmentStatus::Selected;
+            segment.status = SegmentStatus::Selected;
             segment.refresh_spans();
         }
         self.highlighted_index = index;
+        true
+    }
+
+    /// 把 Context 菜单的前 `index + 1` 个候选装入末段菜单（不存在组合时按整串
+    /// 输入建立末段）。已有组合段保留其起止/状态，交由 `OnSelect` 截断与确认。
+    fn install_context_selection_menu(&mut self, index: usize, cover_input: bool) -> bool {
+        let input_len = self.input.len();
+        let Some(context_menu) = self.menu.as_mut() else {
+            return false;
+        };
+        let mut fifo = FifoTranslation::new();
+        for current in 0..=index {
+            let Some(candidate) = context_menu.get_candidate_at(current) else {
+                return false;
+            };
+            // 宿主注入的候选默认 start/end 均为 0；装入组合段时按整串输入
+            // 归一，避免 `Close/Commit` 把零长候选当成部分选择。
+            let normalize = cover_input || (candidate.start() == candidate.end() && input_len > 0);
+            if normalize {
+                let mut normalized = SimpleCandidate::new(
+                    candidate.candidate_type(),
+                    if cover_input { 0 } else { candidate.start() },
+                    input_len,
+                    candidate.text(),
+                );
+                normalized.quality = candidate.quality();
+                normalized.comment = candidate.comment();
+                normalized.preedit = candidate.preedit();
+                normalized.code = candidate.code().map(str::to_string);
+                fifo.append(Arc::new(normalized));
+            } else {
+                fifo.append(candidate);
+            }
+        }
+        let mut menu = Menu::new();
+        menu.add_translation(Box::new(fifo));
+        if menu.prepare(index + 1) <= index {
+            return false;
+        }
+        if cover_input || self.composition.is_empty() {
+            let mut composition = Segmentation::new();
+            composition.reset(&self.input);
+            let mut segment = Segment::new(0, input_len);
+            segment.status = SegmentStatus::Guess;
+            composition.segments_mut().push(segment);
+            self.composition = composition;
+        }
+        let Some(segment) = self.composition.back_mut() else {
+            return false;
+        };
+        segment.menu = Some(std::cell::RefCell::new(menu));
+        true
+    }
+
+    /// 选中组合末段候选；同 C++ `Context::Select`。
+    pub fn select(&mut self, index: usize) -> bool {
+        if !self.set_selected_candidate_mode(index, false) {
+            return false;
+        }
         self.notify_select();
         true
     }
@@ -599,8 +687,8 @@ impl Context {
         self.delete_candidate(index)
     }
 
-    /// 确认当前选中候选；同 C++ `Context::ConfirmCurrentSelection`。
-    pub fn confirm_current_selection(&mut self) -> bool {
+    /// 确认当前选中的状态部分（不通知）；同 C++ `Context::ConfirmCurrentSelection`。
+    pub fn mark_confirmed_selection(&mut self) -> bool {
         let Some(segment) = self.composition.back_mut() else {
             return false;
         };
@@ -609,6 +697,14 @@ impl Context {
             return false;
         }
         segment.refresh_spans();
+        true
+    }
+
+    /// 确认当前选中候选；同 C++ `Context::ConfirmCurrentSelection`。
+    pub fn confirm_current_selection(&mut self) -> bool {
+        if !self.mark_confirmed_selection() {
+            return false;
+        }
         self.notify_select();
         true
     }
@@ -786,7 +882,13 @@ impl Context {
         self.request_commit(text, &commit_type);
         self.pending_commit_code = code;
         self.pending_commit_select = true;
+        self.pending_select_index = Some(index);
         true
+    }
+
+    /// 取走按键请求的候选选择下标（Session 收尾走 Engine 原生选择）。
+    pub fn take_pending_select_index(&mut self) -> Option<usize> {
+        self.pending_select_index.take()
     }
 
     pub fn first_menu_candidate_text(&mut self) -> Option<String> {
@@ -800,8 +902,19 @@ impl Context {
         &self.commit_history
     }
 
+    /// 同 C++ `CommitHistory::Push`：保留最多 20 条。
+    pub fn push_commit_record(&mut self, commit_type: impl Into<String>, text: impl Into<String>) {
+        self.commit_history.push(CommitRecord {
+            text: text.into(),
+            commit_type: commit_type.into(),
+        });
+        if self.commit_history.len() > 20 {
+            self.commit_history.remove(0);
+        }
+    }
+
     pub fn commit(&mut self, text: impl Into<String>) {
-        self.commit_history.push(CommitRecord { text: text.into() });
+        self.push_commit_record("raw", text);
     }
 
     pub fn chord(&self) -> &ChordState {
@@ -857,6 +970,7 @@ impl Context {
 
     pub fn clear_menu(&mut self) {
         self.menu = None;
+        self.pending_select_index = None;
         // 菜单清空后“当前选中”也随之失效。下一次输入是一段新的组合，参考实现
         // 里选中项来自新组合段、默认是第一个候选；不归零的话，上一次用方向键
         // 选到第几个，下一次输入的首次候选就还是第几个。

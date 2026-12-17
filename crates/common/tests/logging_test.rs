@@ -46,6 +46,7 @@ fn writes_severity_threshold_files_and_links() {
     assert!(is_initialized());
     assert_eq!(logging_directories().len(), 1);
     assert!(log_files(&dir, "INFO").is_empty());
+    #[cfg(unix)]
     for severity in ["INFO", "WARNING", "ERROR", "FATAL"] {
         assert!(!dir.join(format!("rime.logging.test.{severity}")).exists());
     }
@@ -53,6 +54,7 @@ fn writes_severity_threshold_files_and_links() {
     log_message(LogSeverity::Info, "file.rs", 1, "info-message");
     assert_eq!(log_files(&dir, "INFO").len(), 1);
     assert!(log_files(&dir, "WARNING").is_empty());
+    #[cfg(unix)]
     assert!(dir.join("rime.logging.test.INFO").exists());
 
     log_message(LogSeverity::Warning, "file.rs", 2, "warning-message");
@@ -181,6 +183,7 @@ fn log_every_n_evaluates_on_schedule() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn mirrors_errors_to_stderr_when_logging_to_file() {
     use std::os::fd::AsRawFd;
@@ -211,6 +214,7 @@ fn mirrors_errors_to_stderr_when_logging_to_file() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn fatal_flushes_and_aborts() {
     let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());

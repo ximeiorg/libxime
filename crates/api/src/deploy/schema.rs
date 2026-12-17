@@ -59,16 +59,9 @@ impl XimeApi {
             session.switch_schema(schema_id);
             session.schema_list = schema_list.clone();
             // 切换 schema 会重建 Engine/Context，选项回到默认关闭；
-            // `_auto_commit` 由 Editor 构造时重新写入（同 C++）。
+            // `_auto_commit` 在 `apply_schema` 按编辑器组件装配结果重新写入。
             session.engine.context_mut().clear_options();
-            session
-                .engine
-                .context_mut()
-                .set_option("_auto_commit", true);
             session.option_state.clear();
-            session
-                .option_state
-                .insert("_auto_commit".to_string(), true);
             if let Some(config) = loaded {
                 let filters = config.get_list("engine/filters");
                 session.t9_filter = filters.is_some_and(|list| {
@@ -148,6 +141,11 @@ impl XimeApi {
                     });
                 *session.engine.schema_mut().config_mut() = config;
                 session.engine.apply_schema();
+                if session.engine.context().get_option("_auto_commit") {
+                    session
+                        .option_state
+                        .insert("_auto_commit".to_string(), true);
+                }
                 // `reverse_lookup_translator` 与 `reverse_lookup_translator@ns`
                 // 都算，后者配置在 `ns/*` 下。
                 let reverse_namespaces: Vec<String> = session
