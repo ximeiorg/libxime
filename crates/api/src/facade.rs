@@ -153,6 +153,12 @@ impl XimeApi {
         true
     }
 
+    pub fn clear_composition(&mut self, session_id: u64) {
+        if let Some(session) = self.session(session_id) {
+            session.abort_composition();
+        }
+    }
+
     pub fn caret_pos(&mut self, session_id: u64) -> Option<usize> {
         self.session(session_id)
             .map(|session| session.engine.context().caret_pos())

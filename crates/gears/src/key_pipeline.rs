@@ -535,7 +535,11 @@ impl Processor for Speller {
         let expecting_an_initial = if caret == 0 {
             true
         } else {
-            let previous = context.input().chars().nth(caret - 1).unwrap_or('\0');
+            let previous = context
+                .input()
+                .get(..caret)
+                .and_then(|prefix| prefix.chars().next_back())
+                .unwrap_or('\0');
             finals.contains(previous) || !alphabet.contains(previous)
         };
         if !initials.contains(ch) && expecting_an_initial {
@@ -661,7 +665,7 @@ impl Processor for Navigator {
                 ProcessResult::Accepted
             }
             XK_END => {
-                let end = context.input().chars().count();
+                let end = context.input().len();
                 context.set_caret_pos(end);
                 ProcessResult::Accepted
             }
@@ -671,20 +675,21 @@ impl Processor for Navigator {
 }
 
 fn previous_syllable_start(context: &Context, caret: usize) -> usize {
-    context
-        .syllable_spans()
-        .iter()
-        .rev()
-        .find(|(start, _)| *start < caret)
-        .map_or(0, |(start, _)| *start)
+    let spans = context.spans();
+    if spans.is_empty() {
+        0
+    } else {
+        spans.previous_stop(caret)
+    }
 }
 
 fn next_syllable_end(context: &Context, caret: usize) -> usize {
-    context
-        .syllable_spans()
-        .iter()
-        .find(|(_, end)| *end > caret)
-        .map_or_else(|| context.input().chars().count(), |(_, end)| *end)
+    let spans = context.spans();
+    if spans.is_empty() {
+        context.input().len()
+    } else {
+        spans.next_stop(caret)
+    }
 }
 
 /// `editor` 的动作（express_editor / fluid_editor 共用）。
@@ -950,7 +955,6 @@ impl Processor for ExpressEditor {
             return self.run_action(action, context);
         }
 
-        let chars: Vec<char> = context.input().chars().collect();
         let caret = context.caret_pos();
         match key.keycode() {
             XK_LEFT => {
@@ -962,10 +966,15 @@ impl Processor for ExpressEditor {
                     context.set_caret_pos(start);
                     return ProcessResult::Accepted;
                 }
-                if caret == 0 {
+                let Some(previous) = context
+                    .input()
+                    .get(..caret)
+                    .and_then(|prefix| prefix.char_indices().next_back())
+                    .map(|(index, _)| index)
+                else {
                     return ProcessResult::Noop;
-                }
-                context.set_caret_pos(caret - 1);
+                };
+                context.set_caret_pos(previous);
                 ProcessResult::Accepted
             }
             XK_RIGHT => {
@@ -977,10 +986,15 @@ impl Processor for ExpressEditor {
                     context.set_caret_pos(end);
                     return ProcessResult::Accepted;
                 }
-                if caret >= chars.len() {
+                let Some(next) = context
+                    .input()
+                    .get(caret..)
+                    .and_then(|suffix| suffix.chars().next())
+                    .map(|ch| caret + ch.len_utf8())
+                else {
                     return ProcessResult::Noop;
-                }
-                context.set_caret_pos(caret + 1);
+                };
+                context.set_caret_pos(next);
                 ProcessResult::Accepted
             }
             XK_HOME => {
@@ -994,7 +1008,7 @@ impl Processor for ExpressEditor {
                 if key.ctrl() {
                     return ProcessResult::Noop;
                 }
-                context.set_caret_pos(chars.len());
+                context.set_caret_pos(context.input().len());
                 ProcessResult::Accepted
             }
             _ => ProcessResult::Noop,

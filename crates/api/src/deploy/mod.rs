@@ -49,6 +49,31 @@ pub(crate) fn is_up_to_date(source: &Path, artifact: &Path) -> bool {
     artifact >= source
 }
 
+/// 产物是否与当前词典/方案校验和一致（同 C++ `DictCompiler::Compile`）。
+///
+/// 只比 mtime 是不够的：同一词典被多个方案（不同 `speller/algebra`）复用时，
+/// 先后编译的棱柱内容不同，后一个方案必须按 schema checksum 重编。
+fn artifacts_up_to_date(
+    table_path: &Path,
+    prism_path: &Path,
+    dict_checksum: u32,
+    schema_checksum: u32,
+) -> bool {
+    let Ok(table) = storage::Table::load(table_path) else {
+        return false;
+    };
+    if table.dict_file_checksum() != dict_checksum {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(prism_path) else {
+        return false;
+    };
+    let Ok(prism) = storage::prism::Prism::from_bytes(&bytes) else {
+        return false;
+    };
+    prism.dict_file_checksum() == dict_checksum && prism.schema_file_checksum() == schema_checksum
+}
+
 pub(crate) struct LuaPipelineProcessor {
     pub(crate) processor: plugin_lua::LuaProcessor,
 }
@@ -215,6 +240,7 @@ impl XimeApi {
         let mut schemas = Vec::new();
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
+        let mut found: Vec<(String, std::path::PathBuf)> = Vec::new();
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name();
@@ -222,33 +248,64 @@ impl XimeApi {
                     continue;
                 };
                 if let Some(id) = name.strip_suffix(".schema.yaml") {
-                    schemas.push(id.to_string());
-                    if let Ok(config) = Self::load_schema_config(&entry.path()) {
-                        for section in ["engine/filters", "engine/translators"] {
-                            if let Some(list) = config.get_list(section) {
-                                for item in list.iter() {
-                                    if let Some(name) =
-                                        item.as_value().and_then(|value| value.as_str())
-                                        && name.contains("lua_")
-                                    {
-                                        warnings.push(format!("{id}: {section}: {name}"));
-                                    }
-                                }
+                    found.push((id.to_string(), entry.path()));
+                }
+            }
+        }
+        // 与参考实现一致：按 `default.yaml` 的 `schema_list` 顺序编译。
+        // 共用同一词典的不同方案（`speller/algebra` 不同）会依次覆盖棱柱，
+        // 最终产物必须是 schema_list 中最后那个方案编出来的。
+        let schema_order: Vec<String> =
+            match config::Config::load_from_file(build_dir.join("default.yaml")) {
+                Ok(config) => config
+                    .get_list("schema_list")
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|item| {
+                                item.as_map()
+                                    .and_then(|map| map.get("schema"))
+                                    .and_then(|value| value.as_value())
+                                    .map(config::ConfigValue::to_string_value)
+                                    .filter(|value| !value.is_empty())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                Err(_) => Vec::new(),
+            };
+        found.sort_by(|(a, _), (b, _)| {
+            let rank = |id: &str| {
+                schema_order
+                    .iter()
+                    .position(|known| known == id)
+                    .unwrap_or(usize::MAX)
+            };
+            rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+        });
+        for (id, path) in found {
+            schemas.push(id.clone());
+            if let Ok(config) = Self::load_schema_config(&path) {
+                for section in ["engine/filters", "engine/translators"] {
+                    if let Some(list) = config.get_list(section) {
+                        for item in list.iter() {
+                            if let Some(name) = item.as_value().and_then(|value| value.as_str())
+                                && name.contains("lua_")
+                            {
+                                warnings.push(format!("{id}: {section}: {name}"));
                             }
                         }
                     }
-                    let build_schema = build_dir.join(format!("{id}.schema.yaml"));
-                    if let Ok(config) = Self::load_schema_config(&entry.path())
-                        && let Ok(text) = config.to_yaml_string()
-                    {
-                        let _ = std::fs::write(&build_schema, text);
-                    }
-                    if let Err(error) =
-                        self.deploy_schema_with_checksum(entry.path().as_path(), dir, &build_schema)
-                    {
-                        errors.push(format!("{id}: {error}"));
-                    }
                 }
+            }
+            let build_schema = build_dir.join(format!("{id}.schema.yaml"));
+            if let Ok(config) = Self::load_schema_config(&path)
+                && let Ok(text) = config.to_yaml_string()
+            {
+                let _ = std::fs::write(&build_schema, text);
+            }
+            if let Err(error) = self.deploy_schema_with_checksum(path.as_path(), dir, &build_schema)
+            {
+                errors.push(format!("{id}: {error}"));
             }
         }
         schemas.sort();
@@ -295,6 +352,8 @@ impl XimeApi {
             std::fs::write(dir.join("xime_deploy_warnings.txt"), warnings.join("\n"))?;
         }
         std::fs::write(dir.join(".xime_deployed"), b"deployed")?;
+        // 产物已全部重写，清掉部署期间可能残留的共享缓存。
+        dict::dictionary::clear_shared_caches();
         Ok(schemas.len())
     }
 
@@ -355,16 +414,6 @@ impl XimeApi {
                     format!("missing dictionary: {dictionary}.dict.yaml"),
                 ));
             }
-            // prism 还依赖 schema 的 `speller/algebra`，schema 更新后必须重建。
-            let default_custom = data_dir.join("default.custom.yaml");
-            if is_up_to_date(&dict_yaml, &built_table)
-                && is_up_to_date(&dict_yaml, &built_prism)
-                && is_up_to_date(schema_path, &built_prism)
-                && (!default_custom.is_file() || is_up_to_date(&default_custom, &built_prism))
-            {
-                compiled = true;
-                continue;
-            }
             // 依赖词典（`schema/dependencies`，例如五笔方案依赖拼音）必须用它
             // **自己的** schema 来编棱柱：棱柱的拼写规则来自 `speller/algebra`，
             // 用宿主方案的规则编出来，`wq`→`完全`（拼音首字母缩写）这类匹配就没了。
@@ -380,8 +429,20 @@ impl XimeApi {
             } else {
                 checksum_source
             };
+            let dict_checksum =
+                dict::dictionary::expected_dict_checksum(std::slice::from_ref(&dict_yaml));
             let schema_checksum =
                 dict::dictionary::checksum_file(dict_checksum_source).unwrap_or(0);
+            // 同 C++ `DictCompiler::Compile`：按 checksum 判断是否需要重编。
+            // 之前只比 mtime，共用同一词典的后续方案会被误判为「已最新」而
+            // 跳过重编，棱柱里带着上一个方案的拼写规则（如缺少缩写拼写）。
+            let default_custom = data_dir.join("default.custom.yaml");
+            if artifacts_up_to_date(&built_table, &built_prism, dict_checksum, schema_checksum)
+                && (!default_custom.is_file() || is_up_to_date(&default_custom, &built_prism))
+            {
+                compiled = true;
+                continue;
+            }
             DictCompiler::compile_with_schema_checksum(
                 &[dict_yaml],
                 &table,
@@ -391,6 +452,9 @@ impl XimeApi {
                 schema_checksum,
             )?;
             compiled = true;
+            // 逆查表构建走 `Dictionary::open`，会读取进程级共享棱柱缓存；
+            // 先清一次，避免拿到上一个方案的旧棱柱。
+            dict::dictionary::clear_shared_caches();
             let _ = self.compile_reverse_dictionary(&dictionary, data_dir);
         }
         // 词典扩展包：沿用主码表的音节表，只产出 `<pack>.table.bin`。

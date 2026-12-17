@@ -7,6 +7,15 @@ impl XimeApi {
         self.user_dicts.entry(name.to_string()).or_default()
     }
 
+    /// 丢弃常驻内存用户词典缓存；下次切方案时按磁盘 `.userdb` 重新加载。
+    ///
+    /// 供「重置用户数据」场景使用：磁盘上的 `.userdb` 被外部清掉后，
+    /// 常驻缓存不会自动感知（差分执行器每用例 `reset_user` 即靠此复位）。
+    pub fn reset_user_dict_cache(&mut self) {
+        self.user_dicts.clear();
+        self.loaded_user_dicts.clear();
+    }
+
     pub fn sync_user_dict_to_leveldb(&mut self, name: &str, path: impl AsRef<Path>) -> bool {
         let mut db = dict::user_db::LevelDbUserDb::new(path.as_ref()).with_name(name);
         self.user_dict(name).sync_to_leveldb(&mut db)

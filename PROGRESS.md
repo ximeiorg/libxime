@@ -7,10 +7,11 @@
 
 ## 当前基线
 
-- Rust 基线：`dc95c6c`（+ plan.md 提交 `8d5703b`）
-- `cargo test --workspace --offline --no-fail-fast`：**947 passed / 2 failed / 17 ignored**（2026-12-17）
+- Rust 基线：`dc95c6c`（+ plan.md 提交 `8d5703b`；本轮基于 `4a666b7`）
+- `cargo test --workspace --offline --no-fail-fast`：**975 passed / 0 failed / 17 ignored**（2026-12-17）
   - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 通过。
-  - 2 个失败为共享工作区中另一条未提交改动引入的 `dict` `dictionary_compiler_test::predictive_lookup` / `predictive_lookup_follows_prism_order`（预测查询顺序与期望不符，未触碰其算法）；本轮修复了 `affix_segmentor_shows_tips_and_closing_tips`。
+  - 修复基线的 2 个失败用例（`dict` `predictive_lookup` / `predictive_lookup_follows_prism_order`）：它们断言的是旧排序（同层按字母序），而 HEAD 已按 C++ `compare_head_entries` 改为「剩余码长度 → chunk 头权重降序 → 插入序」，同步改断言。
+  - 合成差分：54 cases，0 未解释差异（326 条已登记，0 过期）；账本按本轮新差异重生成。W2.2 用户词/句候选相关条目已清零（仅 `min-learn-commit-again` 的 `files` 浮点格式留在 W4.7）；本轮 W1.4/W1.1 改动后 9 条 T9 过期差异消解。
 - 官方核心用例 216/216；T9 用例 348/348；JNI 70 符号；双 ABI Android 交叉编译通过
 - C++ 参考实现：`/Users/kingzcheung/StudioProjects/Xime/app/src/main/jni`
   - `librime` @ `829c13a5`（1.18.0 fork，bundled deps：marisa/opencc/leveldb/yaml-cpp/spdlog）
@@ -22,8 +23,8 @@
 
 | 包 | 状态 | 备注 |
 |---|---|---|
-| W0 差分测试与 oracle | ✅ 基础设施完成 | 829c13a5 全插件 host oracle、JSONL trace（含用户库写文件快照）、分层夹具/黄金 trace、严格已知差异账本、CI 分层；已知差异 1831 条已逐条登记，行为修复留给后续包 |
-| W1 Engine/Context/Session | ⚠️ 部分 | processor 链已下沉 Engine；Session 仍有影子管线（W1.7 未做）；真实分段确认/部分上屏/重开选择待差分验证 |
+| W0 差分测试与 oracle | ✅ 基础设施完成 | 829c13a5 全插件 host oracle、JSONL trace（含用户库写文件快照）、分层夹具/黄金 trace、严格已知差异账本、CI 分层；已知差异 1600 条已逐条登记，行为修复留给后续包 |
+| W1 Engine/Context/Session | ⚠️ 部分 | W1.1/W1.2/W1.4 完成（Context 数据模型、Phrase/Sentence 结构化 entry/spans、Segment.spans、原生 Compose/CalculateSegmentation/TranslateSegments 生命周期、翻译流类型）；Session 仍有影子管线（W1.3/W1.5/W1.7 未完成） |
 | W2 Gears/Translator/Poet | ⚠️ 部分 | ScriptTranslator/TableTranslator/Poet 主路径在；TranslatorOptions 全量装配、BeamSearch 细节、各 processor 完整语义待差分 |
 | W3 Lua 兼容层 | ⚠️ 部分 | luna-core 4.0.3 纯 Rust VM（事实决策见 DECISIONS）；KeyEvent/通知器/Config/Memory 大量对象待补 |
 | W4 词典/算法/存储 | ⚠️ 部分 | 编译 checksum 已对齐 C++；Prism/Table 互读通过；Darts 零拷贝、用户词事务/恢复、LookupAll 多起点待补 |
@@ -55,10 +56,54 @@
 
 ### 下一步
 
-- [ ] `translate_table` 改 C++ `LazyTableTranslation` 同款懒展开（limit 10 起步 ×10 扩容）：当前一次性 limit=100 全量展开导致同文本多 key 重复 → uniquifier 误包 `uniquified`
-- [ ] 清理 `XIME_ENGINE_DEBUG` 探针（input.rs uniquify 块、engine.rs menus 块、dictionary.rs key/push 块）
-- [ ] t9_flush() 实现；notifications/preedit/quality 余量差异按账本 work_item 逐条修（W2/W3/W4/W6/W7）
+- [ ] W1 剩余：W1.3 选择语义接入 Engine；W1.5 Filter 持久组件；W1.6 option/property/delete 通知与按段学习统一；W1.7 Session 收缩；W1.8 补方案切换异步化回归
+- [ ] 合成账本最大簇：W2.5 affix 116 条、W7.3 T9 56 条、W2.4 码表 37 条（按账本 work_item 逐条修，W2/W3/W4/W6/W7）
+- [ ] W4.7 `UserDbValue::pack` 浮点格式（C++ `std::ostringstream` 默认 6 位有效数字 vs Rust 全精度）及剩余用户库学习链路
+- [ ] t9_flush() 挂接（`tools/oracle-diff` 每键调 `t9_flush`，引擎侧无对应入口）；T9 空格/候选路径（W7.3/W7.9）
 - [ ] CI workflow 上线后复核 scheduled 真实词典任务与 PR 缓存命中
+
+### 本轮（W1.6 剩余差异 + 基线修复，2026-12-17）
+
+- [x] 基线 2 个失败用例对齐 C++ `compare_head_entries` 语义（`dictionary_compiler_test`）
+- [x] select 通知只在候选确认/选择（`select_menu_candidate`）时发出：`pending_commit_select` 标记经 `Context` 传到会话；Return/标点直出等原始上屏只有 commit + update（`min-enter` 修复）
+- [x] 未处理键进入提交历史（同 C++ `CommitHistory::Push(KeyEvent)`）：无修饰 BackSpace/Return 清空、可打印 ASCII 记 `thru`，并同步 Lua（`min-ascii` 修复）
+- [x] 同步 7 条过期账本（`predict-*`、`t9-return`、`t9-empty-space` 等顺带消解）并重生成 `ledgers/synthetic.json`（558 条）
+- [x] 新增 2 条回归测试：`raw_commit_emits_no_select_but_candidate_selection_does`、`unhandled_keys_enter_commit_history_as_thru`
+
+### 本轮（W2.2 ScriptTranslator 用户词/句候选，2026-12-17）
+
+- [x] 部署对齐 C++ `DictCompiler::Compile`：按 dict/schema checksum 判定重编、按 `default.yaml` `schema_list` 顺序编译（共享词典的 prism 由最后方案覆盖）、编译后清共享缓存（`deploy/mod.rs`、`dict/dictionary.rs`）
+- [x] 差分执行器 `reset_user` 清进程级用户词典缓存（`XimeApi::reset_user_dict_cache`），跨用例学习状态不再泄漏
+- [x] `UserDictionary::lookup_phrases`：同 C++ `Lookup/CacheLookup` 音节图 DFS，按音节拼 prefix、累加 credibility/quality_len、精确与预测（depth ≥ 4）分别招募、组内降序并把精确条目旋转到组首
+- [x] `Session::set_input` 脚本翻译器候选流改为 `ScriptTranslation::PrepareCandidate` 语义：句候选 → 用户词/系统词按编码长度交替（同长用户优先、首候选系统严格匹配优先）；用户候选类型 `user_phrase`/`completion`、quality `exp(weight)+initial_quality+quality_len/full_code_length`、preedit/comment 格式化；外层同 `DistinctTranslation` 按文本去重；非脚本/无词典路径保留原用户词管线
+- [x] 句候选音节图改用 schema `speller/delimiter`/`enable_completion`/`strict_spelling`；句/词 preedit 分隔符判定同 C++ `GetPreeditString`（前一字符是分隔符时不补空格），修复 `min-nihao` 句候选 `你好爱` 与 `min-apostrophe` preedit
+- [x] 重生成 `ledgers/synthetic.json`：558 → 335 条，W2.2 条目清零（`min-learn-*`、`min-nihao*`、`min-apostrophe` 全部对齐）；`check_golden.sh` 0 未解释 / 0 过期
+- [x] 测试更新：`deploy_schema_keeps_matching_prebuilt_table`（校验和一致才复用；伪造产物按 C++ 重编）；全量 951 passed / 0 failed；fmt/clippy 通过
+
+### 本轮（W1.1/W1.4/W1.6 数据模型与翻译流，2026-12-17）
+
+- [x] W1.4 翻译流：新增 `CacheTranslation`、`DistinctTranslation`、`PrefetchTranslation`（含同文本去重、预取填充语义）；`MergedTranslation` 与 `Menu::candidates` 共享实时已供候选列表；码表/脚本翻译器外包 `DistinctTranslation`；新增 `engine/tests/translation_test.rs` 6 条测试
+- [x] W1.1 Context 数据模型：`properties`/`set_property`/`get_property`/property 通知、`clear_transient_options`、`composition_epoch`（严格追加不递增）、`is_composing`/`get_selected_candidate`；选择/编辑方法 `clear`/`abort_composition`/`select`/`delete_candidate`/`delete_current_selection`/`confirm_current_selection`/`begin_editing`/`reopen_previous_segment`/`clear_previous_segment`/`reopen_previous_selection`/`clear_non_confirmed_composition`/`refresh_non_confirmed_composition`
+- [x] W1.1 UTF-8 字节位置：Context caret/输入增删按字节计；Speller/Navigator/ExpressEditor 与 `maybe_auto_select` 同步按字节处理；`set_caret_pos` 对非边界回退到字符起点避免 panic
+- [x] W1.6 通知链路：`clear_composition` 改走 `Context::abort_composition`（补 abort 通知）；oracle-diff 采集并比较 `properties`，接入 property 通知 sink；新增 `context_byte_positions_and_methods` 回归测试
+- [x] 重生成 `ledgers/synthetic.json`：335 → 326 条（9 条 T9 过期差异消解），`check_golden.sh` 0 未解释 / 0 过期；全量 958 passed / 0 failed；fmt/clippy 通过
+
+### 本轮（W1.1 结构化候选与 spans，2026-12-17）
+
+- [x] 新增 `engine::spans::Spans`：顶点递增去重、`add_vertex/add_span/add_spans`、`previous_stop/next_stop`、`count`/`count_in`、`has_vertex`、`as_spans`，对齐 C++ `Spans`
+- [x] `engine::candidate` 新增 `PhraseEntry`（同 C++ `DictEntry`，含 `matching_code_size`/`quality_len`/`custom_code` 等及 exact/predictive 判定）、`PhraseCandidate`、`SentenceCandidate`（`extend`/`offset`/`components`/`word_lengths`）、`PhraseSyllabifier` 与 `GraphSyllabifier`（ScriptSyllabifier 语义）、`SentenceSyllabifier`、`StaticSpansSyllabifier`、`phrase_spans` 解包辅助；`Candidate::spans` 默认退化到 `[start,end]`
+- [x] `Segment` 增加 `spans: Spans` 字段、`refresh_spans`/`effective_spans`（选中候选 Phrase spans + 段起止，同 lua `SegmentReg::spans`）；`Context::spans` 汇总各段（无段时回落到 Context 菜单高亮候选，再回落到旧 `syllable_spans`）；选择/删除/确认时刷新段 spans；`Session::set_input` 写入音节切分种子
+- [x] 候选生成链路迁移：`dict::translator` 脚本/码表候选改 `PhraseCandidate`（脚本附 `GraphSyllabifier` spans、码表同 C++ 无 syllabifier），`Session` 用户词改 `PhraseCandidate`（`UserPhraseMatch` 增 `code_ids`/`vertices` 走静态 spans）、句候选改 `SentenceCandidate` + `GraphSyllabifier`；`Poet` 输出 `components: Vec<PhraseEntry>`（`PoetEntry` 别名 `PhraseEntry`）；`dict::DictEntry` 补 `preedit`/`matching_code_size` 并可转 `PhraseEntry`
+- [x] Navigator/Editor 按音节跳转改用 `Context::spans()` 的 `previous_stop`/`next_stop`
+- [x] 测试：`spans_test`（5 条）、`candidate_test` 新增 5 条、`context_test` 新增 Segment/Context spans 用例、`key_pipeline_test` 新增段 spans 导航用例；全量 970 passed / 0 failed；fmt/clippy 通过；合成差分 0 条差异（326 条已登记，0 过期）
+
+### 本轮（W1.2 原生组合生命周期，2026-12-17）
+
+- [x] `Engine` 拆出原生生命周期方法：`compose`（复用旧组合、按公共前缀保留段、caret 已确认位置后多译一段）、`calculate_segmentation`（多轮 segmentor + trim/forward）、`translate_segments`（只为 `status < Guess` 段建菜单、挂 filter、写回 Guess/menu/selected_index）
+- [x] `Context` 增加 `update_serial`（每次 `notify_update` 递增）；`Engine::process_key` / `process_synthetic_key` 收尾调用 `sync_composition`，处理器改输入/清组合/高亮后自动 Compose（同 C++ `OnContextUpdate`）
+- [x] 选项变化生命周期：`Context::set_option` 实际变更时按 C++ `OnOptionUpdate` 清未确认段（`refresh_non_confirmed_composition`），API `set_option` 后补 `sync_composition`；`Context::has_menu` 对齐 C++，承认组合末段非空菜单
+- [x] 新增 `engine/tests/composition_lifecycle_test.rs` 5 条：处理器触发生成组合、同前缀已确认段保留且只译新段、caret 后只多译一段、选项变化清未确认段并重组、已译段不重复翻译
+- [x] 全量 975 passed / 0 failed；fmt/clippy 通过；合成差分 0 条差异（326 条已登记，0 过期）
 
 ## 上班打卡记录
 
@@ -68,3 +113,8 @@
 ## 下班打卡记录
 
 - 完成 W0.4/W0.5/W0.6/W0.7 与 W0.2 写文件比较；fmt/clippy 通过；全部 W0 套件本地实跑 0 未解释差异（seed 2、synthetic 557、wubi 87、t9_real 642、wanxiang 543 条已入账）。未提交 git。
+- 2026-12-17 续做：修复基线 2 个排序测试；W1.6 通知/提交历史 3 条差异修复并重生成合成账本（558 条、0 未解释）；全量 951 passed / 0 failed；fmt/clippy 通过。未提交 git。
+- 2026-12-17 续做 W2.2：脚本翻译器用户词音节图查询、PrepareCandidate 交错合并、DistinctTranslation 去重、句候选分隔符/preedit 对齐、部署 checksum/schema_list/缓存复位；合成账本 335 条（W2.2 清零）、0 未解释；全量 951 passed / 0 failed；fmt/clippy 通过。未提交 git。
+- 2026-12-17 续做 W1：补齐 W1.4 翻译流类型与实时比较、W1.1 Context 数据模型/字节位置/选择编辑方法、W1.6 property/abort 通知链路；合成账本 326 条（9 条过期消解）、0 未解释；全量 958 passed / 0 failed；fmt/clippy 通过。未提交 git。
+- 2026-12-17 续做 W1.1 收尾：新增 `Spans`、`PhraseEntry`/`PhraseCandidate`/`SentenceCandidate`/syllabifier、`Segment.spans` 与 `Context::spans`，脚本/码表/用户词/句候选迁移到结构化候选，Poet 输出组件词条，Navigator/Editor 改走 `Spans`；合成差分 0 未解释（326 条已登记）；全量 970 passed / 0 failed；fmt/clippy 通过。未提交 git。
+- 2026-12-17 续做 W1.2：Engine 原生 `compose`/`calculate_segmentation`/`translate_segments`/`sync_composition`，Context `update_serial` 驱动按键收尾自动重组，选项变化清未确认段并重组，`has_menu` 认段菜单；新增 5 条生命周期测试；合成差分 0 未解释；全量 975 passed / 0 failed；fmt/clippy 通过。未提交 git。

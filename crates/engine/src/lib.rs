@@ -22,14 +22,17 @@ pub mod resource;
 pub mod schema;
 pub mod segmentation;
 pub mod segmentor;
+pub mod spans;
 pub mod syllable;
 pub mod ticket;
 pub mod translation;
 pub mod translator;
 
 pub use candidate::{
-    Candidate, CandidatePtr, ShadowCandidate, SimpleCandidate, UniquifiedCandidate,
-    compare_candidates, get_genuine_candidate, get_genuine_candidates,
+    Candidate, CandidatePtr, GraphSyllabifier, PhraseCandidate, PhraseEntry, PhraseSyllabifier,
+    PhraseSyllabifyView, SentenceCandidate, SentenceSyllabifier, ShadowCandidate, SimpleCandidate,
+    StaticSpansSyllabifier, UniquifiedCandidate, compare_candidates, get_genuine_candidate,
+    get_genuine_candidates, phrase_spans,
 };
 pub use component::{Component, SimpleComponent};
 pub use composition::{CandidatePreview, Composition, Preedit};
@@ -49,6 +52,7 @@ pub use resource::{FallbackResourceResolver, ResourceResolver, ResourceType};
 pub use schema::Schema;
 pub use segmentation::{Segment, SegmentStatus, Segmentation};
 pub use segmentor::{AbcSegmentor, Segmentor, SegmentorComponent};
+pub use spans::Spans;
 pub use syllable::{
     EdgeMap, SpellingIndices, SpellingProperties, SpellingType, SyllableGraph, SyllableId,
 };

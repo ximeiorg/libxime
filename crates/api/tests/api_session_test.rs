@@ -764,7 +764,7 @@ fn options_are_per_engine_and_default_false() {
 }
 
 #[test]
-fn deploy_schema_keeps_newer_prebuilt_table() {
+fn deploy_schema_keeps_matching_prebuilt_table() {
     let dir = std::env::temp_dir().join(format!("xime-deploy-prebuilt-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -778,17 +778,26 @@ fn deploy_schema_keeps_newer_prebuilt_table() {
         "---\nname: prebuilt\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
     )
     .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    std::fs::write(dir.join("prebuilt.table.bin"), b"prebuilt-table").unwrap();
-    std::fs::write(dir.join("prebuilt.prism.bin"), b"prebuilt-prism").unwrap();
     let api = api::XimeApi::new();
     assert!(
         api.deploy_schema(dir.join("xime.schema.yaml"), &dir)
             .unwrap()
     );
+    let table_path = dir.join("prebuilt.table.bin");
+    let table = std::fs::read(&table_path).unwrap();
+    // 重新落一次产物把 mtime 拨到最新，再部署：校验和一致才复用，不重编。
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&table_path, &table).unwrap();
+    let modified = std::fs::metadata(&table_path).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert!(
+        api.deploy_schema(dir.join("xime.schema.yaml"), &dir)
+            .unwrap()
+    );
+    assert_eq!(std::fs::read(&table_path).unwrap(), table);
     assert_eq!(
-        std::fs::read(dir.join("prebuilt.table.bin")).unwrap(),
-        b"prebuilt-table"
+        std::fs::metadata(&table_path).unwrap().modified().unwrap(),
+        modified
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -5735,5 +5744,122 @@ fn page_down_advances_page_and_confirm_uses_highlight() {
         0,
         "下一次输入没有把选中序号重置到第一个"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn raw_commit_emits_no_select_but_candidate_selection_does() {
+    let dir = std::env::temp_dir().join(format!("xime-select-notify-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - ascii_composer\n    - speller\n    - selector\n    - express_editor\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t40\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dir.join("test.dict.yaml")],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let session = api.session(id).unwrap();
+        let ctx = session.engine_mut().context_mut();
+        for (name, kind) in [("commit", 0), ("update", 1), ("select", 2)] {
+            let sink = events.clone();
+            match kind {
+                0 => ctx.connect_commit(move |_| sink.lock().unwrap().push(name.to_string())),
+                1 => ctx.connect_update(move |_| sink.lock().unwrap().push(name.to_string())),
+                _ => ctx.connect_select(move |_| sink.lock().unwrap().push(name.to_string())),
+            };
+        }
+    }
+
+    // 空格确认候选：C++ `ConfirmCurrentSelection` → select 通知。
+    assert!(api.process_key(id, u32::from(b'n'), 0));
+    assert!(api.process_key(id, u32::from(b'i'), 0));
+    events.lock().unwrap().clear();
+    assert!(api.process_key(id, 0x20, 0));
+    assert_eq!(api.get_context(id).unwrap().committed_text, "你");
+    let selected = events.lock().unwrap().clone();
+    assert!(
+        selected.iter().any(|name| name == "select"),
+        "选择候选必须发 select：{selected:?}"
+    );
+    assert_eq!(selected.first().map(String::as_str), Some("commit"));
+    assert_eq!(selected.last().map(String::as_str), Some("select"));
+
+    // Return 原始上屏：只有 commit + update，不发 select。
+    assert!(api.process_key(id, u32::from(b'n'), 0));
+    assert!(api.process_key(id, u32::from(b'i'), 0));
+    events.lock().unwrap().clear();
+    assert!(api.process_key(id, 0xff0d, 0));
+    assert_eq!(api.get_context(id).unwrap().committed_text, "ni");
+    let raw = events.lock().unwrap().clone();
+    assert!(
+        !raw.iter().any(|name| name == "select"),
+        "原始上屏不该发 select：{raw:?}"
+    );
+    assert_eq!(raw, vec!["commit", "update"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn unhandled_keys_enter_commit_history_as_thru() {
+    let dir = std::env::temp_dir().join(format!("xime-thru-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - ascii_composer\n    - speller\n    - express_editor\n",
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_option("ascii_mode", true);
+
+    // 未处理的普通 ASCII → 记 thru；带修饰键的不记。
+    assert!(!api.process_key(id, u32::from(b'n'), 0));
+    assert!(!api.process_key(id, u32::from(b'i'), 0));
+    assert!(!api.process_key(id, u32::from(b'x'), 1 << 2));
+    let history: Vec<(String, String)> = api
+        .session(id)
+        .unwrap()
+        .commit_history()
+        .iter()
+        .map(|record| (record.commit_type.clone(), record.text.clone()))
+        .collect();
+    assert_eq!(
+        history,
+        vec![
+            ("thru".to_string(), "n".to_string()),
+            ("thru".to_string(), "i".to_string())
+        ]
+    );
+
+    // 未处理的 BackSpace / Return 清空历史（同 C++ CommitHistory::Push(KeyEvent)）。
+    api.set_option("ascii_mode", false);
+    api.set_option("ascii_mode", true);
+    assert!(!api.process_key(id, 0xff08, 0));
+    assert!(api.commit_history(id).unwrap().is_empty());
+    assert!(!api.process_key(id, u32::from(b'n'), 0));
+    assert_eq!(api.commit_history(id).unwrap(), vec!["n".to_string()]);
+    assert!(!api.process_key(id, 0xff0d, 0));
+    assert!(api.commit_history(id).unwrap().is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }

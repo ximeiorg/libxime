@@ -29,6 +29,7 @@ fn run_scenario(seed: u64, max_len: usize) {
                 entries.push(PoetEntry {
                     text: format!("w{start}_{len}_{index}"),
                     weight: -(rng.range(1, 800) as f64) / 100.0,
+                    ..Default::default()
                 });
             }
             buckets[len].insert((start as i32, len as i32), entries);
@@ -85,6 +86,7 @@ fn incremental_reuses_prefix_and_matches_full() {
             vec![PoetEntry {
                 text: "你好".to_string(),
                 weight: 1.0,
+                ..Default::default()
             }],
         )]),
     );
@@ -95,6 +97,7 @@ fn incremental_reuses_prefix_and_matches_full() {
             vec![PoetEntry {
                 text: "吗".to_string(),
                 weight: 2.0,
+                ..Default::default()
             }],
         )]),
     );
@@ -124,6 +127,7 @@ fn grammar_can_change_best_sentence() {
         vec![PoetEntry {
             text: "甲".into(),
             weight: 0.0,
+            ..Default::default()
         }],
     );
     graph.insert(0, entries);
@@ -133,6 +137,7 @@ fn grammar_can_change_best_sentence() {
         vec![PoetEntry {
             text: "乙".into(),
             weight: 0.0,
+            ..Default::default()
         }],
     );
     graph.insert(0, entries);

@@ -14,6 +14,16 @@ impl Session {
         if self.commit_history.len() > 20 {
             self.commit_history.remove(0);
         }
+        self.sync_commit_history();
+    }
+
+    /// 清空提交历史并同步给 Lua（C++ `CommitHistory` 遇未处理 BackSpace/Return 时清空）。
+    pub(crate) fn clear_commit_history(&mut self) {
+        self.commit_history.clear();
+        self.sync_commit_history();
+    }
+
+    fn sync_commit_history(&self) {
         let texts: Vec<String> = self
             .commit_history
             .iter()

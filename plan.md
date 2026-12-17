@@ -58,23 +58,28 @@
 
 > **当前差分状态**（全部用同版本 C++ oracle 实跑，0 条未解释差异；已知差异逐条入账，不等于已修复）：
 > - seed 7 cases：2 条已知（W2.4 wubi table/uniquified 类型）+ 0 未登记。
-> - synthetic 54 cases：557 条已知；wubi 10 cases：87 条已知（公开 rime-wubi 2.2.2 golden）；t9_real 26 cases：642 条已知；wanxiang 13 cases：543 条已知。
+> - synthetic 54 cases：326 条已知（W1.4/W1.1 改动后 9 条 T9 过期登记消解，W2.2 用户词/句候选 52 条已清零）；wubi 10 cases：87 条已知（公开 rime-wubi 2.2.2 golden）；t9_real 26 cases：642 条已知；wanxiang 13 cases：543 条已知。
 > - 已消解的历史项保留在账本之外：options/`_auto_commit`、通知触发集合、script_translator 引擎注册、句候选 quality/preedit 主路径、final_commit 读即清等。
 > - 本轮新增登记集中在真实 Script/Table 补全与 preedit、Predict 链、Lua 协程/状态同步、纠错通道、grammar BeamSearch、T9 状态机与万象 Lua 高级特性；每项见 `tools/oracle-fixtures/ledgers/*.json` 的 work_item/reason。当前账本计数反映含其他未提交改动的工作区，修复后过期条目会使差分失败，需同步删除。
 - [x] W0.5 CI 分层：每个 PR 跑快速差分；定时任务跑完整真实词典；保留大模型/真实用户数据为按需套件，避免测试依赖机器私有状态。（`ci.yml` 新增 `diff-quick`：生成合成夹具，用跟踪的 C++ oracle golden trace 跑 Rust 部署与比较，不编译参考实现；`diff-real-scheduled`：每日/手动下载公开 rime-wubi 2.2.2 跑真实词典 golden；`tools/oracle-fixtures/check_optional.sh` 仅在显式提供 `WUBI_DIR`/`T9_DATA_DIR`/`WANXIANG_DIR` 时跑对应套件，否则明确 skip）
 - [x] W0.6 修复现有测试可移植性：Windows 上 `api_session_test` 的 Unix symlink 测试不能编译；补齐可跨平台运行的集成测试入口。（`crates/api/tests/common/mod.rs` 统一 `link_dir`：Unix symlink、非 Unix 递归复制，三处测试迁入；顺带修复 affix phony 后缀误用上下文候选导致 `nie【结束】` 的 preedit 问题，`affix_segmentor_shows_tips_and_closing_tips` 通过）
-- [x] W0.7 建立“已知差异账本”，每条包含复现输入、Rust/C++ 输出、关联工作项；P0 完成标准是对应套件无未解释差异。（`tools/oracle/known-diffs.json` seed 2 条；各分层套件 `tools/oracle-fixtures/ledgers/*.json` 共 1831 条；`update_ledger.py` 生成，严格匹配输入/输出/用例/step/字段，未登记或过期均失败；全部套件本地实跑 0 未解释差异）
+- [x] W0.7 建立“已知差异账本”，每条包含复现输入、Rust/C++ 输出、关联工作项；P0 完成标准是对应套件无未解释差异。（`tools/oracle/known-diffs.json` seed 2 条；各分层套件 `tools/oracle-fixtures/ledgers/*.json` 共 1600 条（含 seed）；`update_ledger.py` 生成，严格匹配输入/输出/用例/step/字段，未登记或过期均失败；全部套件本地实跑 0 未解释差异）
 
 **验收：** 一条命令得到逐步骤差异报告；至少覆盖 `baidu/baidusileba` 等句候选、部分确认、用户词学习和每个插件的最小用例。
 
 ### W1. Engine / Context / Session 核心状态机（P0）
 
-- [ ] W1.1 补齐统一数据模型：Phrase/Sentence/Shadow/Unified 候选及 genuine 解包；Segment 的 guess/selected/confirmed/partial、tags、prompt、spans、真实起止；Context 的 input/caret/highlight/options/properties/历史；统一 UTF-8 字节位置语义。
-- [ ] W1.2 移植原生组合生命周期：`Compose → CalculateSegmentation → TranslateSegments`，保留同前缀已确认段，按段惰性翻译。
+- [x] W1.1 补齐统一数据模型：Phrase/Sentence/Shadow/Unified 候选及 genuine 解包；Segment 的 guess/selected/confirmed/partial、tags、prompt、spans、真实起止；Context 的 input/caret/highlight/options/properties/历史；统一 UTF-8 字节位置语义。
+  - [x] 2026-12-17：Context 增加 `properties`/property 通知、`composition_epoch`、UTF-8 字节位 caret/输入操作，以及 C++ `Select`/`DeleteCandidate`/`ConfirmCurrentSelection`/`BeginEditing`/`ReopenPreviousSegment|Selection`/`ClearPreviousSegment`/`ClearNonConfirmedComposition`/`AbortComposition`/`Clear`；Simple/Shadow/Uniquified 候选与 genuine 协议解包保持对齐
+  - [x] 2026-12-17：补齐 `Spans` 类型与 `PhraseEntry`/`PhraseCandidate`/`SentenceCandidate`（结构化 entry、components、word_lengths、`GraphSyllabifier`/`SentenceSyllabifier`/静态 spans、`PhraseSyllabifier` 惰性 spans）；`Segment.spans` 字段与 `refresh_spans`/`effective_spans`；`Context::spans` 按 lua `CompositionReg::spans` 口径汇总段候选与边界；脚本/码表/用户词/句候选全部迁到结构化候选，Poet 输出组件词条；Navigator/Editor 按音节跳转改走 `Spans`；学习链路仍沿用 `Candidate::code` 字符串（W2/W3.3 再切 entry）
+- [x] W1.2 移植原生组合生命周期：`Compose → CalculateSegmentation → TranslateSegments`，保留同前缀已确认段，按段惰性翻译。（2026-12-17：Engine 提供 `compose`/`calculate_segmentation`/`translate_segments`/`sync_composition`；Context 记录 `update_serial`，处理器修改输入/清空/高亮后按键收尾自动 Compose；`Context::set_option` 按 `OnOptionUpdate` 清未确认段并由 `sync_composition` 重组；`Context::has_menu` 同 C++ 认段菜单非空；新增 `composition_lifecycle_test` 5 条覆盖同前缀段保留、按段不重译、caret 后多译一段、选项刷新）
 - [ ] W1.3 实现真实选择语义：`Select → OnSelect → Close/Forward`、部分上屏、自动上屏、重开旧选择/旧段、Backspace 回退、取消恢复。
-- [ ] W1.4 补齐翻译流类型：`CacheTranslation`、`DistinctTranslation`、`PrefetchTranslation`；修正 `MergedTranslation` 的实时已发候选比较；Menu 按需 `Prepare` 和页面/高亮语义对齐。
+- [x] W1.4 补齐翻译流类型：`CacheTranslation`、`DistinctTranslation`、`PrefetchTranslation`；修正 `MergedTranslation` 的实时已发候选比较；Menu 按需 `Prepare` 和页面/高亮语义对齐。（2026-12-17：实现并移植 `Cache/Distinct/PrefetchTranslation` 测试；`MergedTranslation` 与 `Menu::candidates` 共享实时已供候选列表；`Menu` 的 Prepare/CreatePage/GetCandidateAt 按需拉取；码表/脚本翻译器外包 `DistinctTranslation`）
 - [ ] W1.5 Filter 作为持久组件按 tag/segment 延迟挂入，不再每次输入新建并全量 apply。
 - [ ] W1.6 统一通知生命周期：Context update/option/property/select/commit/delete；未处理键进入 `CommitHistory`；按段真实类型上屏并触发学习；预测、历史、Lua 通知都基于同一事件源。
+  - [x] 2026-12-16/17：未处理键进入 `CommitHistory`（无修饰 BackSpace/Return 清空、可打印 ASCII 记 `thru`，同步 Lua）；raw commit 只发 commit+update，候选确认/选择才发 select（合成账本 3 条清零，新增 2 条回归测试）
+  - [x] 2026-12-17：Context property 存储/通知、`clear_composition` 走 `AbortComposition`（补 abort 通知）；oracle-diff 采集并比较 `properties`
+  - [ ] 剩余：Context `option`/`property`/`delete` 通知全链路统一（含 Lua 同步）、按段真实类型上屏并触发学习、预测/历史/Lua 通知同源事件
 - [ ] W1.7 将 Session 收缩为宿主协议适配层：只负责 IPC/TSF/UI 状态、预算时间与宿主动作，不再手动重排候选、模拟分段或维护影子提交。
 - [ ] W1.8 保留并回归已有修复：空闲 Backspace 透传、ASCII 模式切换、方案切换异步化、句候选顺序与精确词抑制。
 
@@ -86,6 +91,8 @@
 
 - [ ] W2.1 移植 `TranslatorOptions/TranslatorCommons`：每个 `translator@namespace` 独立配置、tags、delimiter、整串正则、blacklist、contextual/max_sentences/cutoff 等；按 `engine/translators` 真正装配全部实例，而非只根据主 dictionary 和固定名称特判。
 - [ ] W2.2 完整 `ScriptTranslator`：系统词/用户词进入同一查询，`user_phrase`、拼写提示/preedit/comment、quality 全码长度积分、补全排序和限制、黑名单、`enable_*` 开关、`core_word_length/max_word_length` 的提交学习与衰减、纠错接入、T9 增量、可靠整句判定。
+  - [x] 2026-12-17：系统词/用户词进入同一查询（`UserDictionary::lookup_phrases` 音节图 DFS + `ScriptTranslation::PrepareCandidate` 交错）；`user_phrase`/`completion` 类型、quality 全码长度积分、preedit/comment、`DistinctTranslation` 去重、可靠整句判定；合成账本 W2.2 52 条清零
+  - [ ] 剩余：补全限制/黑名单、`enable_*` 全量开关、`core_word_length/max_word_length` 学习衰减、纠错接入、T9 增量
 - [ ] W2.3 完整 `Poet`：无 grammar 的 DP 与参考一致；有 grammar 的 BeamSearch（宽度、末词分桶、LeftAssociateCompare 破平局）；首词 preceding_text、后续前两词 context；`max_sentences`/cutoff；缓存失效包含 grammar 与句尾状态。
 - [ ] W2.4 完整 `TableTranslator` 与码表语义：系统/用户词按码长与权重交错、`table/user_table`、unity/encoder 标记、注释与 preedit、惰性扩容、独立配置。
 - [ ] W2.5 Processor 对齐：`ascii_composer`（继承/确认语义）、`recognizer/matcher`（confirmed position、分段回退）、`key_binder`（`send_sequence`、条件、索引、单选组）、`speller`（自动/手动上屏规则）、`punctuator`（数字分隔、配对、形状与提示）、`selector/navigator`（配置化按键、音节/spans）、`express_editor` 全部动作、`fluid_editor`。
@@ -125,12 +132,16 @@
 ### W4. 词典、算法、存储与用户词典（P0/P1）
 
 - [ ] W4.1 对齐 `DictCompiler`：依据词典/schema/反查校验和决定重建、临时 staging、不无故覆盖；`import_tables` 直接/递归语义、校验和范围、权重 `%`、`vocabulary/preset` 发现与权重、只对正确词条应用 encoder/阈值；生成 `reverse.bin` 与 DictSettings。
+  - [x] 2026-12-17：部署按 dict/schema checksum 判定重建（同 `DictCompiler::Compile`）、按 `default.yaml` `schema_list` 顺序编译并清共享 prism/字典缓存
+  - [ ] 剩余：临时 staging、`import_tables` 语义、权重 `%`、`vocabulary/preset`、encoder/阈值范围、DictSettings
 - [ ] W4.2 对齐 Encoder：`ScriptEncoder`、短语递归取码与 32 次上限、相对总权重 5% 阈值、排除规则整串匹配、Unity/规则编码词典路径。
 - [ ] W4.3 对齐拼写代数与 Syllabifier：lookaround/反向引用方案的可预期行为；取消 Rust 独有 `reorder` 或按参考禁用；实现真正 `TryExtendSyllableGraph`/缓存与有效性检查。
 - [ ] W4.4 对齐纠错：Darts 状态容错搜索、阈值/邻键/描述符、多位置替换、调用侧过滤；Prism v4 读取不得令纠错上限为 0；EditDistanceCorrector 保持参考的本树状态。
 - [ ] W4.5 对齐二进制与内存模型：默认 Prism/Table 格式与参考读写兼容；Darts 真正兼容或行为等价且可校验；Table 保留 long-entry credibility/quality_len；避免查询克隆整表/整页；共享映射可失效、可释放，不永久泄漏。
 - [ ] W4.6 对齐查询：多 pack 的单一优先队列（精确→剩余码→credibility+weight）；`lookup_words` 排序/限制；`LookupAll`、多起点、`min_end_pos` 供 T9 增量。
 - [ ] W4.7 重建用户词典语义：仅正提交推进 tick、读时衰减但不污染持久态；真实 WriteBatch/事务窗口与失败回滚；dirty 在实际落盘成功后清除；`DfsLookup`、encoded 用户词可查询、补全顺序和限制、只读/禁用。
+  - [x] 2026-12-17：音节图 `DfsLookup` 用户词查询（`lookup_phrases`，精确/预测 depth ≥ 4、组内权重排序并旋转精确条目到组首）；差分执行器跨用例清用户词典缓存
+  - [ ] 剩余：正提交 tick 与读时衰减、WriteBatch/事务回滚、dirty 落盘清除、encoded 用户词、补全限制、只读/禁用、`UserDbValue::pack` 浮点格式
 - [ ] W4.8 持久化互操作：LevelDB 元数据（真实版本/user_id、不每次覆盖）、真实 Repair/损坏隔离重建、TextDb 三列与 metadata、Uniform export/import、备份恢复、设备合并、legacy 升级、UserDictManager。
 - [ ] W4.9 补充 C++ 产物交叉测试：Rust 编译 → C++ 加载/查询/写用户库 → Rust 再读取；覆盖 pack、百分比、preset、纠错、sync/recovery。
 

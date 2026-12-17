@@ -395,6 +395,12 @@ fn match_extra_code(
     best
 }
 
+/// 与编译产物中记录的 `dict_file_checksum` 相同的校验和（供部署判定是否重编）。
+pub fn expected_dict_checksum(dict_files: &[impl AsRef<Path>]) -> u32 {
+    let settings = load_compiler_settings(dict_files);
+    compute_dict_file_checksum(dict_files, &settings)
+}
+
 /// `compute_dict_file_checksum`：主词典 + `import_tables` + 预设词表。
 fn compute_dict_file_checksum(dict_files: &[impl AsRef<Path>], settings: &CompilerSettings) -> u32 {
     let mut checksum = Crc32::new(0);
@@ -814,6 +820,31 @@ static DICTIONARIES: OnceLock<Mutex<HashMap<DictionaryKey, Arc<Dictionary>>>> = 
 /// mmap 上零拷贝查的）；每个会话各建一份 Prism 就是几十 MB。这里按文件共享，
 /// 与码表字典一样只解析一次。
 static PRISMS: OnceLock<Mutex<HashMap<PathBuf, Arc<Prism<'static>>>>> = OnceLock::new();
+
+/// 清空进程级共享的码表/棱柱缓存。
+///
+/// 部署会重写 `*.table.bin` / `*.prism.bin`（同一词典被多个方案依次按各自
+/// `speller/algebra` 重编），缓存若不失效，会话会继续用第一版产物。
+pub fn clear_shared_caches() {
+    if let Some(cache) = PRISMS.get() {
+        cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+    if let Some(cache) = PRISM_BYTES.get() {
+        cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+    if let Some(cache) = DICTIONARIES.get() {
+        cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+}
 
 /// 打开（或复用）进程级的 `Prism`。
 pub fn open_shared_prism(prism_path: &Path) -> Result<Arc<Prism<'static>>, std::io::Error> {
@@ -1264,6 +1295,7 @@ impl Dictionary {
             matching_code_size.map_or(0, |matched| code.len().saturating_sub(matched));
         DictEntry {
             text: table.get_entry_text(entry),
+            matching_code_size: matching_code_size.unwrap_or(code.len()),
             code,
             weight,
             quality_len: accessor.quality_len(),

@@ -1,11 +1,13 @@
 //! Context。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
+use crate::candidate::phrase_spans;
 use crate::key_event::KeyEvent;
 use crate::menu::Menu;
 use crate::segmentation::Segmentation;
+use crate::spans::Spans;
 
 #[derive(Clone, Debug)]
 pub struct CommitRecord {
@@ -105,6 +107,7 @@ impl KeyEventNotifier {
 #[derive(Default)]
 pub struct Context {
     options: BTreeSet<String>,
+    properties: BTreeMap<String, String>,
     input: String,
     caret_pos: usize,
     highlighted_index: usize,
@@ -113,11 +116,16 @@ pub struct Context {
     menu: Option<Menu>,
     commit_history: Vec<CommitRecord>,
     chord: ChordState,
+    /// 组合纪元：非追加式输入变化或选项变化时递增（同 C++ `composition_epoch_`）。
+    composition_epoch: u64,
     /// Processor 请求 API 层上屏的文本与类型。
     pending_commit: Option<(String, String)>,
     pending_commit_input: Option<String>,
     /// 选中候选对应的词条编码；仅 `select_menu_candidate` 写入，用于上屏时学习。
     pending_commit_code: Option<String>,
+    /// 本次提交是否来自「确认/选择候选」；只有它才会触发 select 通知，
+    /// 原始上屏（Return / 标点直出等）对应参考实现的 `Context::Commit` 路径，不发 select。
+    pending_commit_select: bool,
     /// Processor 请求的翻页动作：-1 上一页，1 下一页。
     pending_page: Option<i32>,
     pending_schema_select: Option<String>,
@@ -125,18 +133,24 @@ pub struct Context {
     page_start: usize,
     unhandled_key_notifier: KeyEventNotifier,
     update_notifier: UpdateNotifier,
+    /// 每次 `notify_update` 递增；Engine 用它判断是否需要原生 `Compose`。
+    update_serial: u64,
     select_notifier: SimpleNotifier,
     commit_notifier: SimpleNotifier,
     delete_notifier: SimpleNotifier,
     abort_notifier: SimpleNotifier,
     option_notifier: NamedNotifier,
+    property_notifier: NamedNotifier,
     pending_synthetic_keys: Vec<(KeyEvent, Option<String>)>,
     synthetic_key: bool,
 }
 
 impl Context {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            composition_epoch: 1,
+            ..Self::default()
+        }
     }
 
     pub fn connect_update(&mut self, callback: impl Fn(&Context) + Send + 'static) -> u64 {
@@ -148,11 +162,17 @@ impl Context {
     }
 
     pub fn notify_update(&mut self) {
+        self.update_serial = self.update_serial.wrapping_add(1);
         let notifier = std::mem::take(&mut self.update_notifier);
         for (_, callback) in &notifier.callbacks {
             callback(self);
         }
         self.update_notifier = notifier;
+    }
+
+    /// 组合更新计数：每次 `notify_update` 递增（同 C++ `update_notifier` 触发口径）。
+    pub fn update_serial(&self) -> u64 {
+        self.update_serial
     }
 
     pub fn clear_update_notifier(&mut self) {
@@ -239,6 +259,22 @@ impl Context {
         self.option_notifier = notifier;
     }
 
+    pub fn connect_property(&mut self, callback: impl Fn(&Context, &str) + Send + 'static) -> u64 {
+        self.property_notifier.connect(Box::new(callback))
+    }
+
+    pub fn disconnect_property(&mut self, id: u64) {
+        self.property_notifier.disconnect(id);
+    }
+
+    pub fn notify_property(&mut self, property: &str) {
+        let notifier = std::mem::take(&mut self.property_notifier);
+        for (_, callback) in &notifier.callbacks {
+            callback(self, property);
+        }
+        self.property_notifier = notifier;
+    }
+
     pub fn set_synthetic_key(&mut self, synthetic: bool) {
         self.synthetic_key = synthetic;
     }
@@ -256,6 +292,7 @@ impl Context {
     }
 
     pub fn set_option(&mut self, option: &str, value: bool) {
+        self.bump_composition_epoch();
         let previous = self.options.contains(option);
         if value {
             self.options.insert(option.to_string());
@@ -263,6 +300,11 @@ impl Context {
             self.options.remove(option);
         }
         if previous != value {
+            // 同 C++ `Engine::OnOptionUpdate`：选项变化时若在组合中，先清掉
+            // 未确认段（清掉会发 update 通知，由 Engine 收尾重组）。
+            if self.is_composing() {
+                self.refresh_non_confirmed_composition();
+            }
             self.notify_option(option);
         }
     }
@@ -271,9 +313,36 @@ impl Context {
         self.options.contains(option)
     }
 
+    pub fn set_property(&mut self, name: &str, value: &str) {
+        self.properties.insert(name.to_string(), value.to_string());
+        self.notify_property(name);
+    }
+
+    pub fn get_property(&self, name: &str) -> String {
+        self.properties.get(name).cloned().unwrap_or_default()
+    }
+
+    pub fn properties(&self) -> &BTreeMap<String, String> {
+        &self.properties
+    }
+
     /// 显式设置过的选项名集合（与 C++ `Context::options()` 同口径）。
     pub fn option_names(&self) -> &BTreeSet<String> {
         &self.options
+    }
+
+    /// 只清理 `_` 开头的局部选项与属性（同 C++ `ClearTransientOptions`）。
+    pub fn clear_transient_options(&mut self) {
+        self.options.retain(|name| !name.starts_with('_'));
+        self.properties.retain(|name, _| !name.starts_with('_'));
+    }
+
+    fn bump_composition_epoch(&mut self) {
+        self.composition_epoch += 1;
+    }
+
+    pub fn composition_epoch(&self) -> u64 {
+        self.composition_epoch
     }
 
     pub fn connect_unhandled_key(
@@ -306,13 +375,17 @@ impl Context {
 
     pub fn set_input(&mut self, input: impl Into<String>) {
         let input = input.into();
+        // 严格追加不算合成失效（同 C++ `set_input` 的纪元规则）。
+        if input.len() <= self.input.len() || !input.starts_with(self.input.as_str()) {
+            self.bump_composition_epoch();
+        }
         // 同 C++ `PushInput`/`Clear` 口径：真正变化才通知；Session 重建时
         // 回写同值不重复触发。
         if input != self.input {
             self.input = input;
-            self.caret_pos = self.input.chars().count();
             self.notify_update();
         }
+        self.caret_pos = self.input.len();
     }
 
     pub fn input(&self) -> &str {
@@ -328,22 +401,74 @@ impl Context {
     }
 
     pub fn set_caret_pos(&mut self, caret_pos: usize) {
-        // C++ `Context::set_caret_pos` 不单独通知；caret 变化跟随
-        // push/pop/delete 的更新。
-        self.caret_pos = caret_pos.min(self.input.chars().count());
+        // 位置按 UTF-8 字节计（同 C++ `Context::caret_pos_`）；为保持 Rust
+        // 字符串边界安全，落在多字节字符内部时退到字符起点。
+        let mut pos = caret_pos.min(self.input.len());
+        while pos > 0 && !self.input.is_char_boundary(pos) {
+            pos -= 1;
+        }
+        self.caret_pos = pos;
+    }
+
+    pub fn is_composing(&self) -> bool {
+        !self.input.is_empty() || !self.composition.is_empty()
+    }
+
+    pub fn get_selected_candidate(&self) -> Option<crate::candidate::CandidatePtr> {
+        self.composition
+            .back()
+            .and_then(|segment| segment.get_selected_candidate())
     }
 
     pub fn highlighted_index(&self) -> usize {
         self.highlighted_index
     }
 
-    /// 当前输入的音节边界（字符下标），供编辑器按音节跳转。
+    /// 当前输入的音节边界（UTF-8 字节位置），供编辑器按音节跳转。
     pub fn set_syllable_spans(&mut self, spans: Vec<(usize, usize)>) {
         self.syllable_spans = spans;
     }
 
     pub fn syllable_spans(&self) -> &[(usize, usize)] {
         &self.syllable_spans
+    }
+
+    /// 当前组合的音节切分点，同 lua `CompositionReg::spans`：逐段取真实
+    /// Phrase/Sentence 候选的 spans 与段起止；没有段时退到 Context 级菜单
+    /// 当前高亮候选，再退回旧的 `syllable_spans` 兼容数据。
+    pub fn spans(&self) -> Spans {
+        let mut spans = Spans::new();
+        let mut has_phrase_spans = false;
+        for segment in self.composition.segments() {
+            let mut segment_spans = Spans::new();
+            if let Some(candidate) = segment.get_selected_candidate()
+                && let Some(candidate_spans) = phrase_spans(Some(&candidate))
+            {
+                has_phrase_spans = true;
+                segment_spans.add_spans(&candidate_spans);
+            }
+            if segment_spans.is_empty() {
+                segment_spans.add_spans(&segment.spans);
+            }
+            segment_spans.add_span(segment.start, segment.end);
+            spans.add_spans(&segment_spans);
+        }
+        if !has_phrase_spans
+            && let Some(candidate) = self
+                .menu
+                .as_ref()
+                .and_then(|menu| menu.candidate_at(self.highlighted_index))
+            && let Some(candidate_spans) = phrase_spans(Some(&candidate))
+        {
+            has_phrase_spans = true;
+            spans.add_spans(&candidate_spans);
+        }
+        if spans.is_empty() || (!has_phrase_spans && spans.count() <= 1) {
+            for &(start, end) in &self.syllable_spans {
+                spans.add_span(start, end);
+            }
+        }
+        spans
     }
 
     /// 高亮候选；越界时钳到最后一个候选。
@@ -361,21 +486,15 @@ impl Context {
         true
     }
 
-    fn byte_index(&self, char_pos: usize) -> usize {
-        self.input
-            .char_indices()
-            .nth(char_pos)
-            .map_or(self.input.len(), |(index, _)| index)
-    }
-
     pub fn append_input(&mut self, text: &str) {
         self.push_input(text);
     }
 
     pub fn push_input(&mut self, text: &str) {
-        let index = self.byte_index(self.caret_pos);
+        let index = self.char_boundary_floor(self.caret_pos);
         self.input.insert_str(index, text);
-        self.caret_pos += text.chars().count();
+        self.caret_pos = index + text.len();
+        self.bump_composition_epoch();
         self.notify_update();
     }
 
@@ -383,30 +502,219 @@ impl Context {
         if self.caret_pos < count {
             return false;
         }
-        let start = self.byte_index(self.caret_pos - count);
-        let end = self.byte_index(self.caret_pos);
+        let start = self.caret_pos - count;
+        let end = self.caret_pos;
+        if !self.input.is_char_boundary(start) || !self.input.is_char_boundary(end) {
+            return false;
+        }
         self.input.replace_range(start..end, "");
-        self.caret_pos -= count;
+        self.caret_pos = start;
+        self.bump_composition_epoch();
         self.notify_update();
         true
     }
 
-    /// 删除光标之后的 `count` 个字符。
+    /// 删除光标之后的 `count` 个字节（同 C++ `DeleteInput`）。
     pub fn delete_input(&mut self, count: usize) -> bool {
-        let length = self.input.chars().count();
-        if self.caret_pos + count > length {
+        let start = self.caret_pos;
+        let end = self.caret_pos + count;
+        if end > self.input.len() {
             return false;
         }
-        let start = self.byte_index(self.caret_pos);
-        let end = self.byte_index(self.caret_pos + count);
+        if !self.input.is_char_boundary(start) || !self.input.is_char_boundary(end) {
+            return false;
+        }
         self.input.replace_range(start..end, "");
+        self.bump_composition_epoch();
         self.notify_update();
         true
+    }
+
+    fn char_boundary_floor(&self, pos: usize) -> usize {
+        let mut pos = pos.min(self.input.len());
+        while pos > 0 && !self.input.is_char_boundary(pos) {
+            pos -= 1;
+        }
+        pos
+    }
+
+    /// 清空输入与组合；同 C++ `Context::Clear`。
+    pub fn clear(&mut self) {
+        self.input.clear();
+        self.caret_pos = 0;
+        self.composition = Segmentation::default();
+        self.highlighted_index = 0;
+        self.bump_composition_epoch();
+        self.notify_update();
+    }
+
+    pub fn abort_composition(&mut self) {
+        self.clear();
+        self.notify_abort();
+    }
+
+    /// 选中组合末段候选；同 C++ `Context::Select`。
+    pub fn select(&mut self, index: usize) -> bool {
+        let Some(segment) = self.composition.back() else {
+            return false;
+        };
+        let Some(menu) = &segment.menu else {
+            return false;
+        };
+        if menu.borrow_mut().get_candidate_at(index).is_none() {
+            return false;
+        }
+        if let Some(segment) = self.composition.back_mut() {
+            segment.selected_index = index;
+            segment.status = crate::segmentation::SegmentStatus::Selected;
+            segment.refresh_spans();
+        }
+        self.highlighted_index = index;
+        self.notify_select();
+        true
+    }
+
+    /// 删除候选（通知 Memory 等监听者）；同 C++ `Context::DeleteCandidate`。
+    pub fn delete_candidate(&mut self, index: usize) -> bool {
+        let Some(segment) = self.composition.back() else {
+            return false;
+        };
+        if segment.get_candidate_at(index).is_none() {
+            return false;
+        }
+        if let Some(segment) = self.composition.back_mut() {
+            segment.selected_index = index;
+            segment.refresh_spans();
+        }
+        self.highlighted_index = index;
+        self.notify_delete();
+        true
+    }
+
+    pub fn delete_current_selection(&mut self) -> bool {
+        let index = self
+            .composition
+            .back()
+            .map_or(0, |segment| segment.selected_index);
+        self.delete_candidate(index)
+    }
+
+    /// 确认当前选中候选；同 C++ `Context::ConfirmCurrentSelection`。
+    pub fn confirm_current_selection(&mut self) -> bool {
+        let Some(segment) = self.composition.back_mut() else {
+            return false;
+        };
+        segment.status = crate::segmentation::SegmentStatus::Selected;
+        if segment.get_selected_candidate().is_none() && segment.end == segment.start {
+            return false;
+        }
+        segment.refresh_spans();
+        self.notify_select();
+        true
+    }
+
+    /// 编辑输入前标记之前的选中段；同 C++ `Context::BeginEditing`。
+    pub fn begin_editing(&mut self) {
+        let segments = self.composition.segments_mut();
+        for segment in segments.iter_mut().rev() {
+            if segment.status > crate::segmentation::SegmentStatus::Selected {
+                return;
+            }
+            if segment.status == crate::segmentation::SegmentStatus::Selected {
+                segment.tags.insert("selected_before_editing".to_string());
+                return;
+            }
+        }
+    }
+
+    pub fn reopen_previous_segment(&mut self) -> bool {
+        if self.composition.trim() {
+            let caret_pos = self.caret_pos;
+            if let Some(segment) = self.composition.back_mut()
+                && segment.status >= crate::segmentation::SegmentStatus::Selected
+            {
+                segment.reopen(caret_pos);
+            }
+            self.notify_update();
+            return true;
+        }
+        false
+    }
+
+    pub fn clear_previous_segment(&mut self) -> bool {
+        let Some(segment) = self.composition.back() else {
+            return false;
+        };
+        let where_ = segment.start;
+        if where_ >= self.input.len() {
+            return false;
+        }
+        let mut pos = where_.min(self.input.len());
+        while pos > 0 && !self.input.is_char_boundary(pos) {
+            pos -= 1;
+        }
+        let input = self.input[..pos].to_string();
+        self.set_input(input);
+        true
+    }
+
+    pub fn reopen_previous_selection(&mut self) -> bool {
+        // 从尾部向前找第一个选中段；遇到已确认段或编辑前选中段即失败。
+        let mut target = None;
+        for (i, segment) in self.composition.segments().iter().enumerate().rev() {
+            if segment.status > crate::segmentation::SegmentStatus::Selected {
+                return false;
+            }
+            if segment.status == crate::segmentation::SegmentStatus::Selected {
+                if segment.has_tag("selected_before_editing") {
+                    return false;
+                }
+                target = Some(i);
+                break;
+            }
+        }
+        let Some(target) = target else {
+            return false;
+        };
+        while self.composition.len() > target + 1 {
+            self.composition.pop_back();
+        }
+        let caret_pos = self.caret_pos;
+        if let Some(segment) = self.composition.back_mut() {
+            segment.reopen(caret_pos);
+        }
+        self.notify_update();
+        true
+    }
+
+    pub fn clear_non_confirmed_composition(&mut self) -> bool {
+        let mut reverted = false;
+        while self
+            .composition
+            .back()
+            .is_some_and(|segment| segment.status < crate::segmentation::SegmentStatus::Selected)
+        {
+            self.composition.pop_back();
+            reverted = true;
+        }
+        if reverted {
+            self.composition.forward();
+        }
+        reverted
+    }
+
+    pub fn refresh_non_confirmed_composition(&mut self) -> bool {
+        if self.clear_non_confirmed_composition() {
+            self.notify_update();
+            return true;
+        }
+        false
     }
 
     pub fn request_commit(&mut self, text: impl Into<String>, commit_type: &str) {
         self.pending_commit = Some((text.into(), commit_type.to_string()));
         self.pending_commit_code = None;
+        self.pending_commit_select = false;
     }
 
     pub fn request_commit_with_input(
@@ -418,10 +726,16 @@ impl Context {
         self.pending_commit = Some((text.into(), commit_type.to_string()));
         self.pending_commit_input = Some(input.into());
         self.pending_commit_code = None;
+        self.pending_commit_select = false;
     }
 
     pub fn take_pending_commit(&mut self) -> Option<(String, String)> {
         self.pending_commit.take()
+    }
+
+    /// 取走本次提交的来源标记；`true` 表示应当补发 select 通知。
+    pub fn take_pending_commit_select(&mut self) -> bool {
+        std::mem::take(&mut self.pending_commit_select)
     }
 
     pub fn take_pending_commit_input(&mut self) -> Option<String> {
@@ -471,6 +785,7 @@ impl Context {
         let code = candidate.code().map(str::to_string);
         self.request_commit(text, &commit_type);
         self.pending_commit_code = code;
+        self.pending_commit_select = true;
         true
     }
 
@@ -520,7 +835,16 @@ impl Context {
     }
 
     pub fn has_menu(&self) -> bool {
-        self.menu.is_some()
+        if self.menu.is_some() {
+            return true;
+        }
+        // 同 C++ `Context::HasMenu`：组合末段带非空菜单也算有候选
+        // （引擎逐段翻译路径的段菜单）。
+        self.composition
+            .segments()
+            .last()
+            .and_then(|segment| segment.menu.as_ref())
+            .is_some_and(|cell| !cell.borrow().empty())
     }
 
     pub fn menu(&self) -> Option<&Menu> {

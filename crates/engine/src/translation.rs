@@ -4,8 +4,8 @@
 //! Merged。Filter 相关的 Cache/Distinct/Prefetch 留到 P5。
 
 use std::any::Any;
-use std::collections::VecDeque;
-use std::sync::Arc;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 
 use crate::candidate::{CandidatePtr, UniquifiedCandidate, compare_candidates};
 
@@ -250,15 +250,18 @@ impl Translation for UnionTranslation {
 }
 
 /// 按 `compare` 轮转选择 translation（菜单用）。
+///
+/// `previous` 与 `Menu::candidates_` 共享同一份已供给候选列表（同 C++
+/// `MergedTranslation(const CandidateList&)` 持有引用），比较时实时可见。
 pub struct MergedTranslation {
-    previous: Arc<Vec<CandidatePtr>>,
+    previous: Arc<Mutex<Vec<CandidatePtr>>>,
     translations: Vec<Box<dyn Translation>>,
     elected: usize,
     exhausted: bool,
 }
 
 impl MergedTranslation {
-    pub fn new(previous: Arc<Vec<CandidatePtr>>) -> Self {
+    pub fn new(previous: Arc<Mutex<Vec<CandidatePtr>>>) -> Self {
         Self {
             previous,
             translations: Vec::new(),
@@ -283,6 +286,10 @@ impl MergedTranslation {
             self.exhausted = true;
             return;
         }
+        let previous = match self.previous.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         let mut k = 0usize;
         while k < self.translations.len() {
             // 先剔除已耗尽的流（同 C++ `Translation::Merge` 的 exhausted 检查）。
@@ -294,7 +301,7 @@ impl MergedTranslation {
                 let (current, rest) = self.translations.split_at_mut(k + 1);
                 let current = &mut current[k];
                 let next = rest.first_mut().map(|b| b.as_mut() as &mut dyn Translation);
-                current.compare(next, &self.previous)
+                current.compare(next, &previous)
             };
             if cmp <= 0 {
                 break;
@@ -380,6 +387,214 @@ impl Translation for MergedTranslation {
 
     fn set_exhausted(&mut self, exhausted: bool) {
         self.exhausted = exhausted;
+    }
+}
+
+/// 缓存当前候选，同 C++ `CacheTranslation`：`Peek` 只读取源流一次，
+/// `Next` 推进源流并丢弃缓存。
+pub struct CacheTranslation {
+    source: Box<dyn Translation>,
+    cache: Option<CandidatePtr>,
+    exhausted: bool,
+}
+
+impl CacheTranslation {
+    pub fn new(source: Box<dyn Translation>) -> Self {
+        let exhausted = source.exhausted();
+        Self {
+            source,
+            cache: None,
+            exhausted,
+        }
+    }
+}
+
+impl Translation for CacheTranslation {
+    fn next(&mut self) -> bool {
+        if self.exhausted {
+            return false;
+        }
+        self.cache = None;
+        self.source.next();
+        if self.source.exhausted() {
+            self.exhausted = true;
+        }
+        true
+    }
+
+    fn peek(&mut self) -> Option<CandidatePtr> {
+        if self.exhausted {
+            return None;
+        }
+        if self.cache.is_none() {
+            self.cache = self.source.peek();
+        }
+        self.cache.clone()
+    }
+
+    fn exhausted(&self) -> bool {
+        self.exhausted
+    }
+
+    fn set_exhausted(&mut self, exhausted: bool) {
+        self.exhausted = exhausted;
+        if exhausted {
+            self.source.set_exhausted(true);
+        }
+    }
+}
+
+/// 跳过同文本候选，同 C++ `DistinctTranslation`：只保留首次出现的文本。
+pub struct DistinctTranslation {
+    source: Box<dyn Translation>,
+    cache: Option<CandidatePtr>,
+    candidate_set: HashSet<String>,
+    exhausted: bool,
+}
+
+impl DistinctTranslation {
+    pub fn new(source: Box<dyn Translation>) -> Self {
+        let exhausted = source.exhausted();
+        Self {
+            source,
+            cache: None,
+            candidate_set: HashSet::new(),
+            exhausted,
+        }
+    }
+}
+
+impl Translation for DistinctTranslation {
+    fn next(&mut self) -> bool {
+        if self.exhausted {
+            return false;
+        }
+        let Some(current) = self.peek() else {
+            self.exhausted = true;
+            return false;
+        };
+        self.candidate_set.insert(current.text().to_string());
+        loop {
+            self.cache = None;
+            self.source.next();
+            if self.source.exhausted() {
+                self.exhausted = true;
+            }
+            if self.exhausted {
+                break;
+            }
+            let Some(next) = self.peek() else {
+                self.exhausted = true;
+                break;
+            };
+            if !self.candidate_set.contains(next.text()) {
+                break;
+            }
+        }
+        true
+    }
+
+    fn peek(&mut self) -> Option<CandidatePtr> {
+        if self.exhausted {
+            return None;
+        }
+        if self.cache.is_none() {
+            self.cache = self.source.peek();
+        }
+        self.cache.clone()
+    }
+
+    fn exhausted(&self) -> bool {
+        self.exhausted
+    }
+
+    fn set_exhausted(&mut self, exhausted: bool) {
+        self.exhausted = exhausted;
+        if exhausted {
+            self.source.set_exhausted(true);
+        }
+    }
+}
+
+type ReplenishFn = Box<dyn FnMut(&mut VecDeque<CandidatePtr>) -> bool + Send>;
+
+/// 预取翻译，同 C++ `PrefetchTranslation`：`Replenish` 填充本地队列后，
+/// 先消费队列再向源流要候选。
+pub struct PrefetchTranslation {
+    source: Box<dyn Translation>,
+    cache: VecDeque<CandidatePtr>,
+    exhausted: bool,
+    replenish: Option<ReplenishFn>,
+}
+
+impl PrefetchTranslation {
+    pub fn new(source: Box<dyn Translation>) -> Self {
+        let exhausted = source.exhausted();
+        Self {
+            source,
+            cache: VecDeque::new(),
+            exhausted,
+            replenish: None,
+        }
+    }
+
+    pub fn with_replenisher(
+        source: Box<dyn Translation>,
+        replenish: impl FnMut(&mut VecDeque<CandidatePtr>) -> bool + Send + 'static,
+    ) -> Self {
+        let exhausted = source.exhausted();
+        Self {
+            source,
+            cache: VecDeque::new(),
+            exhausted,
+            replenish: Some(Box::new(replenish)),
+        }
+    }
+
+    fn replenish(&mut self) -> bool {
+        let Some(replenish) = self.replenish.as_mut() else {
+            return false;
+        };
+        replenish(&mut self.cache)
+    }
+}
+
+impl Translation for PrefetchTranslation {
+    fn next(&mut self) -> bool {
+        if self.exhausted {
+            return false;
+        }
+        if !self.cache.is_empty() {
+            self.cache.pop_front();
+        } else {
+            self.source.next();
+        }
+        if self.cache.is_empty() && self.source.exhausted() {
+            self.exhausted = true;
+        }
+        true
+    }
+
+    fn peek(&mut self) -> Option<CandidatePtr> {
+        if self.exhausted {
+            return None;
+        }
+        if !self.cache.is_empty() || self.replenish() {
+            self.cache.front().cloned()
+        } else {
+            self.source.peek()
+        }
+    }
+
+    fn exhausted(&self) -> bool {
+        self.exhausted
+    }
+
+    fn set_exhausted(&mut self, exhausted: bool) {
+        self.exhausted = exhausted;
+        if exhausted {
+            self.source.set_exhausted(true);
+        }
     }
 }
 

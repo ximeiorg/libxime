@@ -3,8 +3,9 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use crate::candidate::CandidatePtr;
+use crate::candidate::{CandidatePtr, phrase_spans};
 use crate::menu::Menu;
+use crate::spans::Spans;
 
 /// 段状态，顺序保持一致。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -27,6 +28,9 @@ pub struct Segment {
     pub menu: Option<RefCell<Menu>>,
     pub selected_index: usize,
     pub prompt: String,
+    /// 段的音节切分点（同 lua `SegmentReg::spans`：选中候选的 Phrase spans
+    /// 加上段起止）。选择/高亮变化时用 [`Segment::refresh_spans`] 刷新。
+    pub spans: Spans,
 }
 
 impl Default for Segment {
@@ -40,6 +44,7 @@ impl Default for Segment {
             menu: None,
             selected_index: 0,
             prompt: String::new(),
+            spans: Spans::new(),
         }
     }
 }
@@ -60,6 +65,36 @@ impl Segment {
         self.menu = None;
         self.selected_index = 0;
         self.prompt.clear();
+        self.spans.clear();
+    }
+
+    /// 依据当前选中候选重算段的音节 spans（同 lua `SegmentReg::spans`：
+    /// 真实 Phrase/Sentence 候选取自身 spans，再并入段起止边界）。
+    pub fn refresh_spans(&mut self) {
+        let mut spans = Spans::new();
+        if let Some(candidate) = self.get_selected_candidate()
+            && let Some(candidate_spans) = phrase_spans(Some(&candidate))
+        {
+            spans.add_spans(&candidate_spans);
+        }
+        spans.add_span(self.start, self.end);
+        self.spans = spans;
+    }
+
+    /// 段的有效音节 spans：有真实 Phrase 候选时取候选 spans，否则回落到
+    /// 缓存的 `spans` 字段，再并入段起止边界。
+    pub fn effective_spans(&self) -> Spans {
+        let mut spans = Spans::new();
+        if let Some(candidate) = self.get_selected_candidate()
+            && let Some(candidate_spans) = phrase_spans(Some(&candidate))
+        {
+            spans.add_spans(&candidate_spans);
+        }
+        if spans.is_empty() {
+            spans.add_spans(&self.spans);
+        }
+        spans.add_span(self.start, self.end);
+        spans
     }
 
     /// 选中候选只匹配了段的一部分时，把段截断并打上 `partial`。

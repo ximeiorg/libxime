@@ -364,6 +364,15 @@ fn compare_case(out: &mut Vec<Diff>, case: &str, expected: &Value, actual: &Valu
             &e["status"]["schema_id"],
             &a["status"]["schema_id"],
         );
+        // properties
+        cmp_value(
+            out,
+            case,
+            step,
+            "properties",
+            &e["properties"],
+            &a["properties"],
+        );
         // options
         cmp_value(
             out,
@@ -577,6 +586,13 @@ fn capture_step(session: &mut api::Session, status: &api::XimeStatus, commit: &s
         .collect();
     step["options"] = json!(options);
 
+    // properties（同 C++ `Context::properties()`）
+    let mut properties = serde_json::Map::new();
+    for (name, value) in session.engine().context().properties() {
+        properties.insert(name.clone(), json!(value));
+    }
+    step["properties"] = Value::Object(properties);
+
     // segments
     let segs = session.engine().context().composition().segments();
     let mut segments = Vec::new();
@@ -744,6 +760,10 @@ fn run_case(api: &mut api::XimeApi, dir: &Path, case: &Value) -> Value {
         .unwrap_or(false)
     {
         reset_user_data(dir, &schema);
+        // 参考实现每个用例独立进程，磁盘清空即等于用户词典为空；
+        // 这里同进程连跑，必须一并清掉常驻内存缓存，否则前面用例学到的
+        // 用户词会泄漏到后面的用例里。
+        api.reset_user_dict_cache();
     }
 
     let sid = api.create_session();
@@ -811,6 +831,10 @@ fn run_case(api: &mut api::XimeApi, dir: &Path, case: &Value) -> Value {
         let s = sink.inner.clone();
         ctx.connect_option(move |_, option| {
             s.lock().unwrap().push(format!("option:{option}"));
+        });
+        let s = sink.inner.clone();
+        ctx.connect_property(move |_, property| {
+            s.lock().unwrap().push(format!("property:{property}"));
         });
         let s = sink.inner.clone();
         ctx.connect_unhandled_key(move |_, key| {

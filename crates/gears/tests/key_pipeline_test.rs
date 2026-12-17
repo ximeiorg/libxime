@@ -330,3 +330,27 @@ fn navigator_vertical_uses_up_down_and_moves_caret() {
     );
     assert_eq!(context.caret_pos(), 0);
 }
+
+#[test]
+fn navigator_uses_segment_spans_for_syllable_jump() {
+    use engine::segmentation::Segment;
+    use engine::spans::Spans;
+
+    let mut context = Context::new();
+    context.set_input("nihao");
+    let mut segment = Segment::new(0, 5);
+    segment.spans = Spans::from_vertices(vec![0, 2, 5]);
+    context.composition_mut().segments_mut().push(segment);
+    context.set_caret_pos(5);
+    let config = Config::default();
+    let mut navigator = gears::Navigator;
+    assert_eq!(
+        navigator.process_key(
+            &KeyEvent::new(0xff51, engine::key_table::CONTROL_MASK),
+            &mut context,
+            &config
+        ),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.caret_pos(), 2);
+}

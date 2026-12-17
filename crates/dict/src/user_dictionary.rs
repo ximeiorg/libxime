@@ -41,6 +41,43 @@ pub struct DictEntry {
     pub remaining_code_length: usize,
     /// 同 C++ `DictEntry::comment`：补全时合成 `~` + 剩余码。
     pub comment: String,
+    pub preedit: String,
+    pub matching_code_size: usize,
+}
+
+impl DictEntry {
+    /// 同 C++ `DictEntry::IsExactMatch`。
+    pub fn is_exact_match(&self) -> bool {
+        self.matching_code_size == 0 || self.matching_code_size == self.code.len()
+    }
+
+    /// 同 C++ `DictEntry::IsPredictiveMatch`。
+    pub fn is_predictive_match(&self) -> bool {
+        self.matching_code_size != 0 && self.matching_code_size < self.code.len()
+    }
+}
+
+impl From<&DictEntry> for engine::candidate::PhraseEntry {
+    fn from(entry: &DictEntry) -> Self {
+        Self {
+            text: entry.text.clone(),
+            comment: entry.comment.clone(),
+            preedit: entry.preedit.clone(),
+            code: entry.code.clone(),
+            custom_code: entry.custom_code.clone(),
+            weight: entry.weight,
+            quality_len: entry.quality_len,
+            commit_count: entry.commit_count,
+            remaining_code_length: entry.remaining_code_length,
+            matching_code_size: entry.matching_code_size,
+        }
+    }
+}
+
+impl From<DictEntry> for engine::candidate::PhraseEntry {
+    fn from(entry: DictEntry) -> Self {
+        Self::from(&entry)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -422,7 +459,286 @@ impl UserDictionary {
         });
         result
     }
+}
 
+/// 音节图查询命中的用户词条（同 C++ `UserDictionary::Lookup` 的条目语义）。
+#[derive(Clone, Debug)]
+pub struct UserPhraseMatch {
+    pub text: String,
+    /// 去掉尾部空格的存储编码（如 `nihao` / `ni hao`），用作候选 `code`。
+    pub code: String,
+    /// 在输入中的匹配终点（字节位置）。
+    pub end_pos: usize,
+    /// 权重（log 域，含拼写 credibility）。
+    pub weight: f64,
+    /// 全拼覆盖长度积分（由 normal spelling 累加）。
+    pub quality_len: f64,
+    /// 预测匹配：只匹配了词条编码的前若干音节。
+    pub predictive: bool,
+    /// 原始 preedit（音节切片按分隔符拼接，未套 `preedit_format`）。
+    pub preedit_raw: String,
+    /// 匹配路径上的音节 id（供候选结构化 `code` 与音节 spans 使用）。
+    pub code_ids: Vec<i32>,
+    /// 匹配路径的音节边界顶点（供 Phrase 候选 spans 使用）。
+    pub vertices: Vec<usize>,
+}
+
+impl UserDictionary {
+    /// 音节图查询用户词（同 C++ `UserDictionary::Lookup` / `CacheLookup` 语义）。
+    ///
+    /// 返回 `end_pos -> 条目`，每组按权重降序；`predict_from_depth != 0` 时把
+    /// 精确匹配条目旋转到组首（同 C++ `Lookup` 末尾的 `std::rotate`）。
+    pub fn lookup_phrases(
+        &self,
+        graph: &engine::syllable::SyllableGraph,
+        input: &str,
+        start_pos: usize,
+        depth_limit: usize,
+        predict_from_depth: usize,
+        delimiters: &str,
+    ) -> BTreeMap<usize, Vec<UserPhraseMatch>> {
+        let mut result: BTreeMap<usize, Vec<UserPhraseMatch>> = BTreeMap::new();
+        let present_tick = self.tick() + 1;
+        let entries = self.entries.lock().expect("user dictionary");
+        let syllabary = self.syllabary.lock().expect("syllabary");
+        let Some(syllabary) = syllabary.as_ref() else {
+            return result;
+        };
+        let mut prefix = String::new();
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut code_ids: Vec<i32> = Vec::new();
+        Self::lookup_phrases_dfs(
+            &entries,
+            syllabary,
+            graph,
+            input,
+            start_pos,
+            0,
+            depth_limit,
+            predict_from_depth,
+            present_tick,
+            delimiters,
+            &mut prefix,
+            &mut spans,
+            &mut code_ids,
+            0.0,
+            0.0,
+            &mut result,
+        );
+        for list in result.values_mut() {
+            list.sort_by(|a, b| {
+                b.weight
+                    .partial_cmp(&a.weight)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            if predict_from_depth != 0
+                && list.first().is_some_and(|entry| entry.predictive)
+                && let Some(index) = list.iter().position(|entry| !entry.predictive)
+            {
+                let exact = list.remove(index);
+                list.insert(0, exact);
+            }
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lookup_phrases_dfs(
+        entries: &BTreeMap<String, StoredEntry>,
+        syllabary: &[String],
+        graph: &engine::syllable::SyllableGraph,
+        input: &str,
+        pos: usize,
+        depth: usize,
+        depth_limit: usize,
+        predict_from_depth: usize,
+        present_tick: u64,
+        delimiters: &str,
+        prefix: &mut String,
+        spans: &mut Vec<(usize, usize)>,
+        code_ids: &mut Vec<i32>,
+        credibility: f64,
+        quality_len: f64,
+        result: &mut BTreeMap<usize, Vec<UserPhraseMatch>>,
+    ) {
+        use engine::syllable::SpellingType;
+        let Some(index) = graph.indices.get(&pos) else {
+            return;
+        };
+        for (syllable_id, props_list) in index {
+            let Some(syllable) = syllabary.get(*syllable_id as usize) else {
+                continue;
+            };
+            if syllable.is_empty() {
+                continue;
+            }
+            let old_len = prefix.len();
+            prefix.push_str(syllable);
+            prefix.push(' ');
+            code_ids.push(*syllable_id);
+            for (i, props) in props_list.iter().enumerate() {
+                if i > 0 && props.spelling_type >= SpellingType::Abbreviation {
+                    continue;
+                }
+                let end_pos = props.end_pos;
+                if end_pos <= pos {
+                    continue;
+                }
+                let next_credibility = credibility + props.credibility;
+                let next_quality_len = quality_len
+                    + if props.spelling_type == SpellingType::NormalSpelling {
+                        (end_pos - pos) as f64
+                    } else {
+                        0.0
+                    };
+                spans.push((pos, end_pos));
+                let preedit = join_preedit(input, spans, delimiters);
+                let vertices: Vec<usize> = spans
+                    .first()
+                    .map(|&(start, _)| {
+                        std::iter::once(start)
+                            .chain(spans.iter().map(|&(_, end)| end))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut exact = Vec::new();
+                let mut longer = Vec::new();
+                for (key, stored) in entries.range(prefix.clone()..) {
+                    if !key.starts_with(prefix.as_str()) {
+                        break;
+                    }
+                    let code_part = key.split_once('\t').map_or(key.as_str(), |(code, _)| code);
+                    if code_part == prefix.as_str() {
+                        exact.push(stored);
+                    } else {
+                        longer.push(stored);
+                    }
+                }
+                for stored in exact {
+                    if let Some(matched) = recruit_phrase(
+                        stored,
+                        present_tick,
+                        next_credibility,
+                        next_quality_len,
+                        end_pos,
+                        false,
+                        preedit.clone(),
+                        code_ids.clone(),
+                        vertices.clone(),
+                    ) {
+                        result.entry(end_pos).or_default().push(matched);
+                    }
+                }
+                let new_depth = depth + 1;
+                if !longer.is_empty() {
+                    let has_next = graph.indices.contains_key(&end_pos);
+                    if has_next {
+                        if depth_limit == 0 || new_depth < depth_limit {
+                            Self::lookup_phrases_dfs(
+                                entries,
+                                syllabary,
+                                graph,
+                                input,
+                                end_pos,
+                                new_depth,
+                                depth_limit,
+                                predict_from_depth,
+                                present_tick,
+                                delimiters,
+                                prefix,
+                                spans,
+                                code_ids,
+                                next_credibility,
+                                next_quality_len,
+                                result,
+                            );
+                        }
+                    } else if predict_from_depth != 0 && new_depth >= predict_from_depth {
+                        for stored in longer {
+                            if let Some(matched) = recruit_phrase(
+                                stored,
+                                present_tick,
+                                next_credibility,
+                                next_quality_len,
+                                end_pos,
+                                true,
+                                preedit.clone(),
+                                code_ids.clone(),
+                                vertices.clone(),
+                            ) {
+                                result.entry(end_pos).or_default().push(matched);
+                            }
+                        }
+                    }
+                }
+                spans.pop();
+            }
+            prefix.truncate(old_len);
+            code_ids.pop();
+        }
+    }
+}
+
+fn join_preedit(input: &str, spans: &[(usize, usize)], delimiters: &str) -> String {
+    let mut out = String::new();
+    let separator = delimiters.chars().next().unwrap_or(' ');
+    for &(start, end) in spans {
+        if !out.is_empty()
+            && !out
+                .chars()
+                .last()
+                .is_some_and(|last| delimiters.contains(last))
+        {
+            out.push(separator);
+        }
+        if let Some(slice) = input.get(start..end) {
+            out.push_str(slice);
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recruit_phrase(
+    stored: &StoredEntry,
+    present_tick: u64,
+    credibility: f64,
+    quality_len: f64,
+    end_pos: usize,
+    predictive: bool,
+    preedit_raw: String,
+    code_ids: Vec<i32>,
+    vertices: Vec<usize>,
+) -> Option<UserPhraseMatch> {
+    if stored.commits < 0 {
+        return None;
+    }
+    let mut dee = stored.dee;
+    if stored.tick < present_tick {
+        dee = formula_d(0.0, present_tick as f64, dee, stored.tick as f64);
+    }
+    if stored.tick != 0 && dee <= DISCARD_THRESHOLD {
+        return None;
+    }
+    let u = stored.commits as f64 / present_tick.max(1) as f64;
+    let weight = formula_p(0.0, u, present_tick as f64, dee)
+        .max(f64::EPSILON)
+        .ln()
+        + credibility;
+    Some(UserPhraseMatch {
+        text: stored.text.clone(),
+        code: stored.code.clone(),
+        end_pos,
+        weight,
+        quality_len,
+        predictive,
+        preedit_raw,
+        code_ids,
+        vertices,
+    })
+}
+
+impl UserDictionary {
     fn translate_code(&self, code: &[i32]) -> Option<String> {
         let syllabary = self.syllabary.lock().expect("syllabary");
         let syllabary = syllabary.as_ref()?;

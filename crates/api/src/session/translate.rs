@@ -37,7 +37,10 @@ impl Session {
         segmentation
     }
 
-    pub(crate) fn sentence_candidate(&self, input: &str) -> Option<(String, f64, String)> {
+    pub(crate) fn sentence_candidate(
+        &self,
+        input: &str,
+    ) -> Option<engine::candidate::SentenceCandidate> {
         if self.dictionaries.is_empty() || input.len() < 2 {
             return None;
         }
@@ -51,11 +54,21 @@ impl Session {
             return None;
         }
         let prism = self.dictionaries.first()?.prism();
-        let mut syllabifier = Syllabifier::with_options("", true, false, None);
+        let config = self.engine.schema().config();
+        let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
+        let enable_completion = config
+            .get_bool("translator/enable_completion")
+            .unwrap_or(true);
+        let strict_spelling = config
+            .get_bool("translator/strict_spelling")
+            .unwrap_or(false);
+        let mut syllabifier =
+            Syllabifier::with_options(&delimiters, enable_completion, strict_spelling, None);
         let mut graph = engine::syllable::SyllableGraph::default();
         if syllabifier.build_syllable_graph(input, prism, &mut graph) == 0 {
             return None;
         }
+        let graph = std::sync::Arc::new(graph);
         let max_homophones = self
             .translators
             .iter()
@@ -82,10 +95,8 @@ impl Session {
                         .entry(end)
                         .or_default();
                     for entry in entries.into_iter().take(max_homophones) {
-                        target.push(engine::poet::PoetEntry {
-                            text: entry.text,
-                            weight: entry.weight,
-                        });
+                        let phrase_entry = engine::candidate::PhraseEntry::from(&entry);
+                        target.push(phrase_entry);
                     }
                 }
             }
@@ -108,7 +119,18 @@ impl Session {
             return None;
         }
         let preedit = self.sentence_preedit(input, &graph, &sentence.word_lengths);
-        (!sentence.text.is_empty()).then_some((sentence.text, sentence.weight, preedit))
+        let mut candidate = engine::candidate::SentenceCandidate::new();
+        let mut end = 0usize;
+        for (component, length) in sentence.components.iter().zip(&sentence.word_lengths) {
+            end += *length;
+            candidate.extend(component.clone(), end, sentence.weight);
+        }
+        candidate.set_quality(0.0);
+        candidate.set_preedit(preedit);
+        candidate.set_syllabifier(std::sync::Arc::new(
+            engine::candidate::GraphSyllabifier::new(graph, 0),
+        ));
+        Some(candidate)
     }
 
     /// 同 C++ `GetPreeditString`：沿图路径切音节切片，音节间补分隔符。
@@ -118,22 +140,19 @@ impl Session {
         graph: &engine::syllable::SyllableGraph,
         lengths: &[usize],
     ) -> String {
-        let delimiter = self
+        let delimiters = self
             .engine
             .schema()
             .config()
             .get_string("speller/delimiter")
-            .unwrap_or_default()
-            .chars()
-            .next()
-            .unwrap_or(' ');
+            .unwrap_or_default();
+        let delimiter = delimiters.chars().next().unwrap_or(' ');
         let rules = dict::translator::parse_format_list(
             self.engine.schema().config(),
             "translator/preedit_format",
         );
         let mut out = String::new();
         let mut pos = 0usize;
-        let mut first = true;
         for &len in lengths {
             let span_end = (pos + len).min(input.len());
             while pos < span_end {
@@ -143,11 +162,15 @@ impl Session {
                 let Some((next, _)) = edges.iter().rev().find(|&(end, _)| *end <= span_end) else {
                     break;
                 };
-                if !first {
+                if !out.is_empty()
+                    && !out
+                        .chars()
+                        .last()
+                        .is_some_and(|last| delimiters.contains(last))
+                {
                     out.push(delimiter);
                 }
                 out.push_str(&input[pos..*next]);
-                first = false;
                 pos = *next;
             }
             pos = span_end;

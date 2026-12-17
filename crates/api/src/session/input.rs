@@ -23,6 +23,14 @@ impl Session {
         self.engine
             .context_mut()
             .set_syllable_spans(self.syllable_spans.clone());
+        // 把音节切分种子写入末段 `Segment.spans`（W1.1 数据模型）；真实
+        // Phrase/Sentence 候选有自身 spans 时 `Context::spans` 会优先采用。
+        let seed_spans = engine::spans::Spans::from_spans(&self.syllable_spans);
+        if let Some(segment) = self.engine.context_mut().composition_mut().back_mut() {
+            let (start, end) = (segment.start, segment.end);
+            segment.spans = seed_spans;
+            segment.spans.add_span(start, end);
+        }
         let segments = self.segmentation();
         for runtime in &self.lua_runtimes {
             if let Ok(runtime) = runtime.lock() {
@@ -140,41 +148,81 @@ impl Session {
             }
         }
         let translator_start = collected.len();
+        // 脚本翻译器走 `ScriptTranslation` 语义：系统词流延后，按终点与用户词、
+        // 句候选交错合并（见下方 merge_script_candidates）。
+        let script_mode = !self.table_translator
+            && self
+                .engine
+                .schema()
+                .config()
+                .get_list("engine/translators")
+                .is_some_and(|list| {
+                    list.iter().any(|item| {
+                        item.as_value()
+                            .and_then(|value| value.as_str())
+                            .is_some_and(|name| name == "script_translator")
+                    })
+                });
+        let mut script_system: Vec<engine::candidate::CandidatePtr> = Vec::new();
+        let mut script_insert_at: Option<usize> = None;
         // 引擎逐段翻译已产出段菜单时直接采用，不再走 Session 侧翻译器。
         if let Some(mut translation) = Self::take_last_segment_translation(&self.engine) {
+            let mut moved = Vec::new();
             while let Some(candidate) = translation.peek() {
-                collected.push(candidate);
+                moved.push(candidate);
                 translation.next();
+            }
+            if script_mode {
+                script_insert_at = Some(collected.len());
+                script_system = moved;
+            } else {
+                collected.extend(moved);
             }
         } else {
             for translator in &mut self.translators {
+                let is_script = !translator.is_table();
+                if is_script && script_mode && script_insert_at.is_none() {
+                    script_insert_at = Some(collected.len());
+                }
                 if let Some(mut translation) =
                     Translator::translate(translator, &translator_input, &segmentation)
                 {
                     while let Some(candidate) = translation.peek() {
-                        let mut forms = Vec::new();
-                        if enabled_simplifiers.is_empty() {
-                            forms.push(candidate.clone());
+                        if is_script && script_mode {
+                            script_system.push(candidate);
                         } else {
-                            for index in &enabled_simplifiers {
-                                let simplifier = &mut self.simplifiers[*index].2;
-                                if !simplifier.convert(&candidate, &mut forms) {
-                                    forms.push(candidate.clone());
+                            let mut forms = Vec::new();
+                            if enabled_simplifiers.is_empty() {
+                                forms.push(candidate.clone());
+                            } else {
+                                for index in &enabled_simplifiers {
+                                    let simplifier = &mut self.simplifiers[*index].2;
+                                    if !simplifier.convert(&candidate, &mut forms) {
+                                        forms.push(candidate.clone());
+                                    }
                                 }
                             }
+                            collected.extend(forms);
                         }
-                        collected.extend(forms);
                         translation.next();
                     }
                 }
             }
         }
         // 与 `ScriptTranslation::Evaluate` 一致：已有整段严格匹配码表词时不造句。
-        let has_reliable_phrase = collected[translator_start..].iter().any(|candidate| {
-            candidate.candidate_type() == "phrase"
-                && candidate.start() == 0
-                && candidate.end() == lookup_input.len()
-        });
+        let has_reliable_phrase = if script_mode {
+            script_system.iter().any(|candidate| {
+                candidate.candidate_type() == "phrase"
+                    && candidate.start() == 0
+                    && candidate.end() == lookup_input.len()
+            })
+        } else {
+            collected[translator_start..].iter().any(|candidate| {
+                candidate.candidate_type() == "phrase"
+                    && candidate.start() == 0
+                    && candidate.end() == lookup_input.len()
+            })
+        };
         let mut history_prefix = 0usize;
         if let Some(history) = &self.history_translator
             && !history.input.is_empty()
@@ -202,75 +250,199 @@ impl Session {
             history_candidates.append(&mut collected);
             collected = history_candidates;
         }
-        let mut user_candidates: Vec<engine::candidate::CandidatePtr> = Vec::new();
-        let mut user_completions: Vec<engine::candidate::CandidatePtr> = Vec::new();
+        if let Some(at) = &mut script_insert_at {
+            *at += history_prefix;
+        }
+        // 音节图查询用户词（同 C++ `ScriptTranslation::Evaluate` 里的
+        // `user_dict->Lookup(syllable_graph, ...)`）：只认图上的路径与音节
+        // 边界，不再按编码前缀平铺匹配（否则会在不合法的断点给出用户词）。
+        let mut user_phrase_matches: std::collections::BTreeMap<
+            usize,
+            Vec<dict::user_dictionary::UserPhraseMatch>,
+        > = std::collections::BTreeMap::new();
+        let mut user_consumed = 0usize;
+        let mut user_preedit_rules: Vec<(regex::Regex, String)> = Vec::new();
+        let mut user_comment_rules: Vec<(regex::Regex, String)> = Vec::new();
+        let mut user_initial_quality = 0.0f64;
+        let mut user_spelling_hints = 0usize;
+        let mut user_always_show_comments = false;
+        let mut delimiter = ' ';
+        let mut graph_edges = 0usize;
         let user_dict_allowed = self
             .translators
             .iter()
             .all(|translator| !translator.user_dict_disabled_for(lookup_input));
-        if self.user_dict_enabled
-            && user_dict_allowed
+        if script_mode
             && !lookup_input.is_empty()
-            && let Some(user_dict) = &mut self.user_dict
+            && let Some(dictionary) = self.dictionaries.first()
         {
-            for entry in user_dict.lookup_words(lookup_input, false) {
-                user_candidates.push(std::sync::Arc::new(
-                    engine::candidate::SimpleCandidate::new(
-                        "user_dict",
-                        0,
-                        lookup_input.len(),
-                        entry.text.clone(),
-                    )
-                    .with_code(entry.custom_code.clone())
-                    .with_quality(entry.weight.exp() + 0.5),
-                ));
-            }
-            // 用户词补全：排在反查之后、码表补全之前，条数按首轮搜索上限截断。
-            for entry in user_dict.lookup_words(lookup_input, true) {
-                if entry.custom_code == lookup_input {
-                    continue;
-                }
-                if user_completions.len() >= USER_COMPLETION_LIMIT {
-                    break;
-                }
-                user_completions.push(std::sync::Arc::new(
-                    engine::candidate::SimpleCandidate::new(
-                        "user_dict",
-                        0,
-                        lookup_input.len(),
-                        entry.text,
-                    )
-                    .with_code(entry.custom_code)
-                    .with_quality(entry.weight.exp() + 0.5),
-                ));
+            let config = self.engine.schema().config();
+            let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
+            let enable_completion = config
+                .get_bool("translator/enable_completion")
+                .unwrap_or(true);
+            let strict_spelling = config
+                .get_bool("translator/strict_spelling")
+                .unwrap_or(false);
+            let enable_word_completion = config
+                .get_bool("translator/enable_word_completion")
+                .unwrap_or(enable_completion);
+            user_preedit_rules =
+                dict::translator::parse_format_list(config, "translator/preedit_format");
+            user_comment_rules =
+                dict::translator::parse_format_list(config, "translator/comment_format");
+            user_initial_quality = config
+                .get_double("translator/initial_quality")
+                .unwrap_or(0.0);
+            user_spelling_hints = config
+                .get_int("translator/spelling_hints")
+                .unwrap_or(0)
+                .max(0) as usize;
+            user_always_show_comments = config
+                .get_bool("translator/always_show_comments")
+                .unwrap_or(false);
+            delimiter = delimiters.chars().next().unwrap_or(' ');
+            let mut syllabifier = algo::syllabifier::Syllabifier::with_options(
+                &delimiters,
+                enable_completion,
+                strict_spelling,
+                None,
+            );
+            let mut graph = engine::syllable::SyllableGraph::default();
+            user_consumed =
+                syllabifier.build_syllable_graph(lookup_input, dictionary.prism(), &mut graph);
+            graph_edges = graph.edges.len();
+            if user_consumed > 0
+                && self.user_dict_enabled
+                && user_dict_allowed
+                && let Some(user_dict) = self.user_dict.as_ref()
+            {
+                let predict_word = enable_word_completion && user_consumed == lookup_input.len();
+                let predict_from_depth = if predict_word { 4 } else { 0 };
+                user_phrase_matches = user_dict.lookup_phrases(
+                    &graph,
+                    lookup_input,
+                    0,
+                    0,
+                    predict_from_depth,
+                    &delimiters,
+                );
             }
         }
-        let had_candidates = !collected.is_empty();
         // 与 `ScriptTranslation::Evaluate` 一致：整段严格匹配系统词或用户词时
         // 不生成句候选；句候选属于脚本翻译器，必须排在其前缀词条之前。
-        let has_reliable_user_phrase = user_candidates
-            .iter()
-            .any(|candidate| candidate.end() == lookup_input.len());
-        let raw_sentence = if has_reliable_phrase || has_reliable_user_phrase {
-            None
+        let has_reliable_user_phrase =
+            user_phrase_matches
+                .iter()
+                .next_back()
+                .is_some_and(|(&end, list)| {
+                    end == user_consumed && list.first().is_some_and(|entry| !entry.predictive)
+                });
+        let mut fallback_user_candidates: Vec<engine::candidate::CandidatePtr> = Vec::new();
+        let mut fallback_user_completions: Vec<engine::candidate::CandidatePtr> = Vec::new();
+        if script_mode {
+            let mut sentences: Vec<engine::candidate::CandidatePtr> = Vec::new();
+            // C++ `Evaluate`：`has_at_least_two_syllables` 看音节图边起顶点数。
+            if graph_edges >= 2
+                && !has_reliable_phrase
+                && !has_reliable_user_phrase
+                && let Some(sentence) = self.sentence_candidate(lookup_input)
+            {
+                // C++ `Sentence` 的 quality_ 保持默认 0：`Extend` 只累加
+                // entry weight，不设 quality。
+                sentences.push(std::sync::Arc::new(sentence));
+            }
+            let mut merged = merge_script_candidates(
+                script_system,
+                user_phrase_matches,
+                sentences,
+                lookup_input.len(),
+                user_initial_quality,
+                &user_preedit_rules,
+                &user_comment_rules,
+                user_spelling_hints,
+                user_always_show_comments,
+                delimiter,
+            );
+            // 同 C++ `DistinctTranslation`：同一文本只保留先出现的候选。
+            let mut seen = std::collections::BTreeSet::new();
+            merged.retain(|candidate| seen.insert(candidate.text().to_string()));
+            let mut forms = Vec::new();
+            for candidate in merged {
+                if enabled_simplifiers.is_empty() {
+                    forms.push(candidate);
+                } else {
+                    let mut converted = Vec::new();
+                    for index in &enabled_simplifiers {
+                        let simplifier = &mut self.simplifiers[*index].2;
+                        if !simplifier.convert(&candidate, &mut converted) {
+                            converted.push(candidate.clone());
+                        }
+                    }
+                    forms.extend(converted);
+                }
+            }
+            let insert_at = script_insert_at
+                .unwrap_or(collected.len())
+                .min(collected.len());
+            collected.splice(insert_at..insert_at, forms);
         } else {
-            self.sentence_candidate(lookup_input)
-        };
-        if let Some((text, _weight, preedit)) = raw_sentence {
-            // C++ `Sentence` 的 quality_ 保持默认 0：`Extend` 只累加
-            // entry weight，不设 quality。
-            let sentence = std::sync::Arc::new(
-                engine::candidate::SimpleCandidate::new("sentence", 0, lookup_input.len(), text)
-                    .with_quality(0.0)
-                    .with_preedit(preedit),
-            );
-            collected.insert(
-                (translator_start + history_prefix).min(collected.len()),
-                sentence,
-            );
-            // 参考实现的句式翻译还带出「比输入短的前缀词条」，只在没有码表候选时才有。
-            if !had_candidates {
-                collected.extend(self.prefix_entries(lookup_input));
+            // 非脚本翻译器（码表翻译器 / 未装配脚本翻译器）保留原有用户词与句候选管线。
+            if self.user_dict_enabled
+                && user_dict_allowed
+                && !lookup_input.is_empty()
+                && let Some(user_dict) = &mut self.user_dict
+            {
+                for entry in user_dict.lookup_words(lookup_input, false) {
+                    fallback_user_candidates.push(std::sync::Arc::new(
+                        engine::candidate::SimpleCandidate::new(
+                            "user_dict",
+                            0,
+                            lookup_input.len(),
+                            entry.text.clone(),
+                        )
+                        .with_code(entry.custom_code.clone())
+                        .with_quality(entry.weight.exp() + 0.5),
+                    ));
+                }
+                for entry in user_dict.lookup_words(lookup_input, true) {
+                    if entry.custom_code == lookup_input {
+                        continue;
+                    }
+                    if fallback_user_completions.len() >= USER_COMPLETION_LIMIT {
+                        break;
+                    }
+                    fallback_user_completions.push(std::sync::Arc::new(
+                        engine::candidate::SimpleCandidate::new(
+                            "user_dict",
+                            0,
+                            lookup_input.len(),
+                            entry.text,
+                        )
+                        .with_code(entry.custom_code)
+                        .with_quality(entry.weight.exp() + 0.5),
+                    ));
+                }
+            }
+            let had_candidates = !collected.is_empty();
+            let has_reliable_user_phrase_old = fallback_user_candidates
+                .iter()
+                .any(|candidate| candidate.end() == lookup_input.len());
+            let raw_sentence = if has_reliable_phrase || has_reliable_user_phrase_old {
+                None
+            } else {
+                self.sentence_candidate(lookup_input)
+            };
+            if let Some(sentence) = raw_sentence {
+                let sentence: engine::candidate::CandidatePtr = std::sync::Arc::new(sentence);
+                collected.insert(
+                    (translator_start + history_prefix).min(collected.len()),
+                    sentence,
+                );
+                // 参考实现的句式翻译还带出「比输入短的前缀词条」，只在没有码表候选时才有。
+                if !had_candidates {
+                    collected.extend(self.prefix_entries(lookup_input));
+                }
             }
         }
         if self
@@ -347,28 +519,37 @@ impl Session {
             }
             // 用户词：精确词跟码表精确候选并列，码表已有精确命中时排在其后
             // （`PreferUserPhrase`）；补全词排在反查之后、码表补全之前。
-            let has_user_words = !user_candidates.is_empty() || !user_completions.is_empty();
-            if !user_candidates.is_empty() {
-                let table_exact = collected
-                    .iter()
-                    .take_while(|candidate| candidate.genuine_type() == "table")
-                    .count();
-                collected.splice(table_exact..table_exact, user_candidates);
-            }
-            if !user_completions.is_empty() {
-                let insert_at = collected
-                    .iter()
-                    .position(|candidate| {
-                        matches!(candidate.genuine_type(), "completion" | "sentence")
-                    })
-                    .unwrap_or(collected.len());
-                collected.splice(insert_at..insert_at, user_completions);
-            }
-            if has_user_words {
-                // 用户词和码表里的同一条会各出一份，合并成一条再展示，
-                // 否则学过的词上屏后候选列表会多出一个重复项。
-                let mut seen = std::collections::BTreeSet::new();
-                collected.retain(|candidate| seen.insert(candidate.text().to_string()));
+            if !script_mode {
+                let has_user_words =
+                    !fallback_user_candidates.is_empty() || !fallback_user_completions.is_empty();
+                if !fallback_user_candidates.is_empty() {
+                    let table_exact = collected
+                        .iter()
+                        .take_while(|candidate| candidate.genuine_type() == "table")
+                        .count();
+                    collected.splice(
+                        table_exact..table_exact,
+                        std::mem::take(&mut fallback_user_candidates),
+                    );
+                }
+                if !fallback_user_completions.is_empty() {
+                    let insert_at = collected
+                        .iter()
+                        .position(|candidate| {
+                            matches!(candidate.genuine_type(), "completion" | "sentence")
+                        })
+                        .unwrap_or(collected.len());
+                    collected.splice(
+                        insert_at..insert_at,
+                        std::mem::take(&mut fallback_user_completions),
+                    );
+                }
+                if has_user_words {
+                    // 用户词和码表里的同一条会各出一份，合并成一条再展示，
+                    // 否则学过的词上屏后候选列表会多出一个重复项。
+                    let mut seen = std::collections::BTreeSet::new();
+                    collected.retain(|candidate| seen.insert(candidate.text().to_string()));
+                }
             }
             if let Some(filter) = &self.reverse_lookup_filter {
                 collected = filter.apply(collected);
@@ -496,11 +677,16 @@ impl Session {
         if let Some((text, commit_type)) = self.engine.context_mut().take_pending_commit() {
             let remainder = self.engine.context_mut().take_pending_commit_input();
             let code = self.engine.context_mut().take_pending_commit_code();
+            let selected = self.engine.context_mut().take_pending_commit_select();
             self.learn_selected_entry(&text, code.as_deref(), &commit_type);
             self.commit_text_typed(&text, &commit_type);
-            // C++：select 信号嵌套 engine OnSelect → Commit(commit)+Clear(update)，
-            // select 通知最后才到 oracle。
-            self.engine.context_mut().notify_select();
+            // 只有候选确认/选择（C++ `Context::ConfirmCurrentSelection`）才发
+            // select；原始上屏（Return / 标点直出）只有 commit + update。
+            if selected {
+                // C++：select 信号嵌套 engine OnSelect → Commit(commit)+Clear(update)，
+                // select 通知最后才到 oracle。
+                self.engine.context_mut().notify_select();
+            }
             if let Some(remainder) = remainder.filter(|input| !input.is_empty()) {
                 self.set_input(&remainder);
             }
@@ -620,14 +806,17 @@ impl Session {
                 let accepted = self.engine.process_synthetic_key(&key);
                 if let Some((text, commit_type)) = self.engine.context_mut().take_pending_commit() {
                     let code = self.engine.context_mut().take_pending_commit_code();
+                    let selected = self.engine.context_mut().take_pending_commit_select();
                     if !fallback.is_empty() {
                         self.commit_text_typed(&fallback, "raw");
                         fallback.clear();
                     }
                     self.learn_selected_entry(&text, code.as_deref(), &commit_type);
                     self.commit_text_typed(&text, &commit_type);
-                    // 同主路径：select 通知最后到。
-                    self.engine.context_mut().notify_select();
+                    // 同主路径：仅候选确认/选择才补 select，且最后到。
+                    if selected {
+                        self.engine.context_mut().notify_select();
+                    }
                     continue;
                 }
                 let after = self.engine.context().input().to_string();
@@ -656,6 +845,19 @@ impl Session {
     pub(crate) fn on_unhandled_key(&mut self, key: &engine::key_event::KeyEvent) {
         const SHIFT_MASK: i32 = 1 << 0;
         const XK_BACKSPACE: u32 = 0xff08;
+        const XK_RETURN: u32 = 0xff0d;
+        // 同 C++ `CommitHistory::Push(const KeyEvent&)`：未处理键里无修饰的
+        // BackSpace/Return 清空历史，可打印 ASCII 记一条 `thru`。
+        if key.modifier() == 0 {
+            let keycode = key.keycode();
+            if keycode == XK_BACKSPACE || keycode == XK_RETURN {
+                self.clear_commit_history();
+            } else if (0x20..=0x7e).contains(&keycode)
+                && let Some(ch) = char::from_u32(keycode)
+            {
+                self.push_commit_history(&ch.to_string(), "thru");
+            }
+        }
         if key.modifier() & !SHIFT_MASK != 0 {
             return;
         }
@@ -694,7 +896,7 @@ impl Session {
                 config.get_string("speller/delimiter").unwrap_or_default(),
             )
         };
-        let input_length = self.engine.context().input().chars().count();
+        let input_length = self.engine.context().input().len();
         let candidate_count = self
             .engine
             .context()
@@ -715,7 +917,7 @@ impl Session {
             .then(|| regex::Regex::new(&auto_select_pattern).ok())
             .flatten();
         let input = self.engine.context().input().to_string();
-        let input_length = input.chars().count();
+        let input_length = input.len();
         let Some(candidate) = self
             .engine
             .context_mut()
@@ -760,4 +962,173 @@ impl Session {
         self.schema_id = schema_id.to_string();
         self.schema_name = schema_id.to_string();
     }
+}
+
+/// 同 C++ `ScriptTranslation::PrepareCandidate`：句候选、用户词、系统词三路
+/// 按编码长度交替供给（编码长度相同用户词优先，但首个候选让系统严格匹配先出）。
+#[allow(clippy::too_many_arguments)]
+fn merge_script_candidates(
+    system: Vec<engine::candidate::CandidatePtr>,
+    user_matches: std::collections::BTreeMap<usize, Vec<dict::user_dictionary::UserPhraseMatch>>,
+    sentences: Vec<engine::candidate::CandidatePtr>,
+    input_len: usize,
+    initial_quality: f64,
+    preedit_format: &[(regex::Regex, String)],
+    comment_format: &[(regex::Regex, String)],
+    spelling_hints: usize,
+    always_show_comments: bool,
+    delimiter: char,
+) -> Vec<engine::candidate::CandidatePtr> {
+    struct SysGroup {
+        key: usize,
+        entries: Vec<engine::candidate::CandidatePtr>,
+        cursor: usize,
+    }
+    struct UserGroup {
+        key: usize,
+        entries: Vec<dict::user_dictionary::UserPhraseMatch>,
+        cursor: usize,
+    }
+    let base = system.first().map_or(0, |candidate| candidate.start());
+    let mut sys_groups: Vec<SysGroup> = Vec::new();
+    for candidate in system {
+        let key = candidate.end().saturating_sub(base);
+        match sys_groups.last_mut() {
+            Some(group) if group.key == key => group.entries.push(candidate),
+            _ => sys_groups.push(SysGroup {
+                key,
+                entries: vec![candidate],
+                cursor: 0,
+            }),
+        }
+    }
+    let mut user_groups: Vec<UserGroup> = user_matches
+        .into_iter()
+        .rev()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(key, entries)| UserGroup {
+            key,
+            entries,
+            cursor: 0,
+        })
+        .collect();
+    let full_code_length = input_len.max(1) as f64;
+    let mut out = Vec::new();
+    let mut emitted = 0usize;
+    let mut sentence_iter = sentences.into_iter();
+    let mut sys_idx = 0usize;
+    let mut user_idx = 0usize;
+    loop {
+        if let Some(sentence) = sentence_iter.next() {
+            out.push(sentence);
+            emitted += 1;
+            continue;
+        }
+        while sys_idx < sys_groups.len()
+            && sys_groups[sys_idx].cursor >= sys_groups[sys_idx].entries.len()
+        {
+            sys_idx += 1;
+        }
+        while user_idx < user_groups.len()
+            && user_groups[user_idx].cursor >= user_groups[user_idx].entries.len()
+        {
+            user_idx += 1;
+        }
+        let sys_len = sys_groups.get(sys_idx).map_or(0, |group| group.key);
+        let user_len = user_groups.get(user_idx).map_or(0, |group| group.key);
+        if user_len == 0 && sys_len == 0 {
+            break;
+        }
+        let choose_user = if user_len > 0 {
+            if user_len > sys_len {
+                true
+            } else if user_len == sys_len {
+                if emitted >= 1 {
+                    true
+                } else {
+                    let user_exact = user_groups.get(user_idx).is_some_and(|group| {
+                        group.key == input_len
+                            && group
+                                .entries
+                                .get(group.cursor)
+                                .is_some_and(|entry| !entry.predictive)
+                    });
+                    let sys_exact = sys_groups.get(sys_idx).is_some_and(|group| {
+                        group.key == input_len
+                            && group
+                                .entries
+                                .get(group.cursor)
+                                .is_some_and(|candidate| candidate.candidate_type() != "completion")
+                    });
+                    // C++ `prefer_user_phrase(bool, bool)`：仅当系统为严格匹配、
+                    // 用户词不是时才让系统先出，其余情况用户词优先。
+                    user_exact || !sys_exact
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if choose_user {
+            let group = &mut user_groups[user_idx];
+            let entry = &group.entries[group.cursor];
+            let quality =
+                entry.weight.exp() + initial_quality + entry.quality_len / full_code_length;
+            let preedit = dict::translator::apply_format(preedit_format, &entry.preedit_raw);
+            let tokens: Vec<&str> = entry.code.split_whitespace().collect();
+            let spelling = tokens.join(&delimiter.to_string());
+            let comment = if tokens.len() <= spelling_hints
+                && !spelling.is_empty()
+                && (always_show_comments || spelling != preedit)
+            {
+                dict::translator::apply_format(comment_format, &spelling)
+            } else {
+                String::new()
+            };
+            let phrase_entry = engine::candidate::PhraseEntry {
+                text: entry.text.clone(),
+                code: entry.code_ids.clone(),
+                custom_code: entry.code.trim_end().to_string(),
+                weight: entry.weight,
+                quality_len: entry.quality_len,
+                matching_code_size: if entry.predictive {
+                    entry.code_ids.len()
+                } else {
+                    0
+                },
+                ..Default::default()
+            };
+            let mut candidate = engine::candidate::PhraseCandidate::new(
+                if entry.predictive {
+                    "completion"
+                } else {
+                    "user_phrase"
+                },
+                base,
+                base + entry.end_pos,
+                phrase_entry,
+            )
+            .with_quality(quality)
+            .with_code_string(entry.code.clone())
+            .with_preedit(preedit);
+            candidate.set_comment(comment);
+            if !entry.vertices.is_empty() {
+                candidate.set_syllabifier(std::sync::Arc::new(
+                    engine::candidate::StaticSpansSyllabifier::new(
+                        engine::spans::Spans::from_vertices(entry.vertices.clone()),
+                    ),
+                ));
+            }
+            let candidate: engine::candidate::CandidatePtr = std::sync::Arc::new(candidate);
+            out.push(candidate);
+            group.cursor += 1;
+        } else {
+            let group = &mut sys_groups[sys_idx];
+            out.push(group.entries[group.cursor].clone());
+            group.cursor += 1;
+        }
+        emitted += 1;
+    }
+    out
 }

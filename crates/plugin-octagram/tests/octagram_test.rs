@@ -71,10 +71,12 @@ fn grammar_guides_poet_sentence_choice() {
             PoetEntry {
                 text: "世界".into(),
                 weight: 1.0,
+                ..Default::default()
             },
             PoetEntry {
                 text: "你好".into(),
                 weight: 1.0,
+                ..Default::default()
             },
         ],
     );

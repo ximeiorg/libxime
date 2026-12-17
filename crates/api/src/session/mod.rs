@@ -123,6 +123,23 @@ impl Session {
         }
     }
 
+    /// 中断当前组合并发出 abort 通知（同 C++ `Session::ClearComposition`）。
+    pub fn abort_composition(&mut self) {
+        self.page_no = 0;
+        for runtime in &self.lua_runtimes {
+            if let Ok(runtime) = runtime.lock() {
+                runtime.clear_pending_filters();
+            }
+        }
+        if let Some(predictor) = &mut self.predictor {
+            predictor.clear();
+        }
+        self.engine.context_mut().clear_menu();
+        self.engine.context_mut().abort_composition();
+        self.syllable_spans.clear();
+        self.engine.context_mut().set_syllable_spans(Vec::new());
+    }
+
     /// 提交当前输入并清空组合。
     pub fn set_page_size(&mut self, page_size: usize) {
         self.page_size = page_size.max(1);

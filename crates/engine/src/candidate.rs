@@ -8,6 +8,9 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::spans::Spans;
+use crate::syllable::SyllableGraph;
+
 pub type CandidatePtr = Arc<dyn Candidate>;
 
 /// 候选基类。
@@ -42,6 +45,14 @@ pub trait Candidate: Any + Send + Sync {
 
     /// 供 `Arc<dyn Candidate>` 向下转型。
     fn as_any(&self) -> &dyn Any;
+
+    /// 候选覆盖的音节切分点；非 Phrase 候选退化为 `[start, end]` 一段
+    /// （同 lua `CandidateReg::spans`）。Phrase/Sentence 返回自身音节 spans。
+    fn spans(&self) -> Spans {
+        let mut spans = Spans::new();
+        spans.add_span(self.start(), self.end());
+        spans
+    }
 }
 
 /// 最常用的候选实现。
@@ -328,6 +339,465 @@ impl Candidate for UniquifiedCandidate {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+/// 结构化词条，同 C++ `DictEntry`（`rime/dict/vocabulary.h`）。
+///
+/// Phrase/Sentence 候选都持有一份；`code` 是音节 id 序列，
+/// `matching_code_size` 标记实际匹配的音节数（预测匹配时小于完整编码）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PhraseEntry {
+    pub text: String,
+    pub comment: String,
+    pub preedit: String,
+    pub code: Vec<i32>,
+    pub custom_code: String,
+    pub weight: f64,
+    pub quality_len: f64,
+    pub commit_count: i32,
+    pub remaining_code_length: usize,
+    pub matching_code_size: usize,
+}
+
+impl PhraseEntry {
+    /// 同 C++ `DictEntry::IsExactMatch`。
+    pub fn is_exact_match(&self) -> bool {
+        self.matching_code_size == 0 || self.matching_code_size == self.code.len()
+    }
+
+    /// 同 C++ `DictEntry::IsPredictiveMatch`。
+    pub fn is_predictive_match(&self) -> bool {
+        self.matching_code_size != 0 && self.matching_code_size < self.code.len()
+    }
+
+    /// 同 C++ `Phrase::matching_code_size`：未标记时视为完整编码。
+    pub fn matching_code_size(&self) -> usize {
+        if self.matching_code_size != 0 {
+            self.matching_code_size
+        } else {
+            self.code.len()
+        }
+    }
+
+    pub fn matching_code(&self) -> &[i32] {
+        let size = self.matching_code_size().min(self.code.len());
+        &self.code[..size]
+    }
+}
+
+/// 音节切分器看到的 Phrase 信息（C++ `PhraseSyllabifier::Syllabify(const Phrase*)`
+/// 只需 start/end/code/word_lengths）。
+pub struct PhraseSyllabifyView<'a> {
+    pub start: usize,
+    pub end: usize,
+    pub code: &'a [i32],
+    pub word_lengths: &'a [usize],
+}
+
+/// 计算 Phrase/Sentence 音节切分点，同 C++ `PhraseSyllabifier`。
+pub trait PhraseSyllabifier: Send + Sync {
+    fn syllabify(&self, phrase: PhraseSyllabifyView<'_>) -> Spans;
+}
+
+/// 同 C++ `ScriptSyllabifier::Syllabify`：沿音节图与候选 `code` 走唯一路径，
+/// 收集音节边界顶点。`origin` 是段起点在整段输入中的字节偏移。
+pub struct GraphSyllabifier {
+    graph: Arc<SyllableGraph>,
+    origin: usize,
+}
+
+impl GraphSyllabifier {
+    pub fn new(graph: Arc<SyllableGraph>, origin: usize) -> Self {
+        Self { graph, origin }
+    }
+
+    fn syllabify_dfs(
+        &self,
+        code: &[i32],
+        depth: usize,
+        current_pos: usize,
+        target_pos: usize,
+        vertices: &mut Vec<usize>,
+    ) -> bool {
+        if depth == code.len() {
+            return current_pos == target_pos;
+        }
+        let Some(ends) = self.graph.edges.get(&current_pos) else {
+            return false;
+        };
+        // favor longer spellings
+        for (&end_pos, spellings) in ends.iter().rev() {
+            if end_pos > target_pos {
+                continue;
+            }
+            if !spellings.contains_key(&code[depth]) {
+                continue;
+            }
+            vertices.push(self.origin + end_pos);
+            if self.syllabify_dfs(code, depth + 1, end_pos, target_pos, vertices) {
+                return true;
+            }
+            vertices.pop();
+        }
+        false
+    }
+}
+
+impl PhraseSyllabifier for GraphSyllabifier {
+    fn syllabify(&self, phrase: PhraseSyllabifyView<'_>) -> Spans {
+        let start = phrase.start.saturating_sub(self.origin);
+        let target = phrase.end.saturating_sub(self.origin);
+        let mut vertices = vec![self.origin];
+        if self.syllabify_dfs(phrase.code, 0, start, target, &mut vertices) {
+            Spans::from_vertices(vertices)
+        } else {
+            Spans::new()
+        }
+    }
+}
+
+/// 同 C++ `SentenceSyllabifier`：按 `word_lengths` 累加出切分点。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SentenceSyllabifier;
+
+impl PhraseSyllabifier for SentenceSyllabifier {
+    fn syllabify(&self, phrase: PhraseSyllabifyView<'_>) -> Spans {
+        let mut result = Spans::new();
+        let mut stop = phrase.start;
+        result.add_vertex(stop);
+        for length in phrase.word_lengths {
+            stop += *length;
+            result.add_vertex(stop);
+        }
+        result
+    }
+}
+
+/// 固定 spans 的 syllabifier：用户词等已经从音节图得到路径顶点时直接沿用。
+#[derive(Clone, Debug, Default)]
+pub struct StaticSpansSyllabifier {
+    spans: Spans,
+}
+
+impl StaticSpansSyllabifier {
+    pub fn new(spans: Spans) -> Self {
+        Self { spans }
+    }
+}
+
+impl PhraseSyllabifier for StaticSpansSyllabifier {
+    fn syllabify(&self, _phrase: PhraseSyllabifyView<'_>) -> Spans {
+        self.spans.clone()
+    }
+}
+
+/// Phrase 候选，同 C++ `Phrase`（`rime/gear/translator_commons.h`）。
+pub struct PhraseCandidate {
+    entry: PhraseEntry,
+    candidate_type: String,
+    start: usize,
+    end: usize,
+    quality: f64,
+    /// 供 `Candidate::code` 返回的字符串编码（解码后的音节串，空格分隔）。
+    code_string: Option<String>,
+    syllabifier: Option<Arc<dyn PhraseSyllabifier>>,
+}
+
+impl PhraseCandidate {
+    pub fn new(
+        candidate_type: impl Into<String>,
+        start: usize,
+        end: usize,
+        entry: PhraseEntry,
+    ) -> Self {
+        Self {
+            entry,
+            candidate_type: candidate_type.into(),
+            start,
+            end,
+            quality: 0.0,
+            code_string: None,
+            syllabifier: None,
+        }
+    }
+
+    pub fn with_quality(mut self, quality: f64) -> Self {
+        self.quality = quality;
+        self
+    }
+
+    pub fn with_comment(mut self, comment: impl Into<String>) -> Self {
+        self.entry.comment = comment.into();
+        self
+    }
+
+    pub fn with_preedit(mut self, preedit: impl Into<String>) -> Self {
+        self.entry.preedit = preedit.into();
+        self
+    }
+
+    pub fn with_code_string(mut self, code: impl Into<String>) -> Self {
+        self.code_string = Some(code.into());
+        self
+    }
+
+    pub fn with_syllabifier(mut self, syllabifier: Arc<dyn PhraseSyllabifier>) -> Self {
+        self.syllabifier = Some(syllabifier);
+        self
+    }
+
+    pub fn entry(&self) -> &PhraseEntry {
+        &self.entry
+    }
+
+    pub fn entry_mut(&mut self) -> &mut PhraseEntry {
+        &mut self.entry
+    }
+
+    pub fn weight(&self) -> f64 {
+        self.entry.weight
+    }
+
+    pub fn set_weight(&mut self, weight: f64) {
+        self.entry.weight = weight;
+    }
+
+    pub fn set_comment(&mut self, comment: impl Into<String>) {
+        self.entry.comment = comment.into();
+    }
+
+    pub fn set_preedit(&mut self, preedit: impl Into<String>) {
+        self.entry.preedit = preedit.into();
+    }
+
+    pub fn set_quality(&mut self, quality: f64) {
+        self.quality = quality;
+    }
+
+    pub fn set_syllabifier(&mut self, syllabifier: Arc<dyn PhraseSyllabifier>) {
+        self.syllabifier = Some(syllabifier);
+    }
+
+    pub fn code_ids(&self) -> &[i32] {
+        &self.entry.code
+    }
+
+    pub fn matching_code_size(&self) -> usize {
+        self.entry.matching_code_size()
+    }
+
+    pub fn is_exact_match(&self) -> bool {
+        self.entry.is_exact_match()
+    }
+
+    pub fn is_predictive_match(&self) -> bool {
+        self.entry.is_predictive_match()
+    }
+
+    pub fn matching_code(&self) -> &[i32] {
+        self.entry.matching_code()
+    }
+
+    /// 同 C++ `Phrase::spans`：未挂 syllabifier 时返回空 spans。
+    pub fn spans(&self) -> Spans {
+        match &self.syllabifier {
+            Some(syllabifier) => syllabifier.syllabify(PhraseSyllabifyView {
+                start: self.start,
+                end: self.end,
+                code: &self.entry.code,
+                word_lengths: &[],
+            }),
+            None => Spans::new(),
+        }
+    }
+}
+
+impl Candidate for PhraseCandidate {
+    fn candidate_type(&self) -> &str {
+        &self.candidate_type
+    }
+
+    fn start(&self) -> usize {
+        self.start
+    }
+
+    fn end(&self) -> usize {
+        self.end
+    }
+
+    fn quality(&self) -> f64 {
+        self.quality
+    }
+
+    fn text(&self) -> &str {
+        &self.entry.text
+    }
+
+    fn comment(&self) -> String {
+        self.entry.comment.clone()
+    }
+
+    fn preedit(&self) -> String {
+        self.entry.preedit.clone()
+    }
+
+    fn code(&self) -> Option<&str> {
+        self.code_string.as_deref()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn spans(&self) -> Spans {
+        PhraseCandidate::spans(self)
+    }
+}
+
+/// Sentence 候选，同 C++ `Sentence`：`Phrase` 的扩展，额外记录组成词条与
+/// 各词占用的输入长度；`extend` 同步累加文本与编码，`offset` 平移起止。
+#[derive(Default)]
+pub struct SentenceCandidate {
+    entry: PhraseEntry,
+    start: usize,
+    end: usize,
+    quality: f64,
+    components: Vec<PhraseEntry>,
+    word_lengths: Vec<usize>,
+    syllabifier: Option<Arc<dyn PhraseSyllabifier>>,
+}
+
+impl SentenceCandidate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 同 C++ `Sentence::Extend`。
+    pub fn extend(&mut self, another: PhraseEntry, end_pos: usize, new_weight: f64) {
+        self.entry.weight = new_weight;
+        self.entry.text.push_str(&another.text);
+        self.entry.code.extend(another.code.iter().copied());
+        self.components.push(another);
+        self.word_lengths.push(end_pos.saturating_sub(self.end));
+        self.end = end_pos;
+    }
+
+    /// 同 C++ `Sentence::Offset`。
+    pub fn offset(&mut self, offset: usize) {
+        self.start += offset;
+        self.end += offset;
+    }
+
+    pub fn empty(&self) -> bool {
+        self.components.is_empty()
+    }
+
+    pub fn size(&self) -> usize {
+        self.components.len()
+    }
+
+    pub fn components(&self) -> &[PhraseEntry] {
+        &self.components
+    }
+
+    pub fn word_lengths(&self) -> &[usize] {
+        &self.word_lengths
+    }
+
+    pub fn entry(&self) -> &PhraseEntry {
+        &self.entry
+    }
+
+    pub fn entry_mut(&mut self) -> &mut PhraseEntry {
+        &mut self.entry
+    }
+
+    pub fn weight(&self) -> f64 {
+        self.entry.weight
+    }
+
+    pub fn set_weight(&mut self, weight: f64) {
+        self.entry.weight = weight;
+    }
+
+    pub fn set_comment(&mut self, comment: impl Into<String>) {
+        self.entry.comment = comment.into();
+    }
+
+    pub fn set_preedit(&mut self, preedit: impl Into<String>) {
+        self.entry.preedit = preedit.into();
+    }
+
+    pub fn set_quality(&mut self, quality: f64) {
+        self.quality = quality;
+    }
+
+    pub fn set_syllabifier(&mut self, syllabifier: Arc<dyn PhraseSyllabifier>) {
+        self.syllabifier = Some(syllabifier);
+    }
+
+    pub fn spans(&self) -> Spans {
+        match &self.syllabifier {
+            Some(syllabifier) => syllabifier.syllabify(PhraseSyllabifyView {
+                start: self.start,
+                end: self.end,
+                code: &self.entry.code,
+                word_lengths: &self.word_lengths,
+            }),
+            None => Spans::new(),
+        }
+    }
+}
+
+impl Candidate for SentenceCandidate {
+    fn candidate_type(&self) -> &str {
+        "sentence"
+    }
+
+    fn start(&self) -> usize {
+        self.start
+    }
+
+    fn end(&self) -> usize {
+        self.end
+    }
+
+    fn quality(&self) -> f64 {
+        self.quality
+    }
+
+    fn text(&self) -> &str {
+        &self.entry.text
+    }
+
+    fn comment(&self) -> String {
+        self.entry.comment.clone()
+    }
+
+    fn preedit(&self) -> String {
+        self.entry.preedit.clone()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn spans(&self) -> Spans {
+        SentenceCandidate::spans(self)
+    }
+}
+
+/// 取真实 Phrase/Sentence 候选的音节 spans；非 Phrase 候选返回 `None`
+/// （同 lua `CandidateReg::spans` 对非 Phrase 的处理分界）。
+pub fn phrase_spans(candidate: Option<&CandidatePtr>) -> Option<Spans> {
+    let genuine = get_genuine_candidate(candidate)?;
+    if let Some(phrase) = genuine.as_any().downcast_ref::<PhraseCandidate>() {
+        return Some(phrase.spans());
+    }
+    if let Some(sentence) = genuine.as_any().downcast_ref::<SentenceCandidate>() {
+        return Some(sentence.spans());
+    }
+    None
 }
 
 fn unpack_shadow(cand: &CandidatePtr) -> CandidatePtr {

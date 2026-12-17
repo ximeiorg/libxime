@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use algo::syllabifier::Syllabifier;
 use config::Config;
-use engine::candidate::{CandidatePtr, SimpleCandidate};
+use engine::candidate::{CandidatePtr, GraphSyllabifier, PhraseCandidate, PhraseEntry};
 use engine::segmentation::Segmentation;
 use engine::syllable::SyllableGraph;
-use engine::translation::{FifoTranslation, Translation};
+use engine::translation::{DistinctTranslation, FifoTranslation, Translation};
 use engine::translator::Translator;
 use regex::Regex;
 use storage::prism::Prism;
@@ -218,21 +218,23 @@ impl ScriptTranslator {
         if code.is_empty() {
             return None;
         }
-        Some(Box::new(TableEntryTranslation {
-            dictionary: Arc::clone(&self.dictionary),
-            code,
-            predictive: self.enable_completion,
-            offset,
-            end: offset + input.len(),
-            preedit: apply_format(&self.preedit_format, input),
-            limit: 10,
-            done: false,
-            emitted: 0,
-            max_homographs: self.max_homographs,
-            initial_quality: self.initial_quality,
-            comment_format: self.comment_format.clone(),
-            cache: std::collections::VecDeque::new(),
-        }))
+        Some(Box::new(DistinctTranslation::new(Box::new(
+            TableEntryTranslation {
+                dictionary: Arc::clone(&self.dictionary),
+                code,
+                predictive: self.enable_completion,
+                offset,
+                end: offset + input.len(),
+                preedit: apply_format(&self.preedit_format, input),
+                limit: 10,
+                done: false,
+                emitted: 0,
+                max_homographs: self.max_homographs,
+                initial_quality: self.initial_quality,
+                comment_format: self.comment_format.clone(),
+                cache: std::collections::VecDeque::new(),
+            },
+        ))))
     }
 }
 
@@ -292,20 +294,20 @@ impl TableEntryTranslation {
             let entry_code = self.dictionary.decode(&entry.code).join(" ");
             // 同 C++ `TableTranslation::Peek`：comment 取 entry 合成注释
             // （"~" + 剩余码），不是解码码。
-            let comment = entry.comment.clone();
-            let comment = apply_format(&self.comment_format, &comment);
+            let comment = apply_format(&self.comment_format, &entry.comment);
             let quality =
                 entry.weight.exp() + self.initial_quality + if incomplete { -1.0 } else { 0.0 };
-            let candidate = SimpleCandidate::new(
+            let phrase_entry = PhraseEntry::from(&entry);
+            let mut candidate = PhraseCandidate::new(
                 if incomplete { "completion" } else { "table" },
                 self.offset,
                 self.end,
-                entry.text,
+                phrase_entry,
             )
             .with_quality(quality)
-            .with_code(entry_code)
-            .with_preedit(self.preedit.clone())
-            .with_comment(comment);
+            .with_code_string(entry_code)
+            .with_preedit(self.preedit.clone());
+            candidate.set_comment(comment);
             self.cache.push_back(Arc::new(candidate));
         }
     }
@@ -363,6 +365,7 @@ impl Translator for ScriptTranslator {
         if built == 0 {
             return None;
         }
+        let graph = std::sync::Arc::new(graph);
         let result = self.dictionary.lookup(&graph, 0, None)?;
         let mut groups: Vec<_> = result.into_iter().collect();
         groups.sort_by_key(|(end, _)| std::cmp::Reverse(*end));
@@ -371,6 +374,8 @@ impl Translator for ScriptTranslator {
         let delimiter = self.delimiters.chars().next().unwrap_or(' ');
         // C++ `full_code_length = end_of_input_ - start_`：段字符数。
         let full_code_length = input.chars().count().max(1) as f64;
+        let phrase_syllabifier: std::sync::Arc<dyn engine::candidate::PhraseSyllabifier> =
+            std::sync::Arc::new(GraphSyllabifier::new(std::sync::Arc::clone(&graph), offset));
         let mut translation = FifoTranslation::new();
         for (end, entries) in groups {
             // 不再按权重重排：顺序就是词典迭代顺序（同一音节内已按权重排好，
@@ -416,17 +421,19 @@ impl Translator for ScriptTranslator {
                 } else {
                     "phrase"
                 };
+                let phrase_entry = PhraseEntry::from(&entry);
                 let candidate: CandidatePtr = Arc::new(
-                    SimpleCandidate::new(
+                    PhraseCandidate::new(
                         candidate_type,
                         offset,
                         offset + end as usize,
-                        entry.text.clone(),
+                        phrase_entry,
                     )
                     .with_quality(quality)
-                    .with_code(code.clone())
+                    .with_code_string(code.clone())
                     .with_preedit(preedit)
-                    .with_comment(comment),
+                    .with_comment(comment)
+                    .with_syllabifier(std::sync::Arc::clone(&phrase_syllabifier)),
                 );
                 translation.append(candidate);
             }
@@ -434,7 +441,7 @@ impl Translator for ScriptTranslator {
         if translation.size() == 0 {
             None
         } else {
-            Some(Box::new(translation))
+            Some(Box::new(DistinctTranslation::new(Box::new(translation))))
         }
     }
 }

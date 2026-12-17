@@ -35,9 +35,30 @@ fn predictive_lookup() {
     let (dictionary, table, prism) = compile("dict-predictive");
     let entries = dictionary.lookup_words("z", true);
     assert!(!entries.is_empty());
-    // 去掉编译期简拼后，预测按完整音节桶 + 权重排序；"咋"仍在 "za" 桶中。
+    // 同 C++ compare_head_entries：剩余码短者在前，同长度按 chunk 头权重降序，
+    // 桶内候选交错供给（每次取剩余候选头权重最高者）。
+    // 两字母音节桶头权重：ze(28270) > zu(22421) > zi(19769) > za(12160)。
     assert!(entries.iter().any(|entry| entry.text == "咋"));
-    assert_eq!(dictionary.decode(&entries[0].code), vec!["za"]);
+    let codes: Vec<Vec<String>> = entries
+        .iter()
+        .map(|entry| dictionary.decode(&entry.code))
+        .collect();
+    assert_eq!(codes[0], vec!["ze"], "首条应为两字母桶里权重最高的 ze");
+    let mut bucket_order: Vec<String> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.remaining_code_length != 1 {
+            continue;
+        }
+        let code = codes[index].join(" ");
+        if !bucket_order.contains(&code) {
+            bucket_order.push(code);
+        }
+    }
+    assert_eq!(
+        bucket_order,
+        vec!["ze", "zu", "zi", "za"],
+        "两字母桶按头权重降序出场"
+    );
     let _ = std::fs::remove_file(table);
     let _ = std::fs::remove_file(prism);
 }
@@ -82,8 +103,8 @@ fn compiled(name: &str) -> Dictionary {
 
 #[test]
 fn predictive_lookup_follows_prism_order() {
-    // 顺序 = prism 展开顺序：先精确码，再逐层加长，同层按字母序；
-    // 同一音节内部才按权重降序。不能整体按权重重排。
+    // 同 C++ DictEntryIterator 堆序：先按剩余码长度升序，同层按 chunk 头
+    // 权重降序（平手按 prism 插入序），同一音节桶内权重降序。
     for (name, code) in [("dict-order-z", "z"), ("dict-order-empty", "")] {
         let dictionary = compiled(name);
         let entries = dictionary.lookup_words(code, true);
@@ -92,28 +113,45 @@ fn predictive_lookup_follows_prism_order() {
             "{name}: 期望至少 50 条候选，实际 {}",
             entries.len()
         );
+        let decoded: Vec<String> = entries
+            .iter()
+            .map(|entry| dictionary.decode(&entry.code).join(" "))
+            .collect();
+        // 1) 剩余码长度单调不减（先短码桶，再长码桶）。
         for window in entries.windows(2) {
-            let (left, right) = (&window[0], &window[1]);
             assert!(
-                left.remaining_code_length <= right.remaining_code_length,
+                window[0].remaining_code_length <= window[1].remaining_code_length,
                 "{name}: 编码变长后又回头：{} -> {}",
-                left.remaining_code_length,
-                right.remaining_code_length
+                window[0].remaining_code_length,
+                window[1].remaining_code_length
             );
-            let left_code = dictionary.decode(&left.code).join(" ");
-            let right_code = dictionary.decode(&right.code).join(" ");
-            if left_code == right_code {
-                assert!(
-                    left.weight >= right.weight,
-                    "{name}: 同一音节 {left_code} 内权重没有降序"
-                );
-            } else {
-                assert!(
-                    left.remaining_code_length < right.remaining_code_length
-                        || left_code <= right_code,
-                    "{name}: 同一层没有按字母序：{left_code} 排在 {right_code} 之前"
-                );
+        }
+        // 2) 同一音节桶内权重降序；同层各桶首次出现的头权重降序。
+        let mut current_remaining = usize::MAX;
+        let mut next_head_weight = f64::MAX;
+        let mut last_weight_by_code: std::collections::HashMap<&str, f64> =
+            std::collections::HashMap::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let entry_code = decoded[index].as_str();
+            if entry.remaining_code_length != current_remaining {
+                current_remaining = entry.remaining_code_length;
+                next_head_weight = f64::MAX;
+                last_weight_by_code.clear();
             }
+            match last_weight_by_code.get(entry_code).copied() {
+                Some(previous) => assert!(
+                    entry.weight <= previous,
+                    "{name}: 同一音节 {entry_code} 内权重升序"
+                ),
+                None => {
+                    assert!(
+                        entry.weight <= next_head_weight,
+                        "{name}: 同层新桶 {entry_code} 头权重升序"
+                    );
+                    next_head_weight = entry.weight;
+                }
+            }
+            last_weight_by_code.insert(entry_code, entry.weight);
         }
     }
 }

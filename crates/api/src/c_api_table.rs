@@ -580,7 +580,7 @@ unsafe extern "C" fn clear_composition(session_id: usize) {
     let Some(id) = (unsafe { api_id(session_id) }) else {
         return;
     };
-    with_api(|api| api.set_input(id, ""));
+    with_api(|api| api.clear_composition(id));
     unsafe { set_cached_input(session_id) };
 }
 

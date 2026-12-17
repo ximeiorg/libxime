@@ -6,13 +6,12 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct PoetEntry {
-    pub text: String,
-    pub weight: f64,
-}
+use crate::candidate::PhraseEntry;
 
-pub type DictEntryList = Vec<PoetEntry>;
+/// 造句图里的词条与候选共用的结构化词条（C++ `DictEntryList` 的元素）。
+pub type PoetEntry = PhraseEntry;
+
+pub type DictEntryList = Vec<PhraseEntry>;
 
 /// Grammar 评分接口。
 pub trait Grammar {
@@ -28,6 +27,8 @@ pub struct Sentence {
     pub text: String,
     pub weight: f64,
     pub word_lengths: Vec<usize>,
+    /// 组成句子的词条（同 C++ `Sentence::components`）。
+    pub components: Vec<PhraseEntry>,
 }
 
 impl Sentence {
@@ -41,6 +42,7 @@ struct State {
     weight: f64,
     text: String,
     word_lengths: Vec<usize>,
+    components: Vec<PhraseEntry>,
 }
 
 #[derive(Default)]
@@ -103,6 +105,7 @@ impl Poet {
                 weight: 0.0,
                 text: String::new(),
                 word_lengths: Vec::new(),
+                components: Vec::new(),
             },
         );
         for pos in 0..=total_length as i32 {
@@ -134,6 +137,11 @@ impl Poet {
                             lengths.push((*end - pos) as usize);
                             lengths
                         },
+                        components: {
+                            let mut components = current.components.clone();
+                            components.push(entry.clone());
+                            components
+                        },
                     };
                     let replace = states
                         .get(end)
@@ -148,6 +156,7 @@ impl Poet {
             text: state.text,
             weight: state.weight,
             word_lengths: state.word_lengths,
+            components: state.components,
         })
     }
 
@@ -181,6 +190,7 @@ impl Poet {
                     weight: 0.0,
                     text: String::new(),
                     word_lengths: Vec::new(),
+                    components: Vec::new(),
                 },
             );
             *self.incremental_total.borrow_mut() = 0;
@@ -213,6 +223,11 @@ impl Poet {
                             lengths.push((*end - pos) as usize);
                             lengths
                         },
+                        components: {
+                            let mut components = current.components.clone();
+                            components.push(entry.clone());
+                            components
+                        },
                     };
                     let replace = states
                         .get(end)
@@ -231,6 +246,7 @@ impl Poet {
                 text: state.text,
                 weight: state.weight,
                 word_lengths: state.word_lengths,
+                components: state.components,
             })
     }
 }

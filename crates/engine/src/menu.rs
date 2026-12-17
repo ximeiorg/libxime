@@ -1,6 +1,6 @@
 //! 候选菜单/分页。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::candidate::CandidatePtr;
 use crate::filter::Filter;
@@ -19,6 +19,8 @@ pub struct Page {
 /// filter 经 `add_filter` 懒挂入，直接写 `candidates`。
 pub struct Menu {
     candidates: Vec<CandidatePtr>,
+    /// 与 `MergedTranslation` 共享的已供给候选列表（同 C++ 引用 `candidates_`）。
+    previous: Arc<Mutex<Vec<CandidatePtr>>>,
     result: Box<dyn Translation>,
 }
 
@@ -30,9 +32,18 @@ impl Default for Menu {
 
 impl Menu {
     pub fn new() -> Self {
+        let previous = Arc::new(Mutex::new(Vec::new()));
         Self {
             candidates: Vec::new(),
-            result: Box::new(MergedTranslation::new(Arc::new(Vec::new()))),
+            result: Box::new(MergedTranslation::new(Arc::clone(&previous))),
+            previous,
+        }
+    }
+
+    fn lock_previous(&self) -> std::sync::MutexGuard<'_, Vec<CandidatePtr>> {
+        match self.previous.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
         }
     }
 
@@ -85,6 +96,7 @@ impl Menu {
 
     /// 取出已拉入菜单的候选（搬运整体转移用）。
     pub fn take_candidates(&mut self) -> Vec<CandidatePtr> {
+        self.lock_previous().clear();
         std::mem::take(&mut self.candidates)
     }
 
@@ -92,6 +104,7 @@ impl Menu {
     pub fn prepare(&mut self, requested: usize) -> usize {
         while self.candidates.len() < requested && !self.result.exhausted() {
             if let Some(candidate) = self.result.peek() {
+                self.lock_previous().push(candidate.clone());
                 self.candidates.push(candidate);
             }
             self.result.next();
@@ -108,6 +121,15 @@ impl Menu {
                 self.candidates[index] = candidate;
             }
         }
+        let mut previous = self.lock_previous();
+        for (index, candidate) in self.candidates.iter().enumerate() {
+            if index < previous.len() {
+                previous[index] = candidate.clone();
+            } else {
+                previous.push(candidate.clone());
+            }
+        }
+        previous.truncate(self.candidates.len());
     }
 
     /// 探测菜单是否还有候选（拉一个确认，不整页预取）。
@@ -155,6 +177,7 @@ impl Menu {
 
     /// 外部注入候选（T9/插件等）。
     pub fn add_candidate(&mut self, candidate: CandidatePtr) {
+        self.lock_previous().push(candidate.clone());
         self.candidates.push(candidate);
     }
 
@@ -165,9 +188,18 @@ impl Menu {
         self.candidates.get(index).cloned()
     }
 
+    /// 只读查看已准备好的候选，不触发懒加载。
+    pub fn candidate_at(&self, index: usize) -> Option<CandidatePtr> {
+        self.candidates.get(index).cloned()
+    }
+
     pub fn remove_candidate(&mut self, index: usize) -> bool {
         if index < self.candidates.len() {
             self.candidates.remove(index);
+            let mut previous = self.lock_previous();
+            if index < previous.len() {
+                previous.remove(index);
+            }
             true
         } else {
             false
