@@ -42,7 +42,7 @@ pub struct ScriptTranslator {
 }
 
 /// 读取 `xform/pattern/replacement/` 形式的格式化规则列表。
-fn parse_format_list(config: &Config, key: &str) -> Vec<(Regex, String)> {
+pub fn parse_format_list(config: &Config, key: &str) -> Vec<(Regex, String)> {
     config
         .get_list(key)
         .map(|list| {
@@ -61,7 +61,7 @@ fn parse_format_list(config: &Config, key: &str) -> Vec<(Regex, String)> {
 }
 
 /// 依次套用格式化规则。
-fn apply_format(rules: &[(Regex, String)], text: &str) -> String {
+pub fn apply_format(rules: &[(Regex, String)], text: &str) -> String {
     let mut text = text.to_string();
     for (pattern, replacement) in rules {
         text = pattern
@@ -218,48 +218,118 @@ impl ScriptTranslator {
         if code.is_empty() {
             return None;
         }
-        // 菜单只准备 100 条（`Menu::prepare(100)`），补全展开上千条纯属白干。
-        let entries = if self.enable_completion {
-            self.dictionary.lookup_words_limited(&code, true, 100)
-        } else {
-            self.dictionary.lookup_words(&code, false)
-        };
-        if entries.is_empty() {
-            return None;
+        Some(Box::new(TableEntryTranslation {
+            dictionary: Arc::clone(&self.dictionary),
+            code,
+            predictive: self.enable_completion,
+            offset,
+            end: offset + input.len(),
+            preedit: apply_format(&self.preedit_format, input),
+            limit: 10,
+            done: false,
+            emitted: 0,
+            max_homographs: self.max_homographs,
+            initial_quality: self.initial_quality,
+            comment_format: self.comment_format.clone(),
+            cache: std::collections::VecDeque::new(),
+        }))
+    }
+}
+
+/// 码表翻译流：同 C++ `LazyTableTranslation` 的懒展开——expand_search
+/// 首轮 limit 10，耗尽后 ×10 再查一轮；避免一次性全量展开把同文本
+/// 从多条 key 路径重复取出。
+struct TableEntryTranslation {
+    dictionary: Arc<Dictionary>,
+    code: String,
+    predictive: bool,
+    offset: usize,
+    end: usize,
+    preedit: String,
+    limit: usize,
+    done: bool,
+    emitted: usize,
+    max_homographs: usize,
+    initial_quality: f64,
+    comment_format: Vec<(Regex, String)>,
+    cache: std::collections::VecDeque<CandidatePtr>,
+}
+
+impl TableEntryTranslation {
+    /// 缓存取空且未收尾时拉下一批（同 `FetchMoreTableEntries`）。
+    fn fetch(&mut self) {
+        if self.done || !self.cache.is_empty() {
+            return;
         }
-        let mut translation = FifoTranslation::new();
-        for (emitted, entry) in entries.into_iter().enumerate() {
-            if self.max_homographs > 0 && emitted >= self.max_homographs {
+        let entries = if self.predictive {
+            self.dictionary
+                .lookup_words_limited(&self.code, true, self.limit)
+        } else {
+            self.dictionary.lookup_words(&self.code, false)
+        };
+        if self.predictive {
+            if entries.len() < self.limit {
+                self.done = true;
+            } else {
+                self.limit *= 10;
+            }
+        } else {
+            self.done = true;
+        }
+        // 同 C++ `more.Skip(previous_entry_count)`：扩限重查从头返回，
+        // 跳过已供给的前缀，避免同文本重复进菜单。
+        let mut skip = self.emitted;
+        for entry in entries {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            if self.max_homographs > 0 && self.emitted >= self.max_homographs {
                 break;
             }
+            self.emitted += 1;
             let incomplete = entry.remaining_code_length > 0;
             let entry_code = self.dictionary.decode(&entry.code).join(" ");
-            let comment =
-                if self.always_show_comments || self.spelling_hints > 0 || code != entry_code {
-                    entry_code.clone()
-                } else {
-                    String::new()
-                };
+            // 同 C++ `TableTranslation::Peek`：comment 取 entry 合成注释
+            // （"~" + 剩余码），不是解码码。
+            let comment = entry.comment.clone();
             let comment = apply_format(&self.comment_format, &comment);
-            let preedit = apply_format(&self.preedit_format, input);
             let quality =
                 entry.weight.exp() + self.initial_quality + if incomplete { -1.0 } else { 0.0 };
             let candidate = SimpleCandidate::new(
                 if incomplete { "completion" } else { "table" },
-                offset,
-                offset + input.len(),
+                self.offset,
+                self.end,
                 entry.text,
             )
             .with_quality(quality)
             .with_code(entry_code)
-            .with_preedit(preedit)
+            .with_preedit(self.preedit.clone())
             .with_comment(comment);
-            translation.append(Arc::new(candidate));
+            self.cache.push_back(Arc::new(candidate));
         }
-        if translation.size() == 0 {
-            None
-        } else {
-            Some(Box::new(translation))
+    }
+}
+
+impl Translation for TableEntryTranslation {
+    fn next(&mut self) -> bool {
+        self.cache.pop_front();
+        self.fetch();
+        !self.exhausted()
+    }
+
+    fn peek(&mut self) -> Option<CandidatePtr> {
+        self.fetch();
+        self.cache.front().cloned()
+    }
+
+    fn exhausted(&self) -> bool {
+        self.cache.is_empty() && self.done
+    }
+
+    fn set_exhausted(&mut self, exhausted: bool) {
+        if exhausted {
+            self.done = true;
         }
     }
 }
@@ -289,34 +359,57 @@ impl Translator for ScriptTranslator {
             None,
         );
         let mut graph = SyllableGraph::default();
-        if syllabifier.build_syllable_graph(&effective_input, &self.prism, &mut graph) == 0 {
+        let built = syllabifier.build_syllable_graph(&effective_input, &self.prism, &mut graph);
+        if built == 0 {
             return None;
         }
         let result = self.dictionary.lookup(&graph, 0, None)?;
         let mut groups: Vec<_> = result.into_iter().collect();
         groups.sort_by_key(|(end, _)| std::cmp::Reverse(*end));
+        // preedit 注释：同 C++ `ScriptSyllabifier::GetPreeditString`，按候选
+        // 自身的 code 路径反推音节边界（逐音节走图）。
+        let delimiter = self.delimiters.chars().next().unwrap_or(' ');
+        // C++ `full_code_length = end_of_input_ - start_`：段字符数。
+        let full_code_length = input.chars().count().max(1) as f64;
         let mut translation = FifoTranslation::new();
         for (end, entries) in groups {
             // 不再按权重重排：顺序就是词典迭代顺序（同一音节内已按权重排好，
             // 跨码表时主表在前、扩展包在后），与参考实现一致。
-            let full_code_length = end.max(1) as f64;
             for entry in entries {
                 // 脚本翻译器：
                 //   quality = exp(weight) + initial_quality + quality_len / full_code_length
                 let quality = entry.weight.exp()
                     + self.initial_quality
                     + entry.quality_len / full_code_length;
-                let code = self.dictionary.decode(&entry.code).join(" ");
-                // preedit 是格式化后的输入；注释在拼写与 preedit 不同、
-                // `spelling_hints` 开启或 `always_show_comments` 时显示。
-                let preedit = input.to_string();
-                let preedit = apply_format(&self.preedit_format, &preedit);
-                let comment =
-                    if self.always_show_comments || self.spelling_hints > 0 || preedit != code {
-                        code.clone()
+                let decoded = self.dictionary.decode(&entry.code);
+                let code = decoded.join(" ");
+                // preedit：沿候选 code 路径走图，音节切片用分隔符连接（同 C++
+                // `GetPreeditString`）；comment：仅 `spelling_hints`/`always_show_comments`
+                // 开启时给原始拼写（默认 hints=0 时为空）。
+                let mut preedit_raw = String::new();
+                let complete = syllabify_path(
+                    &graph,
+                    &entry.code,
+                    end.max(0) as usize,
+                    input,
+                    delimiter,
+                    &mut preedit_raw,
+                );
+                let preedit = if complete {
+                    apply_format(&self.preedit_format, &preedit_raw)
+                } else {
+                    String::new()
+                };
+                let comment = if decoded.len() <= self.spelling_hints {
+                    let spelling = code.clone();
+                    if !spelling.is_empty() && (self.always_show_comments || spelling != preedit) {
+                        spelling
                     } else {
                         String::new()
-                    };
+                    }
+                } else {
+                    String::new()
+                };
                 let comment = apply_format(&self.comment_format, &comment);
                 let candidate_type = if entry.remaining_code_length > 0 {
                     "completion"
@@ -344,4 +437,54 @@ impl Translator for ScriptTranslator {
             Some(Box::new(translation))
         }
     }
+}
+
+/// 沿候选 code 路径走图拼 preedit（同 C++ `syllabify_dfs`：code 驱动、
+/// 终点倒序优先长拼写、带回溯），返回是否抵达 `target` 终点。
+fn syllabify_path(
+    graph: &SyllableGraph,
+    code: &[i32],
+    target: usize,
+    input: &str,
+    delimiter: char,
+    out: &mut String,
+) -> bool {
+    struct Path<'a> {
+        graph: &'a SyllableGraph,
+        code: &'a [i32],
+        target: usize,
+        input: &'a str,
+        delimiter: char,
+    }
+    fn dfs(path: &Path, depth: usize, pos: usize, out: &mut String) -> bool {
+        if depth == path.code.len() {
+            return pos == path.target;
+        }
+        let Some(ends) = path.graph.edges.get(&pos) else {
+            return false;
+        };
+        for (&next, map) in ends.iter().rev() {
+            if next > path.target || !map.contains_key(&path.code[depth]) {
+                continue;
+            }
+            let mark = out.len();
+            if !out.is_empty() {
+                out.push(path.delimiter);
+            }
+            out.push_str(&path.input[pos..next]);
+            if dfs(path, depth + 1, next, out) {
+                return true;
+            }
+            out.truncate(mark);
+        }
+        false
+    }
+    let path = Path {
+        graph,
+        code,
+        target,
+        input,
+        delimiter,
+    };
+    dfs(&path, 0, 0, out)
 }

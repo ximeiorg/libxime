@@ -4,6 +4,10 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  schedule:
+    # 每天 UTC 18:15（北京时间 02:15）跑公开真实词典套件
+    - cron: '15 18 * * *'
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -26,6 +30,25 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
+  # W0.5 快速差分：合成夹具 + 跟踪的 C++ oracle golden trace，PR 必跑。
+  # 大模型/私有包/真实用户词库不进 PR，按需使用 tools/oracle-fixtures/check_optional.sh。
+  diff-quick:
+    name: W0 快速差分（合成夹具）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 生成合成夹具
+        run: python3 tools/oracle-fixtures/build_fixtures.py "$RUNNER_TEMP/w0-fixtures"
+      - name: golden trace 差分（已知差异账本校验）
+        run: |
+          tools/oracle-fixtures/check_golden.sh \
+            "$RUNNER_TEMP/w0-fixtures/synthetic" \
+            tools/oracle-fixtures/cases/synthetic.json \
+            tools/oracle-fixtures/golden/synthetic.jsonl \
+            tools/oracle-fixtures/ledgers/synthetic.json
+
   # 与参考实现的候选对齐测试（rime-wubi 方案包）。
   #
   # 基准 tests/data/rime-wubi-2.2.2.baseline.json 由 tools/baseline-oracle 生成；
@@ -46,3 +69,26 @@ jobs:
         env:
           RIME_WUBI_DIR: ${{ github.workspace }}/pkg/rime-wubi-2.2.2
         run: cargo test -p api --test align_rime_wubi -- --nocapture
+
+  # W0.5 定时/手动真实词典差分：下载公开固定版本 rime-wubi，用冻结的
+  # C++ oracle golden trace 跑 Rust 部署与逐键比较；不依赖私有数据。
+  diff-real-scheduled:
+    name: W0 真实词典差分（定时）
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 下载 rime-wubi 方案包
+        run: |
+          curl -sSL -o rime-wubi.zip \
+            https://github.com/kingzcheung/rime-wubi/releases/download/2.2.2/rime-wubi-2.2.2.zip
+          unzip -q rime-wubi.zip -d pkg
+      - name: 五笔真实词典 golden 差分
+        run: |
+          tools/oracle-fixtures/check_golden.sh \
+            "$GITHUB_WORKSPACE/pkg/rime-wubi-2.2.2" \
+            tools/oracle-fixtures/cases/wubi.json \
+            tools/oracle-fixtures/golden/wubi.jsonl \
+            tools/oracle-fixtures/ledgers/wubi.json

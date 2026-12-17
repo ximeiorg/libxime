@@ -80,6 +80,16 @@ impl XimeApi {
                 max_encode_phrase_length: 0,
             },
         );
+        // `Editor::Editor` 构造时写入 `_auto_commit`（同 C++，非空输入直接上屏）。
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session
+                .engine
+                .context_mut()
+                .set_option("_auto_commit", true);
+            session
+                .option_state
+                .insert("_auto_commit".to_string(), true);
+        }
         // session options 默认全关；`set_option` 只作用于已存在的 session。
         id
     }
@@ -417,6 +427,12 @@ impl XimeApi {
     pub fn committed_text(&mut self, session_id: u64) -> Option<String> {
         self.session(session_id)
             .and_then(|session| session.last_committed.clone())
+    }
+
+    /// 同 C++ `RimeGetCommit`：读会话 commit 缓冲，读即清。
+    pub fn get_commit(&mut self, session_id: u64) -> Option<String> {
+        self.session(session_id)
+            .and_then(|session| session.last_committed.take())
     }
 
     /// 上屏序号：每次上屏递增，调用方用它判断是否出现了新的上屏。

@@ -51,13 +51,19 @@
 
 ### W0. 差分测试与参考 Oracle（P0，最先做）
 
-- [ ] W0.1 在可控的 Linux/WSL 环境构建参考 `librime` 及 Lua、Octagram、T9 插件，提供固定版本 oracle；不依赖 Android 真机。
-- [ ] W0.2 定义可机读 trace：输入序列、方案、选项、初始用户数据、每一步 preedit、composition、segments/tags/status/cursor/highlight、候选全字段、提交事件、通知、写入文件差异。
-- [ ] W0.3 实现差分执行器，输入同一份 schema/词典/按键序列分别驱动两端；浮点权重先按约定容差比较，顺序和类型必须精确。
-- [ ] W0.4 建立分层 fixture：合成最小 schema、五笔方案、万象基础/常用/高级特性、每个 gear 单独覆盖、带/不带 `.gram`、T9 全部状态序列。
-- [ ] W0.5 CI 分层：每个 PR 跑快速差分；定时任务跑完整真实词典；保留大模型/真实用户数据为按需套件，避免测试依赖机器私有状态。
-- [ ] W0.6 修复现有测试可移植性：Windows 上 `api_session_test` 的 Unix symlink 测试不能编译；补齐可跨平台运行的集成测试入口。
-- [ ] W0.7 建立“已知差异账本”，每条包含复现输入、Rust/C++ 输出、关联工作项；P0 完成标准是对应套件无未解释差异。
+- [x] W0.1 在可控的 Linux/WSL 环境构建参考 `librime` 及 Lua、Octagram、T9 插件，提供固定版本 oracle；不依赖 Android 真机。（实际落点：macOS host 构建，`tools/oracle/`，jni/librime 829c13a5 1.18.0 + 全插件 + Boost 1.89，见 DECISIONS D-007）
+- [x] W0.2 定义可机读 trace：输入序列、方案、选项、初始用户数据、每一步 preedit、composition、segments/tags/status/cursor/highlight、候选全字段、提交事件、通知、写入文件差异。（JSONL trace.jsonl；字段覆盖 input/preedit/segments{count,items}/menu{count,candidates}/options/notifications/commit_history/status；`rime_snapshot` 在 oracle 退出后逐用例采集 `*.userdb` 写文件快照并接入 `files` 字段比较）
+- [x] W0.3 实现差分执行器，输入同一份 schema/词典/按键序列分别驱动两端；浮点权重先按约定容差比较，顺序和类型必须精确。（`tools/oracle-diff/` + `tools/oracle/run-diff.sh`；严格 `--ledger`，退出码 0/1/2）
+- [x] W0.4 建立分层 fixture：合成最小 schema、五笔方案、万象基础/常用/高级特性、每个 gear 单独覆盖、带/不带 `.gram`、T9 全部状态序列。（`tools/oracle-fixtures/`：`synthetic` 54 例覆盖合成 Script/Table/Affix/Predict/Correction/Lua 最小用例、grammar 有/缺失 `.gram`、T9 最小状态序列，以及 `baidu`/`baidusileba` 句候选、选择与用户词学习链；`wubi` 10 例、`t9_real` 26 例、`wanxiang` 13 例 base/common/advanced；因日期类输出随天漂移不入 golden）
+
+> **当前差分状态**（全部用同版本 C++ oracle 实跑，0 条未解释差异；已知差异逐条入账，不等于已修复）：
+> - seed 7 cases：2 条已知（W2.4 wubi table/uniquified 类型）+ 0 未登记。
+> - synthetic 54 cases：557 条已知；wubi 10 cases：87 条已知（公开 rime-wubi 2.2.2 golden）；t9_real 26 cases：642 条已知；wanxiang 13 cases：543 条已知。
+> - 已消解的历史项保留在账本之外：options/`_auto_commit`、通知触发集合、script_translator 引擎注册、句候选 quality/preedit 主路径、final_commit 读即清等。
+> - 本轮新增登记集中在真实 Script/Table 补全与 preedit、Predict 链、Lua 协程/状态同步、纠错通道、grammar BeamSearch、T9 状态机与万象 Lua 高级特性；每项见 `tools/oracle-fixtures/ledgers/*.json` 的 work_item/reason。当前账本计数反映含其他未提交改动的工作区，修复后过期条目会使差分失败，需同步删除。
+- [x] W0.5 CI 分层：每个 PR 跑快速差分；定时任务跑完整真实词典；保留大模型/真实用户数据为按需套件，避免测试依赖机器私有状态。（`ci.yml` 新增 `diff-quick`：生成合成夹具，用跟踪的 C++ oracle golden trace 跑 Rust 部署与比较，不编译参考实现；`diff-real-scheduled`：每日/手动下载公开 rime-wubi 2.2.2 跑真实词典 golden；`tools/oracle-fixtures/check_optional.sh` 仅在显式提供 `WUBI_DIR`/`T9_DATA_DIR`/`WANXIANG_DIR` 时跑对应套件，否则明确 skip）
+- [x] W0.6 修复现有测试可移植性：Windows 上 `api_session_test` 的 Unix symlink 测试不能编译；补齐可跨平台运行的集成测试入口。（`crates/api/tests/common/mod.rs` 统一 `link_dir`：Unix symlink、非 Unix 递归复制，三处测试迁入；顺带修复 affix phony 后缀误用上下文候选导致 `nie【结束】` 的 preedit 问题，`affix_segmentor_shows_tips_and_closing_tips` 通过）
+- [x] W0.7 建立“已知差异账本”，每条包含复现输入、Rust/C++ 输出、关联工作项；P0 完成标准是对应套件无未解释差异。（`tools/oracle/known-diffs.json` seed 2 条；各分层套件 `tools/oracle-fixtures/ledgers/*.json` 共 1831 条；`update_ledger.py` 生成，严格匹配输入/输出/用例/step/字段，未登记或过期均失败；全部套件本地实跑 0 未解释差异）
 
 **验收：** 一条命令得到逐步骤差异报告；至少覆盖 `baidu/baidusileba` 等句候选、部分确认、用户词学习和每个插件的最小用例。
 

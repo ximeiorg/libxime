@@ -1,0 +1,679 @@
+[
+  {
+    "name": "min-nihao",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-nihao-space",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-woshi",
+    "schema": "minimal",
+    "keys": [
+      "w",
+      "o",
+      "s",
+      "h",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-baidu-sentence",
+    "schema": "minimal",
+    "keys": [
+      "b",
+      "a",
+      "i",
+      "d",
+      "u",
+      "s",
+      "i",
+      "l",
+      "e",
+      "b",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-baidu-space",
+    "schema": "minimal",
+    "keys": [
+      "b",
+      "a",
+      "i",
+      "d",
+      "u",
+      "s",
+      "i",
+      "l",
+      "e",
+      "b",
+      "a",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-nihaoshijie",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "s",
+      "h",
+      "i",
+      "j",
+      "i",
+      "e"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-punct-period",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "."
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-punct-comma",
+    "schema": "minimal",
+    "keys": [
+      ","
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-backspace",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "BackSpace"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-escape",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "Escape"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-enter",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "Return"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-select-2",
+    "schema": "minimal",
+    "keys": [
+      "s",
+      "h",
+      "i",
+      "2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-ascii",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "options": {
+      "ascii_mode": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "min-apostrophe",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "'",
+      "h",
+      "a",
+      "o"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-learn-commit",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-learn-recall",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o"
+    ],
+    "reset_user": false
+  },
+  {
+    "name": "min-learn-commit-again",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "space"
+    ],
+    "reset_user": false
+  },
+  {
+    "name": "grammar-baidu-sentence",
+    "schema": "minimal_grammar",
+    "keys": [
+      "b",
+      "a",
+      "i",
+      "d",
+      "u",
+      "s",
+      "i",
+      "l",
+      "e",
+      "b",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "grammar-baidu-select",
+    "schema": "minimal_grammar",
+    "keys": [
+      "b",
+      "a",
+      "i",
+      "d",
+      "u",
+      "s",
+      "i",
+      "l",
+      "e",
+      "b",
+      "a",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "grammar-nihaoshijie",
+    "schema": "minimal_grammar",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "s",
+      "h",
+      "i",
+      "j",
+      "i",
+      "e"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "grammar-missing-baidu",
+    "schema": "minimal_grammar_missing",
+    "keys": [
+      "b",
+      "a",
+      "i",
+      "d",
+      "u",
+      "s",
+      "i",
+      "l",
+      "e",
+      "b",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "grammar-missing-nihao",
+    "schema": "minimal_grammar_missing",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "s",
+      "h",
+      "i",
+      "j",
+      "i",
+      "e"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "table-ni",
+    "schema": "minimal_table",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "table-nihao",
+    "schema": "minimal_table",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "table-nihao-space",
+    "schema": "minimal_table",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "table-prefix-ni",
+    "schema": "minimal_table",
+    "keys": [
+      "n",
+      "i",
+      "h"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "affix-prefix",
+    "schema": "minimal_affix",
+    "keys": [
+      "p"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "affix-full",
+    "schema": "minimal_affix",
+    "keys": [
+      "p",
+      "n",
+      "i",
+      "e"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "affix-full-space",
+    "schema": "minimal_affix",
+    "keys": [
+      "p",
+      "n",
+      "i",
+      "e",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "affix-plain",
+    "schema": "minimal_affix",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "predict-commit",
+    "schema": "minimal_predict",
+    "keys": [
+      "n",
+      "i",
+      "space"
+    ],
+    "options": {
+      "prediction": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "predict-next",
+    "schema": "minimal_predict",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "space"
+    ],
+    "options": {
+      "prediction": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "predict-select",
+    "schema": "minimal_predict",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "1"
+    ],
+    "options": {
+      "prediction": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "predict-backspace",
+    "schema": "minimal_predict",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "BackSpace"
+    ],
+    "options": {
+      "prediction": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "predict-off",
+    "schema": "minimal_predict",
+    "keys": [
+      "n",
+      "i",
+      "space"
+    ],
+    "options": {
+      "prediction": false
+    },
+    "reset_user": true
+  },
+  {
+    "name": "lua-translate",
+    "schema": "minimal_lua",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "lua-select",
+    "schema": "minimal_lua",
+    "keys": [
+      "n",
+      "i",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "correction-typo",
+    "schema": "minimal_correction",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "correction_taps": [
+      {
+        "letter": "n",
+        "off_x": 0.0,
+        "off_y": 0.0,
+        "has_offset": true
+      },
+      {
+        "letter": "i",
+        "off_x": 0.885,
+        "off_y": 0.0,
+        "has_offset": true
+      }
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "correction-typo-space",
+    "schema": "minimal_correction",
+    "keys": [
+      "n",
+      "i",
+      "space"
+    ],
+    "correction_taps": [
+      {
+        "letter": "n",
+        "off_x": 0.0,
+        "off_y": 0.0,
+        "has_offset": true
+      },
+      {
+        "letter": "i",
+        "off_x": 0.885,
+        "off_y": 0.0,
+        "has_offset": true
+      }
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-64",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-64-space",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-643",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4",
+      "3"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-643-space",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4",
+      "3",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-delim",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4",
+      "'",
+      "6",
+      "4"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-backspace",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4",
+      "BackSpace"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-escape",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4",
+      "Escape"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-select-key",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4",
+      "1"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-return",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4",
+      "Return"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-6464",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4",
+      "6",
+      "4"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-6464-space",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4",
+      "6",
+      "4",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-nav-right",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4",
+      "Right",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-nav-left",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4",
+      "Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-empty-space",
+    "schema": "minimal_t9",
+    "keys": [
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "t9-delete",
+    "schema": "minimal_t9",
+    "keys": [
+      "6",
+      "4",
+      "Delete"
+    ],
+    "reset_user": true
+  }
+]

@@ -1,3 +1,4 @@
+mod common;
 use api::XimeApi;
 
 #[test]
@@ -18,7 +19,7 @@ fn full_wanxiang_schema_switches() {
         let name = entry.file_name();
         if path.is_dir() {
             if name == "lua" || name == "opencc" || name == "dicts" {
-                std::os::unix::fs::symlink(&path, dir.join(&name)).unwrap();
+                common::link_dir(&path, &dir.join(&name)).unwrap();
             }
         } else if name.to_string_lossy().ends_with(".yaml") {
             std::fs::copy(&path, dir.join(&name)).unwrap();

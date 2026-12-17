@@ -3,10 +3,11 @@
 //! 只实现菜单/测试需要的基础类型：`Translation` trait、Unique/Fifo/Union/
 //! Merged。Filter 相关的 Cache/Distinct/Prefetch 留到 P5。
 
+use std::any::Any;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::candidate::{CandidatePtr, compare_candidates};
+use crate::candidate::{CandidatePtr, UniquifiedCandidate, compare_candidates};
 
 /// 候选生成器。
 pub trait Translation: Send {
@@ -14,6 +15,30 @@ pub trait Translation: Send {
     fn peek(&mut self) -> Option<CandidatePtr>;
     fn exhausted(&self) -> bool;
     fn set_exhausted(&mut self, exhausted: bool);
+
+    /// Uniquifier 的原地合并补丁：`(已供给下标, 合并后候选)`，
+    /// 菜单侧据此写回旧槽（同 C++ 对 `candidates_` 的 `*previous` 替换）。默认空。
+    fn take_replacements(&mut self) -> Vec<(usize, CandidatePtr)> {
+        Vec::new()
+    }
+
+    /// 解包懒去重层：交还其下的源流（默认 None）。
+    fn take_uniquified_source(&mut self) -> Option<Box<dyn Translation>> {
+        None
+    }
+
+    /// 取出本流之下的全部翻译流（整链搬运用）；默认剥一层懒去重源流后递归。
+    fn take_translations(&mut self) -> Vec<Box<dyn Translation>> {
+        if let Some(mut source) = self.take_uniquified_source() {
+            return source.take_translations();
+        }
+        Vec::new()
+    }
+
+    /// 动态类型查询（同 C++ `an<T>` downcast）；Menu 据此下探最内层 MergedTranslation。
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        None
+    }
 
     /// 批量抽取至多 `count` 个候选。
     ///
@@ -28,9 +53,9 @@ pub trait Translation: Send {
                 break;
             };
             out.push(candidate);
-            if !self.next() {
-                break;
-            }
+            // `next` 在弹走最后一个候选后会把队列标为 exhausted，但 peek 仍可
+            // 重读——pull 的语义是"备好一批"，不能因为队列空了就提前收工。
+            self.next();
         }
     }
 
@@ -119,6 +144,10 @@ impl FifoTranslation {
     pub fn size(&self) -> usize {
         self.candies.len()
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.candies.is_empty()
+    }
 }
 
 impl Translation for FifoTranslation {
@@ -206,6 +235,18 @@ impl Translation for UnionTranslation {
     fn set_exhausted(&mut self, exhausted: bool) {
         self.exhausted = exhausted;
     }
+
+    fn take_replacements(&mut self) -> Vec<(usize, CandidatePtr)> {
+        let mut replacements = Vec::new();
+        for translation in &mut self.translations {
+            replacements.extend(translation.take_replacements());
+        }
+        replacements
+    }
+
+    fn take_translations(&mut self) -> Vec<Box<dyn Translation>> {
+        self.translations.drain(..).collect()
+    }
 }
 
 /// 按 `compare` 轮转选择 translation（菜单用）。
@@ -244,6 +285,11 @@ impl MergedTranslation {
         }
         let mut k = 0usize;
         while k < self.translations.len() {
+            // 先剔除已耗尽的流（同 C++ `Translation::Merge` 的 exhausted 检查）。
+            if self.translations[k].exhausted() {
+                self.translations.remove(k);
+                continue;
+            }
             let cmp = {
                 let (current, rest) = self.translations.split_at_mut(k + 1);
                 let current = &mut current[k];
@@ -251,11 +297,6 @@ impl MergedTranslation {
                 current.compare(next, &self.previous)
             };
             if cmp <= 0 {
-                if self.translations[k].exhausted() {
-                    self.translations.remove(k);
-                    k = 0;
-                    continue;
-                }
                 break;
             }
             k += 1;
@@ -292,18 +333,36 @@ impl Translation for MergedTranslation {
                     break;
                 };
                 out.push(candidate);
-                if !self.next() {
-                    break;
-                }
+                // 同默认 pull：弹走最后一个后队列虽标记 exhausted，
+                // 但"备好一批"的语义要求继续尝试下一条翻译流。
+                self.next();
             }
             return;
         }
         let translation = &mut self.translations[0];
         translation.pull(out, count);
         if translation.exhausted() {
-            self.translations.clear();
+            // 只标 exhausted、不丢流：子流里可能还压着未写回的合并补丁
+            // （同 C++ `candidates_` 原地替换，补丁随流丢弃菜单就写不回了）；
+            // 死流由 `elect` 在下一次 `add` 时清理。
             self.exhausted = true;
         }
+    }
+
+    fn take_replacements(&mut self) -> Vec<(usize, CandidatePtr)> {
+        let mut replacements = Vec::new();
+        for translation in &mut self.translations {
+            replacements.extend(translation.take_replacements());
+        }
+        replacements
+    }
+
+    fn take_translations(&mut self) -> Vec<Box<dyn Translation>> {
+        std::mem::take(&mut self.translations)
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(self)
     }
 
     fn peek(&mut self) -> Option<CandidatePtr> {
@@ -321,5 +380,117 @@ impl Translation for MergedTranslation {
 
     fn set_exhausted(&mut self, exhausted: bool) {
         self.exhausted = exhausted;
+    }
+}
+
+/// 懒去重过滤，同 C++ `UniquifiedTranslation`（CacheTranslation + Uniquify）：
+/// 菜单拉到的窗口里，重复文本被吸收进前一个候选（C++ 原地包成
+/// `UniquifiedCandidate`），遇到第一个不重复即停。`provided` 对应 C++
+/// `Menu::candidates_` 的文本集合。
+pub struct UniquifiedTranslation {
+    source: Box<dyn Translation>,
+    cache: Option<CandidatePtr>,
+    /// 已供给候选（同 C++ `Menu::candidates_`），下标即菜单槽位。
+    provided: Vec<CandidatePtr>,
+    /// 待菜单写回的合并补丁。
+    pending: Vec<(usize, CandidatePtr)>,
+}
+
+impl UniquifiedTranslation {
+    pub fn new(source: Box<dyn Translation>) -> Self {
+        let mut result = Self {
+            source,
+            cache: None,
+            provided: Vec::new(),
+            pending: Vec::new(),
+        };
+        result.uniquify();
+        result
+    }
+
+    /// 同 C++ `Uniquify`：填缓存；文本已供给过则合并进前一个同文本候选
+    /// （原地包成 `UniquifiedCandidate`）并消费重复，直到第一个不重复。
+    fn uniquify(&mut self) {
+        loop {
+            if self.cache.is_none() {
+                self.cache = self.source.peek();
+                if self.cache.is_none() {
+                    return;
+                }
+            }
+            let text = self
+                .cache
+                .as_ref()
+                .map(|candidate| candidate.text().to_string())
+                .unwrap_or_default();
+            let Some(index) = self.provided.iter().position(|c| c.text() == text) else {
+                if let Some(candidate) = self.cache.take() {
+                    self.provided.push(candidate);
+                }
+                return;
+            };
+            let Some(duplicate) = self.cache.take() else {
+                return;
+            };
+            let merged = Self::merge(self.provided[index].clone(), duplicate);
+            self.provided[index] = merged.clone();
+            self.pending.push((index, merged));
+            self.source.next();
+            self.cache = None;
+        }
+    }
+
+    /// 同 C++：重复候选 Append 进前一个同文本候选；二次合并从 items 重建。
+    fn merge(previous: CandidatePtr, duplicate: CandidatePtr) -> CandidatePtr {
+        let mut items: Vec<CandidatePtr> = Vec::new();
+        if let Some(uniquified) = previous.as_any().downcast_ref::<UniquifiedCandidate>() {
+            items.extend(uniquified.items().iter().cloned());
+        } else {
+            items.push(previous);
+        }
+        items.push(duplicate);
+        let mut merged = UniquifiedCandidate::new(items[0].clone(), "uniquified");
+        for item in items.iter().skip(1) {
+            merged.append(item.clone());
+        }
+        std::sync::Arc::new(merged)
+    }
+}
+
+impl Translation for UniquifiedTranslation {
+    fn next(&mut self) -> bool {
+        self.source.next();
+        self.cache = None;
+        self.uniquify();
+        !self.exhausted()
+    }
+
+    fn peek(&mut self) -> Option<CandidatePtr> {
+        // 同 `CacheTranslation::Peek`：只填缓存，不做重复检查。
+        if self.cache.is_none() && !self.source.exhausted() {
+            self.cache = self.source.peek();
+        }
+        self.cache.clone()
+    }
+
+    fn exhausted(&self) -> bool {
+        self.cache.is_none() && self.source.exhausted()
+    }
+
+    fn set_exhausted(&mut self, exhausted: bool) {
+        if exhausted {
+            self.source.set_exhausted(true);
+        }
+    }
+
+    fn take_replacements(&mut self) -> Vec<(usize, CandidatePtr)> {
+        std::mem::take(&mut self.pending)
+    }
+
+    fn take_uniquified_source(&mut self) -> Option<Box<dyn Translation>> {
+        Some(std::mem::replace(
+            &mut self.source,
+            Box::new(UniqueTranslation::new(None)),
+        ))
     }
 }

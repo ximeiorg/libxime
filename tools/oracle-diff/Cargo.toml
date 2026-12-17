@@ -1,0 +1,13 @@
+[package]
+name = "oracle-diff"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+api = { path = "../../crates/api" }
+engine = { path = "../../crates/engine" }
+dict = { path = "../../crates/dict" }
+serde_json = "1"
+plugin-correction = { path = "../../crates/plugin-correction" }
+plugin-octagram = { path = "../../crates/plugin-octagram" }
+storage = { path = "../../crates/storage" }

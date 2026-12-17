@@ -16,7 +16,6 @@ use crate::key_event::KeyEvent;
 use crate::menu::Menu;
 use crate::processor::{ProcessResult, Processor};
 use crate::schema::Schema;
-use crate::segmentation::Segmentation;
 use crate::segmentor::Segmentor;
 use crate::translation::{Translation, UnionTranslation};
 use crate::translator::Translator;
@@ -47,6 +46,7 @@ pub struct Engine {
     translator_instances: Vec<Option<Box<dyn Translator>>>,
     filter_factories: BTreeMap<String, FilterFactory>,
     filters: Vec<ProcessorSpec>,
+    filter_instances: Vec<Option<Box<dyn Filter>>>,
 }
 
 impl Default for Engine {
@@ -67,6 +67,7 @@ impl Default for Engine {
             translator_instances: Vec::new(),
             filter_factories: BTreeMap::new(),
             filters: Vec::new(),
+            filter_instances: Vec::new(),
         }
     }
 }
@@ -174,15 +175,43 @@ impl Engine {
         self.translator_instances
             .resize_with(self.translators.len(), || None);
         self.filters = self.read_specs("engine/filters");
+        // Filter 实例是持久组件（同 C++ `filters_`），方案确定后只创建一次。
+        self.filter_instances.clear();
+        self.filter_instances
+            .resize_with(self.filters.len(), || None);
+        // 无 schema 翻译器声明的简单会话使用标准 script_translator（同
+        // `ConcreteEngine` 的默认组件组）。
+        if self.translators.is_empty() {
+            self.translators = vec![ProcessorSpec {
+                name: "script_translator".to_string(),
+                when: None,
+            }];
+            self.translator_instances.clear();
+            self.translator_instances
+                .resize_with(self.translators.len(), || None);
+        }
     }
 
     /// 设置输入并运行启用的 Segmentor。
     pub fn set_input(&mut self, input: impl Into<String>) {
-        let prof = std::env::var_os("XIME_PROFILE").is_some();
-        let t_all = std::time::Instant::now();
         self.context.set_input(input);
-        let mut segmentation = Segmentation::new();
-        segmentation.reset(self.context.input());
+        // 保留旧组合的已确认段（`ConcreteEngine::CalculateSegmentation` 复用
+        // `composition()` 而非新建 Segmentation）。
+        let mut segmentation = std::mem::take(&mut self.context.composition_inner());
+        let input = self.context.input().to_string();
+        let caret_pos = self.context.caret_pos();
+        // 同 C++ `ConcreteEngine::Compose`：已确认段复用旧组合；caret 不在末尾
+        // 且恰好落在已确认位置时，多翻译 caret 后的一段。
+        let active_input = if caret_pos < input.len() {
+            input.get(..caret_pos).unwrap_or(&input).to_string()
+        } else {
+            input.clone()
+        };
+        segmentation.reset(&active_input);
+        if caret_pos < input.len() && caret_pos == segmentation.get_confirmed_position() {
+            segmentation.reset(&input);
+        }
+
         // `ConcreteEngine::CalculateSegmentation` 的多轮循环。
         while !segmentation.has_finished_segmentation() {
             let start_pos = segmentation.get_current_start_position();
@@ -225,68 +254,137 @@ impl Engine {
         {
             segmentation.forward();
         }
-        let t_seg = t_all.elapsed();
-        let input = self.context.input().to_string();
-        let mut translations: Vec<Box<dyn Translation>> = Vec::new();
-        for (index, spec) in self.translators.iter().enumerate() {
-            if !condition_matches(spec.when.as_ref(), &self.context) {
+        // 同 C++ `TranslateSegments`：逐段建菜单，filter 懒挂入。
+        for index in 0..segmentation.len() {
+            if segmentation.segments()[index].status >= crate::segmentation::SegmentStatus::Guess {
                 continue;
             }
-            let Some(factory) = self.translator_factories.get(&spec.name) else {
-                continue;
-            };
-            if self.translator_instances[index].is_none() {
-                self.translator_instances[index] = Some(factory());
-            }
-            let translator = self.translator_instances[index]
-                .as_mut()
-                .expect("translator instance");
-            if let Some(translation) = translator.translate_in(&input, &segmentation, &self.context)
-            {
-                translations.push(translation);
-            }
-        }
-        if prof {
-            eprintln!(
-                "[engine] seg={:.3}ms translators={:.3}ms",
-                t_seg.as_secs_f64() * 1000.0,
-                t_all.elapsed().as_secs_f64() * 1000.0 - t_seg.as_secs_f64() * 1000.0
-            );
-        }
-        self.context.set_composition(segmentation);
-        let translation: Option<Box<dyn Translation>> = match translations.len() {
-            0 => None,
-            1 => translations.pop(),
-            _ => {
-                let mut union = UnionTranslation::new();
-                for translation in translations {
-                    union.add(translation);
+            let segment_input = input
+                .get(segmentation.segments()[index].start..segmentation.segments()[index].end)
+                .unwrap_or("")
+                .to_string();
+            let mut menu = Menu::new();
+            for (t_index, spec) in self.translators.iter().enumerate() {
+                if !condition_matches(spec.when.as_ref(), &self.context) {
+                    continue;
                 }
-                Some(Box::new(union))
+                let Some(factory) = self.translator_factories.get(&spec.name) else {
+                    continue;
+                };
+                if self.translator_instances[t_index].is_none() {
+                    self.translator_instances[t_index] = Some(factory());
+                }
+                let translator = self.translator_instances[t_index]
+                    .as_mut()
+                    .expect("translator instance");
+                if let Some(translation) =
+                    translator.translate_in(&segment_input, &segmentation, &self.context)
+                    && !translation.exhausted()
+                {
+                    // 同 C++ futile skip。
+                    menu.add_translation(translation);
+                }
             }
-        };
-        if let Some(current) = translation {
-            let mut candidates: Vec<CandidatePtr> = Vec::new();
-            let mut current = current;
-            for spec in &self.filters {
+            for (f_index, spec) in self.filters.iter().enumerate() {
                 if !condition_matches(spec.when.as_ref(), &self.context) {
                     continue;
                 }
                 let Some(factory) = self.filter_factories.get(&spec.name) else {
                     continue;
                 };
-                let mut filter = factory();
-                current = filter.apply(current, &mut candidates);
+                if self.filter_instances[f_index].is_none() {
+                    self.filter_instances[f_index] = Some(factory());
+                }
+                let filter = self.filter_instances[f_index]
+                    .as_mut()
+                    .expect("filter instance");
+                if filter.applies_to_segment(&segmentation.segments()[index]) {
+                    menu.add_filter(filter.as_mut(), &input);
+                }
             }
-            let mut menu = Menu::new();
-            menu.add_translation(current);
-            if menu.prepare(1) > 0 {
-                self.context.set_menu(Some(menu));
-            } else {
-                self.context.set_menu(None);
+            if let Some(segment) = segmentation.segments_mut().get_mut(index) {
+                segment.status = crate::segmentation::SegmentStatus::Guess;
+                segment.menu = Some(std::cell::RefCell::new(menu));
+                segment.selected_index = 0;
             }
-        } else {
-            self.context.set_menu(None);
+        }
+        // 段菜单写回组合（写回后再 set_composition，避免 Segmentation 换身）。
+        self.context.set_composition(segmentation);
+        // Session 影子管线兑底：末段菜单无候选时走整串翻译建 context 菜单
+        // （同 set_input 路径口径）；段菜单有候选时由 Session 侧
+        // take_last_segment_translation 搬运。
+        let segment_menu_ready = self
+            .context
+            .composition()
+            .segments()
+            .last()
+            .and_then(|segment| segment.menu.as_ref())
+            .is_some_and(|cell| cell.borrow_mut().has_more());
+        if !segment_menu_ready {
+            let mut translations: Vec<Box<dyn Translation>> = Vec::new();
+            for (index, spec) in self.translators.iter().enumerate() {
+                if !condition_matches(spec.when.as_ref(), &self.context) {
+                    continue;
+                }
+                let Some(factory) = self.translator_factories.get(&spec.name) else {
+                    continue;
+                };
+                if self.translator_instances[index].is_none() {
+                    self.translator_instances[index] = Some(factory());
+                }
+                let translator = self.translator_instances[index]
+                    .as_mut()
+                    .expect("translator instance");
+                if let Some(translation) =
+                    translator.translate_in(&input, self.context.composition(), &self.context)
+                {
+                    translations.push(translation);
+                }
+            }
+            let legacy_translation: Option<Box<dyn Translation>> = match translations.len() {
+                0 => None,
+                1 => translations.pop(),
+                _ => {
+                    let mut union = UnionTranslation::new();
+                    for translation in translations {
+                        union.add(translation);
+                    }
+                    Some(Box::new(union))
+                }
+            };
+            let legacy_installed = match legacy_translation {
+                Some(translation) => {
+                    let mut candidates: Vec<CandidatePtr> = Vec::new();
+                    let mut current = translation;
+                    for (f_index, spec) in self.filters.iter().enumerate() {
+                        if !condition_matches(spec.when.as_ref(), &self.context) {
+                            continue;
+                        }
+                        let Some(factory) = self.filter_factories.get(&spec.name) else {
+                            continue;
+                        };
+                        if self.filter_instances[f_index].is_none() {
+                            self.filter_instances[f_index] = Some(factory());
+                        }
+                        let filter = self.filter_instances[f_index]
+                            .as_mut()
+                            .expect("filter instance");
+                        current = filter.apply_with_input(current, &mut candidates, &input);
+                    }
+                    let mut menu = Menu::new();
+                    menu.add_translation(current);
+                    if menu.prepare(1) > 0 {
+                        self.context.set_menu(Some(menu));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                None => false,
+            };
+            if !legacy_installed {
+                self.context.clear_menu();
+            }
         }
     }
 

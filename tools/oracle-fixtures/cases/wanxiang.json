@@ -1,0 +1,15 @@
+[
+  {"name": "wanxiang-base-nihao", "layer": "base", "schema": "wanxiang", "keys": ["n", "i", "h", "a", "o"], "reset_user": true},
+  {"name": "wanxiang-base-nihao-space", "layer": "base", "schema": "wanxiang", "keys": ["n", "i", "h", "a", "o", "space"], "reset_user": true},
+  {"name": "wanxiang-base-zhongguo", "layer": "base", "schema": "wanxiang", "keys": ["z", "h", "o", "n", "g", "g", "u", "o"], "reset_user": true},
+  {"name": "wanxiang-common-abbrev", "layer": "common", "schema": "wanxiang", "keys": ["n", "h"], "reset_user": true},
+  {"name": "wanxiang-common-sentence", "layer": "common", "schema": "wanxiang", "keys": ["n", "i", "h", "a", "o", "s", "h", "i", "j", "i", "e"], "reset_user": true},
+  {"name": "wanxiang-common-traditional", "layer": "common", "schema": "wanxiang", "keys": ["h", "a", "n", "y", "u"], "options": {"s2t": true}, "reset_user": true},
+  {"name": "wanxiang-common-en-space", "layer": "common", "schema": "wanxiang", "keys": ["c", "h", "i", "n", "e", "s", "e"], "reset_user": true},
+  {"name": "wanxiang-common-symbol", "layer": "common", "schema": "wanxiang", "keys": ["/", "f", "h"], "reset_user": true},
+  {"name": "wanxiang-common-emoji", "layer": "common", "schema": "wanxiang", "keys": ["/", "e", "m", "o", "j", "i"], "reset_user": true},
+  {"name": "wanxiang-advanced-unicode", "layer": "advanced", "schema": "wanxiang", "keys": ["U", "4", "E", "0", "0"], "reset_user": true},
+  {"name": "wanxiang-advanced-number", "layer": "advanced", "schema": "wanxiang", "keys": ["R", "1", "2", "3"], "reset_user": true},
+  {"name": "wanxiang-advanced-calculator", "layer": "advanced", "schema": "wanxiang", "keys": ["V", "1", "+", "1"], "reset_user": true},
+  {"name": "wanxiang-advanced-reverse", "layer": "advanced", "schema": "wanxiang", "keys": ["`", "h"], "reset_user": true}
+]

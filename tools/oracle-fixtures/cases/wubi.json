@@ -1,0 +1,12 @@
+[
+  {"name": "wubi-gg", "schema": "wubi86", "keys": ["g", "g"], "reset_user": true},
+  {"name": "wubi-nan-select", "schema": "wubi86", "keys": ["n", "a", "n", "space"], "reset_user": true},
+  {"name": "wubi-wwww", "schema": "wubi86", "keys": ["w", "w", "w", "w"], "reset_user": true},
+  {"name": "wubi-completion", "schema": "wubi86", "keys": ["w", "q"], "reset_user": true},
+  {"name": "wubi-choose-2", "schema": "wubi86", "keys": ["n", "a", "n", "2"], "reset_user": true},
+  {"name": "wubi-backspace", "schema": "wubi86", "keys": ["n", "a", "BackSpace"], "reset_user": true},
+  {"name": "wubi-escape", "schema": "wubi86", "keys": ["n", "a", "Escape"], "reset_user": true},
+  {"name": "wubi-punct", "schema": "wubi86", "keys": ["n", "a", "."], "reset_user": true},
+  {"name": "wubi-learn-commit", "schema": "wubi86", "keys": ["w", "q", "w", "q", "space"], "reset_user": true},
+  {"name": "wubi-learn-recall", "schema": "wubi86", "keys": ["w", "q", "w", "q"], "reset_user": false}
+]

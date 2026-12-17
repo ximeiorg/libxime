@@ -76,6 +76,15 @@ pub struct Session {
 }
 
 impl Session {
+    /// 引擎深访入口（差分执行器等 trace 采集用）。
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    pub fn engine_mut(&mut self) -> &mut Engine {
+        &mut self.engine
+    }
+
     pub fn get_context(&mut self) -> XimeContext {
         let has_menu = self.engine.context().has_menu();
         let composition = self.engine.context().input().to_string();

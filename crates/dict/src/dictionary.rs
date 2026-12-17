@@ -1044,8 +1044,8 @@ impl Dictionary {
                 .map(|value| vec![(code.len(), value)])
                 .unwrap_or_default()
         };
-        let mut result = Vec::new();
-        let mut seen = BTreeSet::new();
+        // 同 C++ DictEntryIterator：每个音节匹配一个 chunk，按堆序供给。
+        let mut chunks: Vec<LookupChunk> = Vec::new();
         for (matched_length, spelling_id) in keys {
             let spellings = self.prism.query_spelling(spelling_id as u32);
             let syllable_ids: Vec<i32> = if spellings.is_empty() {
@@ -1058,35 +1058,54 @@ impl Dictionary {
                     .collect()
             };
             for syllable_id in syllable_ids {
-                let remaining_code_length = {
-                    let syllable = self.table().get_syllable_by_id(syllable_id);
-                    if matched_length > code.len() {
-                        syllable.len().saturating_sub(code.len())
-                    } else {
-                        0
-                    }
+                let syllable = self.table().get_syllable_by_id(syllable_id);
+                let remaining_code_length = if matched_length > code.len() {
+                    syllable.len().saturating_sub(code.len())
+                } else {
+                    0
                 };
+                // 同 C++ `DictEntryIterator::Peek`：comment = "~" + 剩余码。
+                let comment = if remaining_code_length > 0 {
+                    format!("~{}", &syllable[code.len()..])
+                } else {
+                    String::new()
+                };
+                let mut entries = Vec::new();
                 // 主码表在前，扩展包随后；同一个音节一次查完所有表。
                 for table in &self.tables {
                     let mut accessor = table.query_words(syllable_id);
                     while accessor.entry().is_some() {
                         let mut entry = self.to_dict_entry(table, &accessor, None);
                         entry.remaining_code_length = remaining_code_length;
+                        entry.comment = comment.clone();
                         if !blacklist.is_some_and(|blacklist| blacklist.contains(&entry.text)) {
-                            let key = (entry.text.clone(), entry.code.clone());
-                            if seen.insert(key) {
-                                result.push(entry);
-                            }
+                            entries.push(entry);
                         }
                         if !accessor.next() {
                             break;
                         }
                     }
                 }
+                if !entries.is_empty() {
+                    chunks.push(LookupChunk {
+                        entries,
+                        cursor: 0,
+                        order: chunks.len(),
+                        exact: matched_length == code.len(),
+                    });
+                }
             }
         }
-        // 顺序即 prism 展开顺序（精确码在前，其余按 BFS 逐层），码表内部按权重排。
-        // 这里不能再按权重重排，否则补全候选会插到更短编码的候选前面。
+        let mut result = Vec::new();
+        let mut seen = BTreeSet::new();
+        while let Some(index) = best_lookup_chunk(&chunks) {
+            let chunk = &mut chunks[index];
+            let entry = chunk.entries[chunk.cursor].clone();
+            chunk.cursor += 1;
+            if seen.insert((entry.text.clone(), entry.code.clone())) {
+                result.push(entry);
+            }
+        }
         result
     }
 
@@ -1098,7 +1117,58 @@ impl Dictionary {
     ) -> Option<BTreeMap<i32, Vec<DictEntry>>> {
         self.lookup_inner(graph, start_pos, blacklist, 0)
     }
+}
 
+/// 码表查询的一个 chunk，同 C++ `dictionary::Chunk` 的供给粒度。
+struct LookupChunk {
+    entries: Vec<DictEntry>,
+    cursor: usize,
+    order: usize,
+    exact: bool,
+}
+
+/// 同 C++ `chunk_visited_later` 取头：耗尽最后、精确在前、
+/// 剩余码升、权重降、平手按插入序。
+fn best_lookup_chunk(chunks: &[LookupChunk]) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for (index, chunk) in chunks.iter().enumerate() {
+        if chunk.cursor >= chunk.entries.len() {
+            continue;
+        }
+        let Some(best_index) = best else {
+            best = Some(index);
+            continue;
+        };
+        if chunk_head_earlier(chunk, &chunks[best_index]) {
+            best = Some(index);
+        }
+    }
+    best
+}
+
+fn chunk_head_earlier(a: &LookupChunk, b: &LookupChunk) -> bool {
+    let a_done = a.cursor >= a.entries.len();
+    let b_done = b.cursor >= b.entries.len();
+    if a_done != b_done {
+        return !a_done;
+    }
+    if a.exact != b.exact {
+        return a.exact;
+    }
+    let a_remaining = a.entries[a.cursor].remaining_code_length;
+    let b_remaining = b.entries[b.cursor].remaining_code_length;
+    if a_remaining != b_remaining {
+        return a_remaining < b_remaining;
+    }
+    let a_weight = a.entries[a.cursor].weight;
+    let b_weight = b.entries[b.cursor].weight;
+    if a_weight != b_weight {
+        return a_weight > b_weight;
+    }
+    a.order < b.order
+}
+
+impl Dictionary {
     /// 带上限的查询：反查只需要前若干条，扫满整张码表纯属浪费。
     /// `limit` 是「大致够用」的上限，按权重降序的扫描顺序截断，不影响靠前的条目。
     pub fn lookup_limited(

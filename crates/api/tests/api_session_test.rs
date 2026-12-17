@@ -1,3 +1,4 @@
+mod common;
 use api::XimeApi;
 
 #[test]
@@ -2245,7 +2246,7 @@ fn wanxiang_super_lookup_initializes_and_translates() {
     let dir = std::env::temp_dir().join(format!("xime-super-lookup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::os::unix::fs::symlink(&source, dir.join("lua")).unwrap();
+    common::link_dir(std::path::Path::new(&source), &dir.join("lua")).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
         r#"
@@ -5289,7 +5290,7 @@ fn translator_applies_preedit_and_comment_format() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\ntranslator:\n  dictionary: test\n  always_show_comments: true\n  preedit_format:\n    - \"xform/^([a-z]+)$/<$1>/\"\n  comment_format:\n    - \"xform/^([a-z]+)$/[code:$1]/\"\n",
+        "schema:\n  schema_id: xime\ntranslator:\n  dictionary: test\n  always_show_comments: true\n  spelling_hints: 1\n  preedit_format:\n    - \"xform/^([a-z]+)$/<$1>/\"\n  comment_format:\n    - \"xform/^([a-z]+)$/[code:$1]/\"\n",
     )
     .unwrap();
     let dict_yaml = dir.join("test.dict.yaml");
@@ -5360,7 +5361,8 @@ fn reverse_lookup_filter_overwrite_and_append_comment() {
     api.set_data_dir(&dir);
     let id = api.create_session();
     assert!(api.switch_schema(id, "xime"));
-    api.set_input(id, "ni");
+    // 输入 `n`：你 是补全候选，自带合成注释 `~i`。
+    api.set_input(id, "n");
     let context = api.get_context(id).unwrap();
     assert_eq!(
         context.candidate_comments.first().map(String::as_str),
@@ -5377,11 +5379,11 @@ fn reverse_lookup_filter_overwrite_and_append_comment() {
     api.set_data_dir(&dir);
     let id = api.create_session();
     assert!(api.switch_schema(id, "xime"));
-    api.set_input(id, "ni");
+    api.set_input(id, "n");
     let context = api.get_context(id).unwrap();
     assert_eq!(
         context.candidate_comments.first().map(String::as_str),
-        Some("ni")
+        Some("~i")
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

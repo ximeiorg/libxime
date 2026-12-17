@@ -18,5 +18,6 @@ api = { path = "crates/api" }
 members = [
     "crates/jni",
     "crates/*",
+    "tools/oracle-diff",
 ]
 resolver = "2"

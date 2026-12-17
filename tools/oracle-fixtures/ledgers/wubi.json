@@ -1,0 +1,1622 @@
+{
+  "version": 1,
+  "oracle": {
+    "librime": "829c13a5",
+    "plugins": [
+      "lua",
+      "octagram",
+      "t9",
+      "predict",
+      "correction"
+    ],
+    "trace_schema": "tools/oracle/oracle.cpp@W0.2"
+  },
+  "note": "每条必须含复现输入、两端输出与关联工作项；条目消失或出现未登记差异都会失败。",
+  "entries": [
+    {
+      "id": "wubi-gg-1-menu-candidates-0-type",
+      "work_item": "W2.4",
+      "case": "wubi-gg",
+      "step": 1,
+      "field": "menu.candidates[0].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "g",
+          "g"
+        ]
+      },
+      "cpp": "table",
+      "rust": "uniquified",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-nan-select-0-menu-candidates-0-type",
+      "work_item": "W2.4",
+      "case": "wubi-nan-select",
+      "step": 0,
+      "field": "menu.candidates[0].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "space"
+        ]
+      },
+      "cpp": "table",
+      "rust": "uniquified",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-choose-2-case-files",
+      "work_item": "W2.4",
+      "case": "wubi-choose-2",
+      "step": null,
+      "field": "files",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "2"
+        ]
+      },
+      "cpp": "{\"wubi86.userdb\":[{\"key\":\"nand \\t民居\",\"value\":\"c=1 d=1 t=1\"}]}",
+      "rust": "{\"wubi86.userdb\":[{\"key\":\"nand \\t民居\",\"value\":\"c=1 d=1 t=2\"}]}",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-choose-2-0-menu-candidates-0-type",
+      "work_item": "W2.4",
+      "case": "wubi-choose-2",
+      "step": 0,
+      "field": "menu.candidates[0].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "2"
+        ]
+      },
+      "cpp": "table",
+      "rust": "uniquified",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-choose-2-1-menu-candidates-1-text",
+      "work_item": "W2.4",
+      "case": "wubi-choose-2",
+      "step": 1,
+      "field": "menu.candidates[1].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "2"
+        ]
+      },
+      "cpp": "惬",
+      "rust": "屉",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-choose-2-1-menu-candidates-1-comment",
+      "work_item": "W2.4",
+      "case": "wubi-choose-2",
+      "step": 1,
+      "field": "menu.candidates[1].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "2"
+        ]
+      },
+      "cpp": "~g",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-choose-2-1-menu-candidates-1-preedit",
+      "work_item": "W2.4",
+      "case": "wubi-choose-2",
+      "step": 1,
+      "field": "menu.candidates[1].preedit",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "2"
+        ]
+      },
+      "cpp": "na",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-choose-2-1-menu-candidates-1-type",
+      "work_item": "W2.4",
+      "case": "wubi-choose-2",
+      "step": 1,
+      "field": "menu.candidates[1].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "2"
+        ]
+      },
+      "cpp": "completion",
+      "rust": "user_dict",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-choose-2-1-menu-candidates-1-quality",
+      "work_item": "W2.4",
+      "case": "wubi-choose-2",
+      "step": 1,
+      "field": "menu.candidates[1].quality",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "2"
+        ]
+      },
+      "cpp": "-0.9999997999999932",
+      "rust": "0.5067449344650949",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-choose-2-1-menu-candidates-2-text",
+      "work_item": "W2.4",
+      "case": "wubi-choose-2",
+      "step": 1,
+      "field": "menu.candidates[2].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "2"
+        ]
+      },
+      "cpp": "异",
+      "rust": "惬",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-choose-2-1-menu-candidates-2-comment",
+      "work_item": "W2.4",
+      "case": "wubi-choose-2",
+      "step": 1,
+      "field": "menu.candidates[2].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "2"
+        ]
+      },
+      "cpp": "~j",
+      "rust": "~g",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-choose-2-1-menu-candidates-3-text",
+      "work_item": "W2.4",
+      "case": "wubi-choose-2",
+      "step": 1,
+      "field": "menu.candidates[3].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "2"
+        ]
+      },
+      "cpp": "展",
+      "rust": "异",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-choose-2-1-menu-candidates-3-comment",
+      "work_item": "W2.4",
+      "case": "wubi-choose-2",
+      "step": 1,
+      "field": "menu.candidates[3].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "2"
+        ]
+      },
+      "cpp": "~e",
+      "rust": "~j",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-choose-2-1-menu-candidates-4-text",
+      "work_item": "W2.4",
+      "case": "wubi-choose-2",
+      "step": 1,
+      "field": "menu.candidates[4].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "2"
+        ]
+      },
+      "cpp": "羾",
+      "rust": "展",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-choose-2-1-menu-candidates-4-comment",
+      "work_item": "W2.4",
+      "case": "wubi-choose-2",
+      "step": 1,
+      "field": "menu.candidates[4].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "n",
+          "2"
+        ]
+      },
+      "cpp": "~g",
+      "rust": "~e",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-0-menu-candidates-0-type",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 0,
+      "field": "menu.candidates[0].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "table",
+      "rust": "uniquified",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-1-text",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[1].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "惬",
+      "rust": "民居",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-1-comment",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[1].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "~g",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-1-preedit",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[1].preedit",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "na",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-1-type",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[1].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "completion",
+      "rust": "user_dict",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-1-quality",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[1].quality",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "-0.9999997999999932",
+      "rust": "0.5067449344650949",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-2-text",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[2].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "异",
+      "rust": "屉",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-2-comment",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[2].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "~j",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-2-preedit",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[2].preedit",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "na",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-2-type",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[2].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "completion",
+      "rust": "user_dict",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-2-quality",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[2].quality",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "-0.9999997999999932",
+      "rust": "0.5067112939641063",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-3-text",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[3].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "展",
+      "rust": "惬",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-3-comment",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[3].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "~e",
+      "rust": "~g",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-4-text",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[4].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "羾",
+      "rust": "异",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-1-menu-candidates-4-comment",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 1,
+      "field": "menu.candidates[4].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "~g",
+      "rust": "~j",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-backspace-2-menu-candidates-0-type",
+      "work_item": "W2.4",
+      "case": "wubi-backspace",
+      "step": 2,
+      "field": "menu.candidates[0].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "BackSpace"
+        ]
+      },
+      "cpp": "table",
+      "rust": "uniquified",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-0-menu-candidates-0-type",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 0,
+      "field": "menu.candidates[0].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "table",
+      "rust": "uniquified",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-1-text",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[1].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "惬",
+      "rust": "民居",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-1-comment",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[1].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "~g",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-1-preedit",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[1].preedit",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "na",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-1-type",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[1].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "completion",
+      "rust": "user_dict",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-1-quality",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[1].quality",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "-0.9999997999999932",
+      "rust": "0.5067449344650949",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-2-text",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[2].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "异",
+      "rust": "屉",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-2-comment",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[2].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "~j",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-2-preedit",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[2].preedit",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "na",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-2-type",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[2].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "completion",
+      "rust": "user_dict",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-2-quality",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[2].quality",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "-0.9999997999999932",
+      "rust": "0.5067112939641063",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-3-text",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[3].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "展",
+      "rust": "惬",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-3-comment",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[3].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "~e",
+      "rust": "~g",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-4-text",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[4].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "羾",
+      "rust": "异",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-escape-1-menu-candidates-4-comment",
+      "work_item": "W2.4",
+      "case": "wubi-escape",
+      "step": 1,
+      "field": "menu.candidates[4].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "Escape"
+        ]
+      },
+      "cpp": "~g",
+      "rust": "~j",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-case-files",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": null,
+      "field": "files",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "{\"wubi86.userdb\":[{\"key\":\"na \\t民\",\"value\":\"c=1 d=1 t=1\"}]}",
+      "rust": "{}",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-0-menu-candidates-0-type",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 0,
+      "field": "menu.candidates[0].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "table",
+      "rust": "uniquified",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-1-text",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[1].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "惬",
+      "rust": "民居",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-1-comment",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[1].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "~g",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-1-preedit",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[1].preedit",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "na",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-1-type",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[1].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "completion",
+      "rust": "user_dict",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-1-quality",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[1].quality",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "-0.9999997999999932",
+      "rust": "0.5067449344650949",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-2-text",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[2].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "异",
+      "rust": "屉",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-2-comment",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[2].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "~j",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-2-preedit",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[2].preedit",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "na",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-2-type",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[2].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "completion",
+      "rust": "user_dict",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-2-quality",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[2].quality",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "-0.9999997999999932",
+      "rust": "0.5067112939641063",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-3-text",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[3].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "展",
+      "rust": "惬",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-3-comment",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[3].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "~e",
+      "rust": "~g",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-4-text",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[4].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "羾",
+      "rust": "异",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-1-menu-candidates-4-comment",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 1,
+      "field": "menu.candidates[4].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "~g",
+      "rust": "~j",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-2-commit-history-len",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 2,
+      "field": "commit_history.len",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "2",
+      "rust": "1",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-2-commit-history-0-type",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 2,
+      "field": "commit_history[0].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "table",
+      "rust": "punct",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-2-commit-history-0-text",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 2,
+      "field": "commit_history[0].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "民",
+      "rust": "民。",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-punct-2-notifications",
+      "work_item": "W2.4",
+      "case": "wubi-punct",
+      "step": 2,
+      "field": "notifications",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "n",
+          "a",
+          "."
+        ]
+      },
+      "cpp": "[\"update\",\"commit\",\"update\"]",
+      "rust": "[\"update\",\"commit\",\"select\"]",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-commit-case-files",
+      "work_item": "W2.4",
+      "case": "wubi-learn-commit",
+      "step": null,
+      "field": "files",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q",
+          "space"
+        ]
+      },
+      "cpp": "{\"wubi86.userdb\":[{\"key\":\"wqwq \\t爸爸\",\"value\":\"c=1 d=1 t=1\"}]}",
+      "rust": "{\"wubi86.userdb\":[{\"key\":\"wqwq \\t爸爸\",\"value\":\"c=1 d=1 t=3\"}]}",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-commit-2-menu-candidates-0-text",
+      "work_item": "W2.4",
+      "case": "wubi-learn-commit",
+      "step": 2,
+      "field": "menu.candidates[0].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q",
+          "space"
+        ]
+      },
+      "cpp": "低估",
+      "rust": "低价",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-commit-2-menu-candidates-0-comment",
+      "work_item": "W2.4",
+      "case": "wubi-learn-commit",
+      "step": 2,
+      "field": "menu.candidates[0].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q",
+          "space"
+        ]
+      },
+      "cpp": "~d",
+      "rust": "~w",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-commit-2-menu-candidates-1-text",
+      "work_item": "W2.4",
+      "case": "wubi-learn-commit",
+      "step": 2,
+      "field": "menu.candidates[1].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q",
+          "space"
+        ]
+      },
+      "cpp": "低价",
+      "rust": "低估",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-commit-2-menu-candidates-1-comment",
+      "work_item": "W2.4",
+      "case": "wubi-learn-commit",
+      "step": 2,
+      "field": "menu.candidates[1].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q",
+          "space"
+        ]
+      },
+      "cpp": "~w",
+      "rust": "~d",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-case-files",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": null,
+      "field": "files",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "{\"wubi86.userdb\":[{\"key\":\"wqwq \\t爸爸\",\"value\":\"c=1 d=1 t=1\"}]}",
+      "rust": "{\"wubi86.userdb\":[{\"key\":\"wqwq \\t爸爸\",\"value\":\"c=1 d=1 t=3\"}]}",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-1-menu-candidates-1-comment",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 1,
+      "field": "menu.candidates[1].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "~wq",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-1-menu-candidates-1-preedit",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 1,
+      "field": "menu.candidates[1].preedit",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "wq",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-1-menu-candidates-1-type",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 1,
+      "field": "menu.candidates[1].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "completion",
+      "rust": "user_dict",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-1-menu-candidates-1-quality",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 1,
+      "field": "menu.candidates[1].quality",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "-0.49325506553490506",
+      "rust": "0.5067449344650949",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-2-preedit",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 2,
+      "field": "preedit",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "wqw",
+      "rust": "爸爸",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-2-menu-candidates-0-comment",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 2,
+      "field": "menu.candidates[0].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "~q",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-2-menu-candidates-0-preedit",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 2,
+      "field": "menu.candidates[0].preedit",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "wqw",
+      "rust": "",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-2-menu-candidates-0-type",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 2,
+      "field": "menu.candidates[0].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "completion",
+      "rust": "user_dict",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-2-menu-candidates-0-quality",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 2,
+      "field": "menu.candidates[0].quality",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "-0.49325506553490506",
+      "rust": "0.5067449344650949",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-2-menu-candidates-1-text",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 2,
+      "field": "menu.candidates[1].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "低估",
+      "rust": "低价",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-2-menu-candidates-1-comment",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 2,
+      "field": "menu.candidates[1].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "~d",
+      "rust": "~w",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-2-menu-candidates-2-text",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 2,
+      "field": "menu.candidates[2].text",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "低价",
+      "rust": "低估",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-2-menu-candidates-2-comment",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 2,
+      "field": "menu.candidates[2].comment",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "~w",
+      "rust": "~d",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-3-menu-candidates-0-type",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 3,
+      "field": "menu.candidates[0].type",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "user_table",
+      "rust": "table",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    },
+    {
+      "id": "wubi-learn-recall-3-menu-candidates-0-quality",
+      "work_item": "W2.4",
+      "case": "wubi-learn-recall",
+      "step": 3,
+      "field": "menu.candidates[0].quality",
+      "input": {
+        "schema": "wubi86",
+        "keys": [
+          "w",
+          "q",
+          "w",
+          "q"
+        ]
+      },
+      "cpp": "0.5067449344650949",
+      "rust": "2.0000000677601798e-7",
+      "reason": "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
+    }
+  ]
+}

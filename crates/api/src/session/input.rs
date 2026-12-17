@@ -4,16 +4,6 @@ use crate::*;
 
 impl Session {
     pub fn set_input(&mut self, input: &str) {
-        let prof_started = std::time::Instant::now();
-        let prof_on = std::env::var_os("XIME_PROFILE").is_some();
-        let mut prof_marks: Vec<(&'static str, std::time::Duration)> = Vec::new();
-        macro_rules! mark {
-            ($label:expr) => {
-                if prof_on {
-                    prof_marks.push(($label, prof_started.elapsed()));
-                }
-            };
-        }
         self.page_no = 0;
         // 重建候选前先清空旧菜单，否则候选会跨输入累积。
         self.engine.context_mut().clear_menu();
@@ -29,7 +19,6 @@ impl Session {
             predictor.clear();
         }
         self.engine.set_input(input);
-        mark!("engine.set_input");
         self.syllable_spans = self.syllable_spans_for(input);
         self.engine
             .context_mut()
@@ -150,30 +139,36 @@ impl Session {
                 collected = switches;
             }
         }
-        mark!("prepare");
         let translator_start = collected.len();
-        for translator in &mut self.translators {
-            if let Some(mut translation) =
-                Translator::translate(translator, &translator_input, &segmentation)
-            {
-                while let Some(candidate) = translation.peek() {
-                    let mut forms = Vec::new();
-                    if enabled_simplifiers.is_empty() {
-                        forms.push(candidate.clone());
-                    } else {
-                        for index in &enabled_simplifiers {
-                            let simplifier = &mut self.simplifiers[*index].2;
-                            if !simplifier.convert(&candidate, &mut forms) {
-                                forms.push(candidate.clone());
+        // 引擎逐段翻译已产出段菜单时直接采用，不再走 Session 侧翻译器。
+        if let Some(mut translation) = Self::take_last_segment_translation(&self.engine) {
+            while let Some(candidate) = translation.peek() {
+                collected.push(candidate);
+                translation.next();
+            }
+        } else {
+            for translator in &mut self.translators {
+                if let Some(mut translation) =
+                    Translator::translate(translator, &translator_input, &segmentation)
+                {
+                    while let Some(candidate) = translation.peek() {
+                        let mut forms = Vec::new();
+                        if enabled_simplifiers.is_empty() {
+                            forms.push(candidate.clone());
+                        } else {
+                            for index in &enabled_simplifiers {
+                                let simplifier = &mut self.simplifiers[*index].2;
+                                if !simplifier.convert(&candidate, &mut forms) {
+                                    forms.push(candidate.clone());
+                                }
                             }
                         }
+                        collected.extend(forms);
+                        translation.next();
                     }
-                    collected.extend(forms);
-                    translation.next();
                 }
             }
         }
-        mark!("translators");
         // 与 `ScriptTranslation::Evaluate` 一致：已有整段严格匹配码表词时不造句。
         let has_reliable_phrase = collected[translator_start..].iter().any(|candidate| {
             candidate.candidate_type() == "phrase"
@@ -250,7 +245,6 @@ impl Session {
                 ));
             }
         }
-        mark!("user_dict");
         let had_candidates = !collected.is_empty();
         // 与 `ScriptTranslation::Evaluate` 一致：整段严格匹配系统词或用户词时
         // 不生成句候选；句候选属于脚本翻译器，必须排在其前缀词条之前。
@@ -262,10 +256,13 @@ impl Session {
         } else {
             self.sentence_candidate(lookup_input)
         };
-        if let Some((text, weight)) = raw_sentence {
+        if let Some((text, _weight, preedit)) = raw_sentence {
+            // C++ `Sentence` 的 quality_ 保持默认 0：`Extend` 只累加
+            // entry weight，不设 quality。
             let sentence = std::sync::Arc::new(
                 engine::candidate::SimpleCandidate::new("sentence", 0, lookup_input.len(), text)
-                    .with_quality(weight),
+                    .with_quality(0.0)
+                    .with_preedit(preedit),
             );
             collected.insert(
                 (translator_start + history_prefix).min(collected.len()),
@@ -292,7 +289,6 @@ impl Session {
             let sentence = collected.remove(index);
             collected.insert(0, sentence);
         }
-        mark!("sentence");
         for translator in &mut self.lua_translators {
             let segmentation = engine::segmentation::Segmentation::default();
             if let Some(mut translation) = translator.translate(input, &segmentation) {
@@ -302,7 +298,6 @@ impl Session {
                 }
             }
         }
-        mark!("lua_translators");
         if let Some(correction) = &mut self.correction {
             let user_dict_disabled = self
                 .translators
@@ -317,7 +312,6 @@ impl Session {
                 }
             }
         }
-        mark!("correction");
         if let Some(config) = &self.t9_date
             && let Some(candidates) = plugin_t9::date_translator::query_now(config, input)
         {
@@ -333,7 +327,6 @@ impl Session {
                 collected.insert(insert_at + offset, std::sync::Arc::new(cand));
             }
         }
-        mark!("t9");
         if !lookup_input.is_empty() {
             // 只有分段带反查标签时才反查：方案用 `abc_segmentor: extra_tags`
             // 决定哪些输入参与反查（五笔拼音方案靠它做五笔/拼音混输）。
@@ -352,7 +345,6 @@ impl Session {
                     .unwrap_or(collected.len());
                 collected.splice(insert_at..insert_at, reverse_candidates);
             }
-            mark!("reverse");
             // 用户词：精确词跟码表精确候选并列，码表已有精确命中时排在其后
             // （`PreferUserPhrase`）；补全词排在反查之后、码表补全之前。
             let has_user_words = !user_candidates.is_empty() || !user_completions.is_empty();
@@ -382,7 +374,6 @@ impl Session {
                 collected = filter.apply(collected);
             }
         }
-        mark!("user_merge");
         if self
             .engine
             .schema()
@@ -394,7 +385,6 @@ impl Session {
             let preceding = self.last_committed.clone().unwrap_or_default();
             collected = rerank_contextual(collected, grammar, &preceding);
         }
-        mark!("misc");
         if self.charset_filter && !self.engine.context().get_option("extended_charset") {
             collected = gears::charset_filter::filter_candidates(collected);
         }
@@ -447,33 +437,34 @@ impl Session {
                     .collect();
             }
         }
-        mark!("filters");
-        // 只有方案声明 `uniquifier` 时才合并同文本候选。
         let mut filtered = engine::translation::FifoTranslation::new();
-        let unique = if self.uniquifier {
-            engine::candidate::uniquify_candidates(collected)
-        } else {
-            collected
-        };
-        for candidate in unique {
+        for candidate in collected {
             filtered.append(candidate);
         }
-        mark!("uniquify");
         if filtered.size() > 0 || !self.lua_filters.is_empty() {
-            let mut translation: Box<dyn Translation> = Box::new(filtered);
+            // 去重同 C++ 挂在 Menu 上的懒过滤：菜单拉多少就检查多少，
+            // 深处重复不会把首页候选包成 uniquified。
+            let mut translation: Box<dyn Translation> = if self.uniquifier {
+                Box::new(engine::translation::UniquifiedTranslation::new(Box::new(
+                    filtered,
+                )))
+            } else {
+                Box::new(filtered)
+            };
             for filter in &mut self.lua_filters {
                 translation =
                     filter.apply_lazy_with_segments(translation, input, segmentation.segments());
             }
+            // 同 C++ 菜单逐次翻译重建：先清旧候选，否则 add_translation
+            // 会在复用的 context 菜单上累积出重复候选。
+            self.engine.context_mut().clear_menu();
             let menu = self.engine.context_mut().ensure_menu();
             menu.add_translation(translation);
-            mark!("lua_filters");
             // 菜单惰性拉取：先备好当前页，翻页时再继续推进过滤链。
             self.engine
                 .context_mut()
                 .ensure_menu()
                 .prepare(self.page_size);
-            mark!("prepare_menu");
             // 过滤后没有候选就把空菜单清掉：留着它会让 `has_menu` 条件恒真，
             // 数字/减号这类「有候选才生效」的 key_binder 绑定会把按键吞掉。
             if self
@@ -484,27 +475,6 @@ impl Session {
             {
                 self.engine.context_mut().clear_menu();
             }
-        }
-        if prof_on {
-            let total = prof_started.elapsed();
-            let mut parts = Vec::new();
-            let mut prev = std::time::Duration::ZERO;
-            for (label, at) in &prof_marks {
-                parts.push(format!(
-                    "{label}={:.3}ms",
-                    (at.saturating_sub(prev)).as_secs_f64() * 1000.0
-                ));
-                prev = *at;
-            }
-            eprintln!(
-                "[profile] input={input:?} total={:.3}ms 候选={} {}",
-                total.as_secs_f64() * 1000.0,
-                self.engine
-                    .context()
-                    .menu()
-                    .map_or(0, |menu| menu.candidate_count()),
-                parts.join(" ")
-            );
         }
     }
 
@@ -528,6 +498,9 @@ impl Session {
             let code = self.engine.context_mut().take_pending_commit_code();
             self.learn_selected_entry(&text, code.as_deref(), &commit_type);
             self.commit_text_typed(&text, &commit_type);
+            // C++：select 信号嵌套 engine OnSelect → Commit(commit)+Clear(update)，
+            // select 通知最后才到 oracle。
+            self.engine.context_mut().notify_select();
             if let Some(remainder) = remainder.filter(|input| !input.is_empty()) {
                 self.set_input(&remainder);
             }
@@ -550,6 +523,25 @@ impl Session {
             let _ = self.maybe_auto_select();
             return true;
         }
+        // 输入没变（标点同键换候选等）：引擎逐段翻译可能已产出段菜单，
+        // 同步给 context 菜单（保留处理器移动过的高亮）。
+        if self.engine.context().menu().is_none()
+            && self
+                .engine
+                .context()
+                .composition()
+                .segments()
+                .last()
+                .and_then(|segment| segment.menu.as_ref())
+                .is_some()
+        {
+            let highlighted = self.engine.context().highlighted_index();
+            self.sync_segment_menu();
+            if highlighted > 0 {
+                self.engine.context_mut().highlight(highlighted);
+            }
+            return accepted;
+        }
         // CapsLock/组件直接改 option 时同步 Session 的选项缓存。
         let ascii_mode = self.engine.context().get_option("ascii_mode");
         self.option_state
@@ -558,6 +550,60 @@ impl Session {
             self.on_unhandled_key(&key_event);
         }
         accepted
+    }
+
+    /// 把末段的段菜单同步到 context 菜单（整条翻译流原样搬运）。
+    fn sync_segment_menu(&mut self) {
+        let Some(translation) = Self::take_last_segment_translation(&self.engine) else {
+            return;
+        };
+        // 同 set_input 路径：context 菜单上懒去重。
+        let translation: Box<dyn Translation> = if self.uniquifier {
+            Box::new(engine::translation::UniquifiedTranslation::new(translation))
+        } else {
+            translation
+        };
+        let menu = self.engine.context_mut().ensure_menu();
+        menu.add_translation(translation);
+        menu.prepare(self.page_size);
+    }
+
+    /// 把末段的段菜单整条搬运为 Fifo 翻译流；没有段菜单时返回 `None`。
+    fn take_last_segment_translation(engine: &Engine) -> Option<Box<dyn Translation>> {
+        engine
+            .context()
+            .composition()
+            .segments()
+            .last()
+            .and_then(|segment| segment.menu.as_ref())
+            .and_then(|cell| {
+                let mut borrowed = cell.borrow_mut();
+                let mut fifo = engine::translation::FifoTranslation::new();
+                // has_more 已拉入菜单的候选在前。
+                for candidate in borrowed.take_candidates() {
+                    fifo.append(candidate);
+                }
+                let mut chain = borrowed.take_translations();
+                // 同 C++ 懒分页口径：合并补丁只在菜单真拉到深处才写回，
+                // 搬运流取引擎级 uniquifier 之下的源流，由消费菜单懒去重。
+                for link in chain.iter_mut() {
+                    if let Some(source) = link.take_uniquified_source() {
+                        *link = source;
+                    }
+                }
+                for mut link in chain {
+                    while let Some(candidate) = link.peek() {
+                        fifo.append(candidate);
+                        link.next();
+                    }
+                }
+                // 同 C++ `Menu::empty`：空菜单不搬运（兑底路径接管）。
+                if fifo.is_empty() {
+                    None
+                } else {
+                    Some(Box::new(fifo) as Box<dyn Translation>)
+                }
+            })
     }
 
     /// 处理 ChordComposer 等压入 Context 的合成键；对应
@@ -580,6 +626,8 @@ impl Session {
                     }
                     self.learn_selected_entry(&text, code.as_deref(), &commit_type);
                     self.commit_text_typed(&text, &commit_type);
+                    // 同主路径：select 通知最后到。
+                    self.engine.context_mut().notify_select();
                     continue;
                 }
                 let after = self.engine.context().input().to_string();

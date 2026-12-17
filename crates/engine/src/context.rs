@@ -271,6 +271,11 @@ impl Context {
         self.options.contains(option)
     }
 
+    /// 显式设置过的选项名集合（与 C++ `Context::options()` 同口径）。
+    pub fn option_names(&self) -> &BTreeSet<String> {
+        &self.options
+    }
+
     pub fn connect_unhandled_key(
         &mut self,
         callback: impl Fn(&Context, &KeyEvent) + Send + 'static,
@@ -300,9 +305,14 @@ impl Context {
     }
 
     pub fn set_input(&mut self, input: impl Into<String>) {
-        self.input = input.into();
-        self.caret_pos = self.input.chars().count();
-        self.notify_update();
+        let input = input.into();
+        // 同 C++ `PushInput`/`Clear` 口径：真正变化才通知；Session 重建时
+        // 回写同值不重复触发。
+        if input != self.input {
+            self.input = input;
+            self.caret_pos = self.input.chars().count();
+            self.notify_update();
+        }
     }
 
     pub fn input(&self) -> &str {
@@ -318,8 +328,9 @@ impl Context {
     }
 
     pub fn set_caret_pos(&mut self, caret_pos: usize) {
+        // C++ `Context::set_caret_pos` 不单独通知；caret 变化跟随
+        // push/pop/delete 的更新。
         self.caret_pos = caret_pos.min(self.input.chars().count());
-        self.notify_update();
     }
 
     pub fn highlighted_index(&self) -> usize {
@@ -533,8 +544,13 @@ impl Context {
     }
 
     pub(crate) fn set_composition(&mut self, composition: Segmentation) {
+        // C++ 侧组合由 Engine 原地改写，不发 update 通知。
         self.composition = composition;
-        self.notify_update();
+    }
+
+    /// 取出组合供 Engine 复用（保留已确认段与段上菜单）。
+    pub(crate) fn composition_inner(&mut self) -> Segmentation {
+        std::mem::take(&mut self.composition)
     }
 
     pub(crate) fn set_menu(&mut self, menu: Option<Menu>) {

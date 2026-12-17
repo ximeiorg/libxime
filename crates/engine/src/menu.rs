@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use crate::candidate::CandidatePtr;
-use crate::translation::{MergedTranslation, Translation};
+use crate::filter::Filter;
+use crate::translation::{MergedTranslation, Translation, UnionTranslation};
 
 /// 一页候选。
 #[derive(Clone, Default)]
@@ -14,10 +15,11 @@ pub struct Page {
     pub candidates: Vec<CandidatePtr>,
 }
 
-/// 候选菜单。
+/// 候选菜单：`result` 是 `merged → filter…` 链（同 C++ `result_`），
+/// filter 经 `add_filter` 懒挂入，直接写 `candidates`。
 pub struct Menu {
     candidates: Vec<CandidatePtr>,
-    merged: MergedTranslation,
+    result: Box<dyn Translation>,
 }
 
 impl Default for Menu {
@@ -28,35 +30,111 @@ impl Default for Menu {
 
 impl Menu {
     pub fn new() -> Self {
-        let merged = MergedTranslation::new(Arc::new(Vec::new()));
         Self {
             candidates: Vec::new(),
-            merged,
+            result: Box::new(MergedTranslation::new(Arc::new(Vec::new()))),
         }
     }
 
+    /// 同 C++ `Menu::AddTranslation`：进最内层 merged 流。
     pub fn add_translation(&mut self, translation: Box<dyn Translation>) {
-        self.merged.add(translation);
+        if let Some(merged) = self
+            .result
+            .as_mut()
+            .as_any_mut()
+            .and_then(|any| any.downcast_mut::<MergedTranslation>())
+        {
+            merged.add(translation);
+        } else {
+            // AddFilter 之后才 AddTranslation（C++ 仍进 merged_）：链下不去，
+            // 用 union 流把整条链和新流包在一起，语义等价。
+            let current = std::mem::replace(&mut self.result, Box::new(UnionTranslation::new()));
+            let mut union = UnionTranslation::new();
+            union.add(current);
+            union.add(translation);
+            self.result = Box::new(union);
+        }
     }
 
-    /// 预先取出 `requested` 个候选；返回当前候选数。
+    /// 同 C++ `Menu::AddFilter`：filter 包住最外层流，候选原地写回。
+    pub fn add_filter(&mut self, filter: &mut dyn Filter, input: &str) {
+        let current = std::mem::replace(&mut self.result, Box::new(UnionTranslation::new()));
+        self.result = filter.apply_with_input(current, &mut self.candidates, input);
+    }
+
+    /// 取出菜单内全部翻译流（搬运链整体转移用）。
+    ///
+    /// 剥掉懒去重层后：最内层是 merged 则取子流（惰性搬运）；
+    /// 否则（T9 等叶子流）交还整条链，消费方 peek/next 排干。
+    /// `prepare` 逐个 peek+next，已拉前缀不会重复供给。
+    pub fn take_translations(&mut self) -> Vec<Box<dyn Translation>> {
+        let mut current = std::mem::replace(&mut self.result, Box::new(UnionTranslation::new()));
+        while let Some(source) = current.take_uniquified_source() {
+            current = source;
+        }
+        if current
+            .as_any_mut()
+            .and_then(|any| any.downcast_mut::<MergedTranslation>())
+            .is_some()
+        {
+            current.take_translations()
+        } else {
+            vec![current]
+        }
+    }
+
+    /// 取出已拉入菜单的候选（搬运整体转移用）。
+    pub fn take_candidates(&mut self) -> Vec<CandidatePtr> {
+        std::mem::take(&mut self.candidates)
+    }
+
+    /// 同 C++ `Menu::Prepare`：逐个 Peek 入槽再 Next。
     pub fn prepare(&mut self, requested: usize) -> usize {
-        while self.candidates.len() < requested && !self.merged.exhausted() {
-            let before = self.candidates.len();
-            // 一次批量请求，整条过滤链每层只跨一次解释器。
-            self.merged.pull(&mut self.candidates, requested - before);
-            if self.candidates.len() == before {
-                break;
+        while self.candidates.len() < requested && !self.result.exhausted() {
+            if let Some(candidate) = self.result.peek() {
+                self.candidates.push(candidate);
+            }
+            self.result.next();
+        }
+        self.apply_replacements();
+        self.candidates.len()
+    }
+
+    /// 同 C++ `Uniquify` 对 `candidates_` 的原地替换：菜单写回合并补丁。
+    fn apply_replacements(&mut self) {
+        let drained: Vec<(usize, CandidatePtr)> = self.result.take_replacements();
+        for (index, candidate) in drained {
+            if index < self.candidates.len() {
+                self.candidates[index] = candidate;
             }
         }
-        self.candidates.len()
+    }
+
+    /// 探测菜单是否还有候选（拉一个确认，不整页预取）。
+    pub fn has_more(&mut self) -> bool {
+        if self.candidates.is_empty() && !self.result.exhausted() {
+            self.prepare(1);
+        }
+        !self.candidates.is_empty() || !self.result.exhausted()
+    }
+
+    /// 把 merged 剩余候选全部备好（同 C++ `Menu::Prepare` 的整页语义）。
+    pub fn prepare_all(&mut self) -> usize {
+        let before = self.candidates.len();
+        self.prepare(usize::MAX);
+        self.candidates.len() - before
+    }
+
+    /// 只拉一个候选确认菜单非空（同 C++ `Menu::CreatePage` 前的探测）。
+    pub fn prepare_one(&mut self) -> bool {
+        self.prepare(1) > 0
     }
 
     pub fn create_page(&mut self, page_size: usize, page_no: usize) -> Option<Page> {
         let start_pos = page_size.checked_mul(page_no)?;
         let mut end_pos = start_pos.checked_add(page_size)?;
         if end_pos > self.candidates.len() {
-            if self.merged.exhausted() {
+            if self.result.exhausted() {
                 end_pos = self.candidates.len();
             } else {
                 end_pos = self.prepare(end_pos);
@@ -66,7 +144,7 @@ impl Menu {
             }
             end_pos = (start_pos + page_size).min(end_pos);
         }
-        let is_last_page = self.merged.exhausted() && end_pos == self.candidates.len();
+        let is_last_page = self.result.exhausted() && end_pos == self.candidates.len();
         Some(Page {
             page_size,
             page_no,
@@ -101,6 +179,6 @@ impl Menu {
     }
 
     pub fn empty(&self) -> bool {
-        self.candidates.is_empty() && self.merged.exhausted()
+        self.candidates.is_empty() && self.result.exhausted()
     }
 }

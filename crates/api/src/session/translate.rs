@@ -37,7 +37,7 @@ impl Session {
         segmentation
     }
 
-    pub(crate) fn sentence_candidate(&self, input: &str) -> Option<(String, f64)> {
+    pub(crate) fn sentence_candidate(&self, input: &str) -> Option<(String, f64, String)> {
         if self.dictionaries.is_empty() || input.len() < 2 {
             return None;
         }
@@ -104,7 +104,55 @@ impl Session {
         if sentence.word_lengths.len() <= 1 {
             return None;
         }
-        (!sentence.text.is_empty()).then_some((sentence.text, sentence.weight))
+        if sentence.text.is_empty() {
+            return None;
+        }
+        let preedit = self.sentence_preedit(input, &graph, &sentence.word_lengths);
+        (!sentence.text.is_empty()).then_some((sentence.text, sentence.weight, preedit))
+    }
+
+    /// 同 C++ `GetPreeditString`：沿图路径切音节切片，音节间补分隔符。
+    fn sentence_preedit(
+        &self,
+        input: &str,
+        graph: &engine::syllable::SyllableGraph,
+        lengths: &[usize],
+    ) -> String {
+        let delimiter = self
+            .engine
+            .schema()
+            .config()
+            .get_string("speller/delimiter")
+            .unwrap_or_default()
+            .chars()
+            .next()
+            .unwrap_or(' ');
+        let rules = dict::translator::parse_format_list(
+            self.engine.schema().config(),
+            "translator/preedit_format",
+        );
+        let mut out = String::new();
+        let mut pos = 0usize;
+        let mut first = true;
+        for &len in lengths {
+            let span_end = (pos + len).min(input.len());
+            while pos < span_end {
+                let Some(edges) = graph.edges.get(&pos) else {
+                    break;
+                };
+                let Some((next, _)) = edges.iter().rev().find(|&(end, _)| *end <= span_end) else {
+                    break;
+                };
+                if !first {
+                    out.push(delimiter);
+                }
+                out.push_str(&input[pos..*next]);
+                first = false;
+                pos = *next;
+            }
+            pos = span_end;
+        }
+        dict::translator::apply_format(&rules, &out)
     }
 
     /// 造句时附带的前缀词条：编码是输入的真前缀，按从长到短排列。
@@ -304,6 +352,28 @@ impl Session {
                 .filter(|candidate| candidate.genuine_type() == "punct")
                 .map(|candidate| candidate.text().to_string())
         };
+        // 末段选中项：以 context 菜单为准（句候选在会话层拼装，只进
+        // context 菜单，段菜单是裸脚本流）；循环内不再借 context。
+        let highlighted = self.engine.context().highlighted_index();
+        let context_selected = if self
+            .engine
+            .context()
+            .composition()
+            .segments()
+            .last()
+            .is_some_and(|segment| !segment.has_tag("phony"))
+        {
+            self.engine.context_mut().menu_mut().and_then(|menu| {
+                let index = if highlighted < menu.candidate_count() {
+                    highlighted
+                } else {
+                    0
+                };
+                menu.get_candidate_at(index)
+            })
+        } else {
+            None
+        };
         let composition = self.engine.context().composition();
         let segments = composition.segments();
         if segments.is_empty() {
@@ -313,11 +383,15 @@ impl Session {
         let mut end = 0usize;
         for (index, segment) in segments.iter().enumerate() {
             let last = index + 1 == segments.len();
-            let selected = segment.menu.as_ref().and_then(|menu| {
-                menu.try_borrow_mut()
-                    .ok()
-                    .and_then(|mut menu| menu.get_candidate_at(segment.selected_index))
-            });
+            let selected = if last {
+                context_selected.clone()
+            } else {
+                segment.menu.as_ref().and_then(|menu| {
+                    menu.try_borrow_mut()
+                        .ok()
+                        .and_then(|mut menu| menu.get_candidate_at(segment.selected_index))
+                })
+            };
             let segment_end = selected
                 .as_ref()
                 .map_or(segment.end, |candidate| candidate.end());
@@ -419,7 +493,15 @@ impl Session {
         let started = std::time::Instant::now();
         let _timing = std::env::var("XIME_DICT_TIMING").ok().map(|_| ());
         let table = artifact_path(data_dir, &format!("{name}.table.bin"));
-        let prism = artifact_path(data_dir, &format!("{name}.prism.bin"));
+        // 同 C++ DictionaryComponent：prism 优先取 `translator/prism`，
+        // 缺失时回退词典名（如 t9_pinyin 方案覆盖成数字 prism）。
+        let prism_name = self
+            .engine
+            .schema()
+            .config()
+            .get_string("translator/prism")
+            .unwrap_or_else(|| name.to_string());
+        let prism = artifact_path(data_dir, &format!("{prism_name}.prism.bin"));
         // 扩展包只提供额外的码表，prism 仍用主表的。
         let packs: Vec<std::path::PathBuf> = self
             .pack_names()

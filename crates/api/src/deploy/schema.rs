@@ -58,9 +58,17 @@ impl XimeApi {
             session.engine.context_mut().clear_unhandled_key_notifier();
             session.switch_schema(schema_id);
             session.schema_list = schema_list.clone();
-            // 切换 schema 会重建 Engine/Context，选项回到默认关闭。
+            // 切换 schema 会重建 Engine/Context，选项回到默认关闭；
+            // `_auto_commit` 由 Editor 构造时重新写入（同 C++）。
             session.engine.context_mut().clear_options();
+            session
+                .engine
+                .context_mut()
+                .set_option("_auto_commit", true);
             session.option_state.clear();
+            session
+                .option_state
+                .insert("_auto_commit".to_string(), true);
             if let Some(config) = loaded {
                 let filters = config.get_list("engine/filters");
                 session.t9_filter = filters.is_some_and(|list| {
@@ -428,6 +436,73 @@ impl XimeApi {
                         }),
                     );
                 }
+                // 引擎级脚本/码表翻译器：`TranslateSegments` 逐段建菜单需要它
+                // （Session 侧 `self.translators` 是影子管线，引擎看不到）。
+                // 注册名跟随 schema 列表里出现的每个规范名：列表可能混排
+                // t9_date_translator 等条目，只注册首个名字会漏掉 script_translator。
+                let translator_names: Vec<String> = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/translators")
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|item| {
+                                item.as_value()
+                                    .and_then(|value| value.as_str())
+                                    .map(str::to_string)
+                            })
+                            .filter(|name| {
+                                name == "script_translator" || name == "table_translator"
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !translator_names.is_empty()
+                    && let (Some(dir), Some(dict_name)) =
+                        (data_dir.as_deref(), user_dict_name.as_deref())
+                {
+                    let table = artifact_path(dir, &format!("{dict_name}.table.bin"));
+                    // 同 C++ DictionaryComponent：prism 优先取 `translator/prism`。
+                    let prism_name = session
+                        .engine
+                        .schema()
+                        .config()
+                        .get_string("translator/prism")
+                        .unwrap_or_else(|| dict_name.to_string());
+                    let prism = artifact_path(dir, &format!("{prism_name}.prism.bin"));
+                    let packs: Vec<std::path::PathBuf> = session
+                        .pack_names()
+                        .iter()
+                        .map(|pack| artifact_path(dir, &format!("{pack}.table.bin")))
+                        .filter(|path| path.is_file())
+                        .collect();
+                    let table_mode = session.table_translator;
+                    let translator_config = session.engine.schema().config().clone();
+                    let factory = std::sync::Arc::new(move || {
+                        let opened = if table_mode {
+                            dict::translator::ScriptTranslator::open_table_with_packs(
+                                &table, &prism, &packs,
+                            )
+                        } else {
+                            dict::translator::ScriptTranslator::open_with_packs(
+                                &table, &prism, &packs,
+                            )
+                        };
+                        let mut translator = match opened {
+                            Ok(translator) => translator,
+                            Err(_) => {
+                                return Box::new(engine::translator::EchoTranslator)
+                                    as Box<dyn engine::translator::Translator>;
+                            }
+                        };
+                        translator.configure(&translator_config);
+                        Box::new(translator) as Box<dyn engine::translator::Translator>
+                    });
+                    for name in translator_names {
+                        session.engine.register_translator(name, factory.clone());
+                    }
+                }
                 let lua_segmentors: Vec<String> = segmentor_names
                     .into_iter()
                     .filter(|name| name.starts_with("lua_segmentor@"))
@@ -546,6 +621,62 @@ impl XimeApi {
                 session.single_char_filter =
                     filter_names.iter().any(|name| name == "single_char_filter");
                 session.uniquifier = filter_names.iter().any(|name| name == "uniquifier");
+                // 引擎级 uniquifier：同 C++ engine/filters，段菜单链上懒去重。
+                if session.uniquifier {
+                    session.engine.register_filter(
+                        "uniquifier",
+                        std::sync::Arc::new(|| {
+                            Box::new(engine::filter::UniquifierFilter)
+                                as Box<dyn engine::filter::Filter>
+                        }),
+                    );
+                }
+                // 引擎级 t9_filter：同 C++ engine/filters 里的 T9Translation，
+                // 段菜单路径也要带 't9 类型后缀与 preedit 转换。
+                if filter_names.iter().any(|name| name == "t9_filter") {
+                    let schema_config = session.engine.schema().config();
+                    let display_original = schema_config
+                        .get_bool("t9/isDisplayOriginalPreedit")
+                        .unwrap_or(false);
+                    // 同 C++ `T9Filter` ctor：拼音九键（engine/translators 含
+                    // script_translator）默认开启首音节单字提权，插入点第 5 个候选。
+                    let has_script_translator = schema_config
+                        .get_list("engine/translators")
+                        .is_some_and(|translators| {
+                            translators.iter().any(|item| {
+                                item.as_value()
+                                    .and_then(|value| value.as_str())
+                                    .is_some_and(|name| name == "script_translator")
+                            })
+                        });
+                    let promote_after = schema_config
+                        .get_int("t9/single_char_promote_after")
+                        .map(|value| value.max(0) as usize)
+                        .unwrap_or(if has_script_translator { 5 } else { 0 });
+                    // 同 C++：`single_char_promote_max` 未配置时默认提权约一页
+                    // （menu/page_size，回退 10）；0 = 不限。
+                    let promote_max = schema_config
+                        .get_int("t9/single_char_promote_max")
+                        .map(|value| value.max(0) as usize)
+                        .unwrap_or_else(|| {
+                            let page_size = schema_config.get_int("menu/page_size").unwrap_or(5);
+                            if page_size > 0 {
+                                page_size as usize
+                            } else {
+                                10
+                            }
+                        });
+                    session.engine.register_filter(
+                        "t9_filter",
+                        std::sync::Arc::new(move || {
+                            Box::new(plugin_t9::filter_component::T9EngineFilter::new(
+                                display_original,
+                                promote_after,
+                                promote_max,
+                            )) as Box<dyn engine::filter::Filter>
+                        }),
+                    );
+                }
                 for name in filter_names {
                     if let Some(option) = name.strip_prefix("simplifier@") {
                         let key = format!("{option}/opencc_config");

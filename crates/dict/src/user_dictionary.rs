@@ -39,6 +39,8 @@ pub struct DictEntry {
     pub custom_code: String,
     pub quality_len: f64,
     pub remaining_code_length: usize,
+    /// 同 C++ `DictEntry::comment`：补全时合成 `~` + 剩余码。
+    pub comment: String,
 }
 
 #[derive(Clone, Debug)]
