@@ -1115,16 +1115,29 @@ impl engine::translator::Translator for PunctTranslator {
             .iter()
             .rev()
             .find(|segment| segment.has_tag("punct"))?;
-        let key = input.get(segment.start..segment.end)?;
+        // `translate_segments` 传入的是段文本（绝对 start 不一定从 0 起），
+        // `install_context_menu_fallback` 传入的是完整输入；两种口径都要能取到段文本。
+        let key = input
+            .get(segment.start..segment.end)
+            .filter(|text| !text.is_empty())
+            .unwrap_or(input);
         let item = punct_definition_in(&self.shapes, shape, key)?;
         let values = punct_values(item);
         if values.is_empty() {
             return None;
         }
+        // 同 librime `CreatePunctCandidate`：单键段带全/半角提示与 preedit。
+        let one_key = segment.end.saturating_sub(segment.start) == 1;
         let mut translation = engine::translation::FifoTranslation::new();
         for value in values {
-            let candidate =
-                engine::candidate::SimpleCandidate::new("punct", segment.start, segment.end, value);
+            let candidate = engine::candidate::SimpleCandidate::new(
+                "punct",
+                segment.start,
+                segment.end,
+                value.clone(),
+            )
+            .with_comment(punct_comment(&value))
+            .with_preedit(if one_key { value } else { String::new() });
             translation.append(std::sync::Arc::new(candidate));
         }
         Some(Box::new(translation))
@@ -1221,6 +1234,56 @@ fn composition_prefix(context: &mut Context, config: &Config, shape: &str) -> St
     }
     text.push_str(&input[end..]);
     text
+}
+
+/// 对齐 librime `CreatePunctCandidate` 的 comment：按候选字符判定全/半角。
+fn punct_comment(punct: &str) -> String {
+    let half_shape = "〔半角〕";
+    let full_shape = "〔全角〕";
+    let mut is_half = false;
+    let mut is_full = false;
+    let mut chars = punct.chars();
+    if let Some(ch) = chars.next()
+        && chars.next().is_none()
+    {
+        // length == 1 unicode character
+        let cp = ch as u32;
+        let is_ascii = (0x20..0x7f).contains(&cp);
+        let is_ideographic_space = cp == 0x3000;
+        let is_full_shape_ascii = (0xFF01..=0xFF5E).contains(&cp);
+        let is_kana = (0x30A1..=0x30FC).contains(&cp)
+            || matches!(cp, 0x3001 | 0x3002 | 0x300C | 0x300D | 0x309B | 0x309C);
+        let is_half_shape_kana = (0xFF61..=0xFF9F).contains(&cp);
+        let is_hangul = (0x3131..=0x3164).contains(&cp);
+        let is_half_shape_hangul = (0xFFA0..=0xFFDC).contains(&cp);
+        let is_full_shape_narrow_symbol =
+            cp == 0xFF5F || cp == 0xFF60 || (0xFFE0..=0xFFE6).contains(&cp);
+        let is_narrow_symbol = matches!(
+            cp,
+            0x00A2 | 0x00A3 | 0x00A5 | 0x00A6 | 0x00AC | 0x00AF | 0x2985 | 0x2986
+        );
+        let is_half_shape_wide_symbol = (0xFFE8..=0xFFEE).contains(&cp);
+        let is_wide_symbol =
+            (0x2190..=0x2193).contains(&cp) || matches!(cp, 0x2502 | 0x25A0 | 0x25CB);
+        is_half = is_ascii
+            || is_half_shape_kana
+            || is_half_shape_hangul
+            || is_narrow_symbol
+            || is_half_shape_wide_symbol;
+        is_full = is_ideographic_space
+            || is_full_shape_ascii
+            || is_kana
+            || is_hangul
+            || is_full_shape_narrow_symbol
+            || is_wide_symbol;
+    }
+    if is_half {
+        half_shape.to_string()
+    } else if is_full {
+        full_shape.to_string()
+    } else {
+        String::new()
+    }
 }
 
 fn punct_values(item: &ConfigItem) -> Vec<String> {

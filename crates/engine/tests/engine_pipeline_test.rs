@@ -80,3 +80,40 @@ fn rejected_key_without_post_processor_notifies_unhandled() {
     assert!(!engine.process_key(&KeyEvent::new('a' as u32, 0)));
     assert_eq!(seen.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn explicit_engine_section_disables_default_chain() {
+    // 同 C++ `InitializeComponents`：方案声明了 engine 段但没声明 processors
+    // 时是空链，不能再注入标准处理器。
+    let mut engine = Engine::create();
+    {
+        let config = engine.schema_mut().config_mut();
+        let mut segmentors = ConfigList::new();
+        segmentors.push(ConfigValue::String("abc_segmentor".to_string()));
+        config.set_item("engine/segmentors", ConfigItem::List(segmentors));
+    }
+    let counter = Arc::new(AtomicUsize::new(0));
+    let seen = counter.clone();
+    engine.register_processor(
+        "speller",
+        Arc::new(move || Box::new(Acceptor(seen.clone()))),
+    );
+    engine.apply_schema();
+    assert!(!engine.process_key(&KeyEvent::new('a' as u32, 0)));
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+    assert!(engine.context().input().is_empty());
+}
+
+#[test]
+fn schemaless_engine_uses_default_chain() {
+    let mut engine = Engine::create();
+    let counter = Arc::new(AtomicUsize::new(0));
+    let seen = counter.clone();
+    engine.register_processor(
+        "speller",
+        Arc::new(move || Box::new(Acceptor(seen.clone()))),
+    );
+    engine.apply_schema();
+    assert!(engine.process_key(&KeyEvent::new('a' as u32, 0)));
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+}

@@ -3,6 +3,7 @@
 //! 脚本翻译器的查询核心；尚未实现拼写提示、用户词典、
 //! 多词典合并等完整行为。
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -39,6 +40,16 @@ pub struct ScriptTranslator {
     max_homographs: usize,
     preedit_format: Vec<(Regex, String)>,
     comment_format: Vec<(Regex, String)>,
+    /// C++ `TranslatorOptions::blacklist_`（来自 `{namespace}/dictionary_exclude`）。
+    blacklist: HashSet<String>,
+    /// C++ `TranslatorOptions::contextual_suggestions_`。
+    contextual_suggestions: bool,
+    /// C++ `TranslatorOptions::max_sentences_`（clamp 到 1..=100）。
+    max_sentences: i64,
+    /// C++ `TranslatorOptions::sentence_cutoff_threshold_`。
+    sentence_cutoff_threshold: f64,
+    /// 创建实例的 namespace（无 `@` 时为 `translator`），仅用于自省/测试。
+    name_space: String,
 }
 
 /// 读取 `xform/pattern/replacement/` 形式的格式化规则列表。
@@ -104,6 +115,11 @@ impl ScriptTranslator {
             max_homographs: 0,
             preedit_format: Vec::new(),
             comment_format: Vec::new(),
+            blacklist: HashSet::new(),
+            contextual_suggestions: false,
+            max_sentences: 1,
+            sentence_cutoff_threshold: 0.1,
+            name_space: "translator".to_string(),
         })
     }
 
@@ -126,52 +142,66 @@ impl ScriptTranslator {
         self.table_mode
     }
 
-    /// 读取 `translator/...` 配置，与 Script/TableTranslator 构造函数一致。
+    /// 读取默认 `translator/...` 配置（无 `@` 的 prescription，namespace 为
+    /// `translator`）。与 Script/TableTranslator 构造函数一致。
     pub fn configure(&mut self, config: &Config) {
-        let get_int = |key: &str, default: i64| {
-            config
-                .get_int(&format!("translator/{key}"))
-                .unwrap_or(default)
-        };
-        self.initial_quality = config
-            .get_double("translator/initial_quality")
-            .unwrap_or(0.0);
-        self.enable_completion = config
-            .get_bool("translator/enable_completion")
-            .unwrap_or(true);
-        self.strict_spelling = config
-            .get_bool("translator/strict_spelling")
-            .unwrap_or(false);
+        self.configure_with_namespace(config, "translator");
+    }
+
+    /// 按 C++ `TranslatorOptions(Ticket)` 口径读取 `{namespace}/...` 配置。
+    ///
+    /// 无 `@` 的 prescription 由 C++ `Ticket` 映射到组件类型 `translator`，
+    /// 因此本方法与 [`Self::configure`] 行为一致；`translator@foo` 则读
+    /// `foo/*`，实现每个实例独立配置。
+    pub fn configure_with_namespace(&mut self, config: &Config, namespace: &str) {
+        self.name_space = namespace.to_string();
+        let key = |field: &str| format!("{namespace}/{field}");
+        let get_int = |field: &str, default: i64| config.get_int(&key(field)).unwrap_or(default);
+        self.initial_quality = config.get_double(&key("initial_quality")).unwrap_or(0.0);
+        self.enable_completion = config.get_bool(&key("enable_completion")).unwrap_or(true);
+        self.strict_spelling = config.get_bool(&key("strict_spelling")).unwrap_or(false);
         self.max_homophones = get_int("max_homophones", 1).max(1) as usize;
         self.spelling_hints = get_int("spelling_hints", 0).max(0) as usize;
         self.always_show_comments = config
-            .get_bool("translator/always_show_comments")
+            .get_bool(&key("always_show_comments"))
             .unwrap_or(false);
-        self.enable_user_dict = config
-            .get_bool("translator/enable_user_dict")
-            .unwrap_or(true);
-        if let Some(delimiters) = config.get_string("speller/delimiter") {
+        self.enable_user_dict = config.get_bool(&key("enable_user_dict")).unwrap_or(true);
+        // C++ TranslatorOptions：先读 `{ns}/delimiter`，回退 `speller/delimiter`。
+        if let Some(delimiters) = config
+            .get_string(&key("delimiter"))
+            .or_else(|| config.get_string("speller/delimiter"))
+        {
             self.delimiters = delimiters;
         }
-        self.tags = vec!["abc".to_string()];
-        if let Some(tags) = config.get_list("translator/tags") {
-            let configured: Vec<String> = tags
-                .iter()
-                .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
-                .collect();
-            if !configured.is_empty() {
-                self.tags = configured;
+        // C++ TranslatorOptions：有 `tag` 则替换首个并理解 `tags` 为附加；
+        // 否则清空默认 tags 再由 `tags` 完整覆盖；仍为空则回落 `abc`。
+        let mut tags: Vec<String> = Vec::new();
+        if let Some(tag) = config.get_string(&key("tag")) {
+            tags.push(tag);
+        }
+        if let Some(list) = config.get_list(&key("tags")) {
+            for item in list.iter() {
+                if let Some(value) = item.as_value().and_then(|value| value.as_str()) {
+                    tags.push(value.to_string());
+                }
             }
         }
+        self.tags = if tags.is_empty() {
+            vec!["abc".to_string()]
+        } else {
+            tags
+        };
         self.max_phrase_length = get_int("max_phrase_length", 0).max(0) as usize;
-        self.preedit_format = parse_format_list(config, "translator/preedit_format");
-        self.comment_format = parse_format_list(config, "translator/comment_format");
-        self.max_homographs = config
-            .get_int("table_translator/max_homographs")
-            .unwrap_or(0)
-            .max(0) as usize;
+        self.preedit_format = parse_format_list(config, &key("preedit_format"));
+        self.comment_format = parse_format_list(config, &key("comment_format"));
+        let homographs_key = if namespace == "translator" {
+            "table_translator/max_homographs".to_string()
+        } else {
+            format!("{namespace}/max_homographs")
+        };
+        self.max_homographs = config.get_int(&homographs_key).unwrap_or(0).max(0) as usize;
         self.disable_user_dict_patterns.clear();
-        if let Some(patterns) = config.get_list("translator/disable_user_dict_for_patterns") {
+        if let Some(patterns) = config.get_list(&key("disable_user_dict_for_patterns")) {
             for item in patterns.iter() {
                 if let Some(pattern) = item.as_value().and_then(|value| value.as_str())
                     && let Ok(pattern) = Regex::new(pattern)
@@ -180,6 +210,50 @@ impl ScriptTranslator {
                 }
             }
         }
+        // TranslatorCommons 全字段。
+        self.contextual_suggestions = config
+            .get_bool(&key("contextual_suggestions"))
+            .unwrap_or(false);
+        self.max_sentences = config
+            .get_int(&key("max_sentences"))
+            .unwrap_or(1)
+            .clamp(1, 100);
+        self.sentence_cutoff_threshold = config
+            .get_double(&key("sentence_cutoff_threshold"))
+            .unwrap_or(0.1);
+        self.blacklist.clear();
+        if let Some(list) = config.get_list(&key("dictionary_exclude")) {
+            for item in list.iter() {
+                if let Some(word) = item.as_value().and_then(|value| value.as_str()) {
+                    self.blacklist.insert(word.to_string());
+                }
+            }
+        }
+    }
+
+    /// 创建实例的 namespace（无 `@` 时为 `translator`）。
+    pub fn name_space(&self) -> &str {
+        &self.name_space
+    }
+
+    pub fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
+    pub fn blacklist(&self) -> &HashSet<String> {
+        &self.blacklist
+    }
+
+    pub fn contextual_suggestions(&self) -> bool {
+        self.contextual_suggestions
+    }
+
+    pub fn max_sentences(&self) -> i64 {
+        self.max_sentences
+    }
+
+    pub fn sentence_cutoff_threshold(&self) -> f64 {
+        self.sentence_cutoff_threshold
     }
 
     pub fn user_dict_disabled_for(&self, input: &str) -> bool {
@@ -232,6 +306,7 @@ impl ScriptTranslator {
                 max_homographs: self.max_homographs,
                 initial_quality: self.initial_quality,
                 comment_format: self.comment_format.clone(),
+                blacklist: self.blacklist.clone(),
                 cache: std::collections::VecDeque::new(),
             },
         ))))
@@ -254,6 +329,7 @@ struct TableEntryTranslation {
     max_homographs: usize,
     initial_quality: f64,
     comment_format: Vec<(Regex, String)>,
+    blacklist: HashSet<String>,
     cache: std::collections::VecDeque<CandidatePtr>,
 }
 
@@ -288,6 +364,10 @@ impl TableEntryTranslation {
             }
             if self.max_homographs > 0 && self.emitted >= self.max_homographs {
                 break;
+            }
+            // C++ `LookupWords(..., blacklist)`：被排除的词不进入候选。
+            if self.blacklist.contains(&entry.text) {
+                continue;
             }
             self.emitted += 1;
             let incomplete = entry.remaining_code_length > 0;
@@ -381,6 +461,10 @@ impl Translator for ScriptTranslator {
             // 不再按权重重排：顺序就是词典迭代顺序（同一音节内已按权重排好，
             // 跨码表时主表在前、扩展包在后），与参考实现一致。
             for entry in entries {
+                // C++ `Lookup(..., &blacklist)`：dictionary_exclude 的词被排除。
+                if self.blacklist.contains(&entry.text) {
+                    continue;
+                }
                 // 脚本翻译器：
                 //   quality = exp(weight) + initial_quality + quality_len / full_code_length
                 let quality = entry.weight.exp()

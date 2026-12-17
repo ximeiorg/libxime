@@ -4323,6 +4323,85 @@ translator:
 }
 
 #[test]
+fn t9_default_promotion_marks_duplicate_single_as_uniquified() {
+    // 同 C++ `T9Filter`：有 script_translator 时默认单字提权（插入点第 5），
+    // 窗口首项与头部末项重叠产生的重复「民」由 uniquifier 合并成 `uniquified`。
+    let dir = std::env::temp_dir().join(format!("xime-t9-uniq-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        r#"
+schema:
+  schema_id: xime
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - abc_segmentor
+  translators:
+    - script_translator
+  filters:
+    - t9_filter
+    - uniquifier
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba9876543210
+  initials: zyxwvutsrqponmlkjihgfedcba9876543210
+  delimiter: " '"
+  algebra:
+    - derive/[abc]/2/
+    - derive/[def]/3/
+    - derive/[hgi]/4/
+    - derive/[jkl]/5/
+    - derive/[omn]/6/
+    - derive/[pqrs]/7/
+    - derive/[tuv]/8/
+    - derive/[wxyz]/9/
+translator:
+  dictionary: test
+  spelling_hints: 100
+  always_show_comments: true
+menu:
+  page_size: 5
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: by_weight\n...\n你\tni\t100\n你好\tnihao\t80\n诺\tno\t80\n吗\tma\t70\n民\tmin\t60\n",
+    )
+    .unwrap();
+    let api = api::XimeApi::new();
+    assert!(
+        api.deploy_schema(dir.join("xime.schema.yaml"), &dir)
+            .unwrap()
+    );
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "6");
+    let context = api.get_context(id).unwrap();
+    let types = api.candidate_types(id).unwrap();
+    assert_eq!(context.candidates.first().map(String::as_str), Some("你"));
+    assert_eq!(
+        types.get(4).map(String::as_str),
+        Some("uniquified"),
+        "第 5 个候选应为重复单字合并后的 uniquified，候选={:?} 类型={:?}",
+        context.candidates,
+        types
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn t9_processor_accumulates_digits_and_supports_separator() {
     let dir = std::env::temp_dir().join(format!("xime-t9-processor-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -4364,6 +4443,15 @@ fn t9_date_translator_inserts_date_candidates() {
 schema:
   schema_id: xime
 engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
   translators:
     - t9_date_translator
 t9:
@@ -4440,6 +4528,51 @@ translator:
         .position(|text| text == "式")
         .expect("completion candidate");
     assert_eq!(types[completion], "completion");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn table_translator_does_not_insert_sentence_when_completion_exists() {
+    // 同 C++ `TableTranslator::Query`：只有在主翻译器没有候选时才回退造句。
+    let dir = std::env::temp_dir().join(format!("xime-table-sentence-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        r#"
+schema:
+  schema_id: xime
+engine:
+  translators:
+    - table_translator
+translator:
+  dictionary: test
+  enable_completion: true
+  enable_sentence: true
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t100\n好\thao\t90\n你好\tnihao\t80\n爱\tai\t70\n",
+    )
+    .unwrap();
+    let api = api::XimeApi::new();
+    assert!(
+        api.deploy_schema(dir.join("xime.schema.yaml"), &dir)
+            .unwrap()
+    );
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "nih");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.candidates.first().map(String::as_str), Some("你好"));
+    assert_eq!(context.composition, "nih");
+    let types = api.candidate_types(id).unwrap();
+    assert_eq!(types.first().map(String::as_str), Some("completion"));
+    assert!(!types.iter().any(|kind| kind == "sentence"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -4532,7 +4665,7 @@ fn speller_auto_selects_at_max_code_length() {
     // 只有 `table` 类候选会到最长码自动上屏；脚本翻译的 `phrase` 不在此列。
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nspeller:\n  auto_select: true\n  max_code_length: 2\nengine:\n  translators:\n    - table_translator\ntranslator:\n  dictionary: test\n",
+        "schema:\n  schema_id: xime\nspeller:\n  auto_select: true\n  max_code_length: 2\nengine:\n  processors:\n    - speller\n    - selector\n    - express_editor\n  translators:\n    - table_translator\ntranslator:\n  dictionary: test\n",
     )
     .unwrap();
     std::fs::write(
@@ -4756,7 +4889,7 @@ fn punctuator_alternates_consecutive_presses() {
     // （参考实现 `AlternatePunct`），候选顺序不变。
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - punct_segmentor\n  translators:\n    - punct_translator\npunctuator:\n  half_shape:\n    \",\": [\"，\", \"、\"]\n",
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - punctuator\n    - selector\n    - express_editor\n  segmentors:\n    - punct_segmentor\n  translators:\n    - punct_translator\npunctuator:\n  half_shape:\n    \",\": [\"，\", \"、\"]\n",
     )
     .unwrap();
     let mut api = api::XimeApi::new();
@@ -4788,7 +4921,7 @@ fn shifted_symbol_shows_punct_composition_and_commits_selection() {
     // 与候选窗；再按一次换选中项，空格上屏选中的符号。
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - punct_segmentor\n  translators:\n    - punct_translator\npunctuator:\n  half_shape:\n    \">\": [\"》\", \"〉\"]\n",
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - punctuator\n    - selector\n    - express_editor\n  segmentors:\n    - punct_segmentor\n  translators:\n    - punct_translator\npunctuator:\n  half_shape:\n    \">\": [\"》\", \"〉\"]\n",
     )
     .unwrap();
     let mut api = api::XimeApi::new();
@@ -4810,6 +4943,68 @@ fn shifted_symbol_shows_punct_composition_and_commits_selection() {
     // 空格上屏选中的那个。
     assert!(api.process_key(id, u32::from(b' '), 0));
     assert_eq!(api.get_context(id).unwrap().committed_text, "〉");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn punct_candidates_carry_full_shape_comment_and_preedit() {
+    let dir = std::env::temp_dir().join(format!("xime-punct-meta-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // 单段标点：C++ `CreatePunctCandidate` 给全角标点带 `〔全角〕` 提示，
+    // preedit 为候选本身（单键段），不是空串。
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - punctuator\n    - selector\n    - express_editor\n  segmentors:\n    - punct_segmentor\n  translators:\n    - punct_translator\npunctuator:\n  half_shape:\n    \",\": [\"，\", \"、\"]\n",
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    assert!(api.process_key(id, u32::from(b','), 0));
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.candidates, vec!["，".to_string(), "、".to_string()]);
+    assert_eq!(context.candidate_comments, vec!["〔全角〕", "〔全角〕"]);
+    assert_eq!(context.candidate_preedits, vec!["，", "、"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn punct_segment_after_phrase_keeps_selected_word_in_preedit() {
+    let dir = std::env::temp_dir().join(format!("xime-punct-preedit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - speller\n    - punctuator\n    - selector\n    - express_editor\n  segmentors:\n    - ascii_segmentor\n    - matcher\n    - abc_segmentor\n    - punct_segmentor\n    - fallback_segmentor\n  translators:\n    - punct_translator\n    - script_translator\n  filters:\n    - uniquifier\nspeller:\n  alphabet: zyxwvutsrqponmlkjihgfedcba\n  delimiter: \" '\"\ntranslator:\n  dictionary: test\n  enable_sentence: true\npunctuator:\n  half_shape:\n    \".\": [\"。\", \"．\"]\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: by_weight\n...\n你\tni\t100\n你好\tnihao\t80\n诺\tno\t80\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    // `ni` 选首候选 `你`，再输入 `.`：末段 punct 的候选进菜单，而非末段
+    // 的段菜单要持久保留 `你`，preedit 才是 `你。`（不是 `ni。`）。
+    assert!(api.process_key(id, u32::from(b'n'), 0));
+    assert!(api.process_key(id, u32::from(b'i'), 0));
+    assert!(api.process_key(id, u32::from(b'.'), 0));
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.preedit, "你。");
+    assert_eq!(context.candidates, vec!["。".to_string(), "．".to_string()]);
+    assert_eq!(context.candidate_comments, vec!["〔全角〕", "〔全角〕"]);
     let _ = std::fs::remove_dir_all(dir);
 }
 

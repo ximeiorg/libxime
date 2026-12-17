@@ -65,6 +65,44 @@ impl Candidate for T9PreeditCandidate {
     }
 }
 
+/// 首音节单字提权（同 C++ `T9Translation` 三相）：
+/// 头部流式供给 `promote_after` 个候选后，从最后一个头部候选起物化后缀窗口
+/// （上限 100），窗口内单字提升到窗口头部（至多 `promote_max` 个，0 = 不限），
+/// 其余按原序供给。窗口首项与头部末项重叠，重复项由下游 uniquifier 原地合并
+/// （同 C++ 菜单槽位的 `uniquified` 候选）。
+pub fn promote_single_chars_window(
+    mut candidates: Vec<CandidatePtr>,
+    promote_after: usize,
+    promote_max: usize,
+) -> Vec<CandidatePtr> {
+    if promote_after == 0 || candidates.len() < promote_after {
+        return candidates;
+    }
+    const SCAN_CAP: usize = 100;
+    let window_start = promote_after - 1;
+    let window_end = (window_start + SCAN_CAP).min(candidates.len());
+    // 同 C++ `T9Translation::IsPromotableSingle`：只提首音节（start==0）、
+    // 单字 Phrase；后缀里 start>0 的词条不参与，避免误造重复候选。
+    let flags: Vec<bool> = candidates[window_start..window_end]
+        .iter()
+        .map(|candidate| {
+            candidate.start() == 0
+                && candidate.text().chars().count() == 1
+                && candidate.genuine_type() != "completion"
+        })
+        .collect();
+    let order = crate::filter::build_single_char_promotion_order(&flags, 0, promote_max);
+    let mut out: Vec<CandidatePtr> = candidates[..promote_after].to_vec();
+    out.extend(
+        order
+            .into_iter()
+            .map(|index| candidates[window_start + index].clone()),
+    );
+    out.extend(candidates[window_end..].iter().cloned());
+    candidates = out;
+    candidates
+}
+
 /// 按 `t9/isDisplayOriginalPreedit` 转换一个候选；无需转换时原样返回。
 /// 引擎级 `t9_filter`：同 C++ `T9Translation`（engine/filters 链）——
 /// 逐候选转换 preedit + 单字提权，产出 FifoTranslation 供菜单惰性拉取。
@@ -109,33 +147,13 @@ impl engine::filter::Filter for T9EngineFilter {
                 *candidate = convert_candidate(candidate.clone(), false);
             }
         }
-        // 同 C++ `T9Filter::Apply`：单字提权仅对全数字输入启用。
-        let all_digits = !input.is_empty() && input.chars().all(|c| c.is_ascii_digit());
-        let promote_after = if all_digits { self.promote_after } else { 0 };
-        if promote_after > 0 && pulled.len() >= promote_after {
-            // 同 C++ `T9Translation` 三相：头部流式供给 promote_after 个候选后，
-            // 从最后一个头部候选起物化后缀窗口（上限 100），窗口内单字提升到
-            // 窗口头部（至多 promote_max 个，0 = 不限），其余按原序供给。
-            // 窗口首项与头部末项重叠，重复项由下游 uniquifier 原地合并
-            // （同 C++ 菜单槽位的 `uniquified` 候选）。
-            const SCAN_CAP: usize = 100;
-            let window_start = promote_after - 1;
-            let window_end = (window_start + SCAN_CAP).min(pulled.len());
-            let flags: Vec<bool> = pulled[window_start..window_end]
-                .iter()
-                .map(|candidate| candidate.text().chars().count() == 1)
-                .collect();
-            let order =
-                crate::filter::build_single_char_promotion_order(&flags, 0, self.promote_max);
-            let mut out: Vec<CandidatePtr> = pulled[..promote_after].to_vec();
-            out.extend(
-                order
-                    .into_iter()
-                    .map(|index| pulled[window_start + index].clone()),
-            );
-            out.extend(pulled[window_end..].iter().cloned());
-            pulled = out;
-        }
+        // 同 C++ `T9Filter::Apply`：单字提权仅对数字开头的输入启用。
+        let digit_lead = input
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_digit());
+        let promote_after = if digit_lead { self.promote_after } else { 0 };
+        pulled = promote_single_chars_window(pulled, promote_after, self.promote_max);
         let mut fifo = engine::translation::FifoTranslation::new();
         for candidate in pulled {
             fifo.append(candidate);

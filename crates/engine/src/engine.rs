@@ -23,7 +23,11 @@ use crate::translator::Translator;
 
 pub type ProcessorFactory = Arc<dyn Fn() -> Box<dyn Processor> + Send + Sync>;
 pub type SegmentorFactory = Arc<dyn Fn() -> Box<dyn Segmentor> + Send + Sync>;
+/// 无命名空间的兼容工厂：注册名是完整 prescription（可含 `@`）。
 pub type TranslatorFactory = Arc<dyn Fn() -> Box<dyn Translator> + Send + Sync>;
+/// 对齐 C++ `TranslatorComponent::Create(const Ticket&)`：按 `klass` 注册，
+/// 创建时把解析出的 namespace 交给工厂，工厂据此读取 `{namespace}/*` 配置。
+pub type TranslatorTicketFactory = Arc<dyn Fn(&str) -> Box<dyn Translator> + Send + Sync>;
 pub type FilterFactory = Arc<dyn Fn() -> Box<dyn Filter> + Send + Sync>;
 
 struct ProcessorSpec {
@@ -43,6 +47,8 @@ pub struct Engine {
     segmentors: Vec<ProcessorSpec>,
     segmentor_instances: Vec<Option<Box<dyn Segmentor>>>,
     translator_factories: BTreeMap<String, TranslatorFactory>,
+    /// 按 `klass` 注册的 namespace-aware 工厂（C++ Ticket 模型）。
+    translator_ticket_factories: BTreeMap<String, TranslatorTicketFactory>,
     translators: Vec<ProcessorSpec>,
     translator_instances: Vec<Option<Box<dyn Translator>>>,
     filter_factories: BTreeMap<String, FilterFactory>,
@@ -69,6 +75,7 @@ impl Default for Engine {
             segmentors: Vec::new(),
             segmentor_instances: Vec::new(),
             translator_factories: BTreeMap::new(),
+            translator_ticket_factories: BTreeMap::new(),
             translators: Vec::new(),
             translator_instances: Vec::new(),
             filter_factories: BTreeMap::new(),
@@ -114,6 +121,29 @@ impl Engine {
         self.translator_factories.insert(name.into(), factory);
     }
 
+    /// 按 `klass` 注册 namespace-aware 工厂（对齐 C++ 组件注册）。
+    /// 与 [`Engine::register_translator`] 并存：装配时优先匹配完整名，
+    /// 未命中再按 `klass` 用本表并传入 namespace。
+    pub fn register_translator_ticket(
+        &mut self,
+        klass: impl Into<String>,
+        factory: TranslatorTicketFactory,
+    ) {
+        self.translator_ticket_factories
+            .insert(klass.into(), factory);
+    }
+
+    /// 按 spec 解析 prescription 并创建 translator 实例。
+    /// 优先按完整名查兼容工厂；否则按 `klass` 查 ticket 工厂并传 namespace。
+    fn create_translator(&self, spec: &ProcessorSpec) -> Option<Box<dyn Translator>> {
+        if let Some(factory) = self.translator_factories.get(&spec.name) {
+            return Some(factory());
+        }
+        let (klass, name_space) = crate::ticket::prescription_parts(&spec.name, "translator");
+        let factory = self.translator_ticket_factories.get(klass)?;
+        Some(factory(name_space))
+    }
+
     pub fn register_filter(&mut self, name: impl Into<String>, factory: FilterFactory) {
         self.filter_factories.insert(name.into(), factory);
     }
@@ -147,9 +177,11 @@ impl Engine {
 
     /// 重新读取 schema config 的 `engine/processors` 与 `engine/segmentors`。
     pub fn apply_schema(&mut self) {
+        // 同 C++ `ConcreteEngine::InitializeComponents`：只按 `engine/*` 声明
+        // 创建组件；声明缺失即为空链。标准链仅用于无 schema 的简单会话。
+        let has_schema_engine = self.schema.config().has_key("engine");
         self.processors = self.read_specs("engine/processors");
-        if self.processors.is_empty() {
-            // 无 schema 的简单会话使用标准链；显式声明的列表严格按声明执行。
+        if !has_schema_engine {
             self.processors = [
                 "ascii_composer",
                 "recognizer",
@@ -204,7 +236,7 @@ impl Engine {
             .resize_with(self.filters.len(), || None);
         // 无 schema 翻译器声明的简单会话使用标准 script_translator（同
         // `ConcreteEngine` 的默认组件组）。
-        if self.translators.is_empty() {
+        if self.translators.is_empty() && !has_schema_engine {
             self.translators = vec![ProcessorSpec {
                 name: "script_translator".to_string(),
                 when: None,
@@ -314,15 +346,12 @@ impl Engine {
                 if !condition_matches(spec.when.as_ref(), &self.context) {
                     continue;
                 }
-                let Some(factory) = self.translator_factories.get(&spec.name) else {
+                if self.translator_instances[t_index].is_none() {
+                    self.translator_instances[t_index] = self.create_translator(spec);
+                }
+                let Some(translator) = self.translator_instances[t_index].as_mut() else {
                     continue;
                 };
-                if self.translator_instances[t_index].is_none() {
-                    self.translator_instances[t_index] = Some(factory());
-                }
-                let translator = self.translator_instances[t_index]
-                    .as_mut()
-                    .expect("translator instance");
                 if let Some(translation) =
                     translator.translate_in(&segment_input, segmentation, &self.context)
                     && !translation.exhausted()
@@ -515,15 +544,12 @@ impl Engine {
             if !condition_matches(spec.when.as_ref(), &self.context) {
                 continue;
             }
-            let Some(factory) = self.translator_factories.get(&spec.name) else {
+            if self.translator_instances[index].is_none() {
+                self.translator_instances[index] = self.create_translator(spec);
+            }
+            let Some(translator) = self.translator_instances[index].as_mut() else {
                 continue;
             };
-            if self.translator_instances[index].is_none() {
-                self.translator_instances[index] = Some(factory());
-            }
-            let translator = self.translator_instances[index]
-                .as_mut()
-                .expect("translator instance");
             if let Some(translation) =
                 translator.translate_in(&input, self.context.composition(), &self.context)
             {

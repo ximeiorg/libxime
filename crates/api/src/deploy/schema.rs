@@ -501,6 +501,95 @@ impl XimeApi {
                         session.engine.register_translator(name, factory.clone());
                     }
                 }
+                // W2.1：按 C++ `Ticket` 模型注册 namespace-aware 翻译器工厂。
+                // 上面的完整名工厂服务无 `@` 的 prescription（零回退）；这里按
+                // `klass` 注册一次，服务 `script_translator@ns` / `table_translator@ns`
+                // 实例，工厂从 `{ns}/dictionary`、`{ns}/prism`、`{ns}/packs`
+                // 独立读取配置，实现同一 klass 多实例各自装配。
+                let ticket_prescriptions: Vec<String> = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/translators")
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|item| {
+                                item.as_value().and_then(|value| value.as_str()).map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut ticket_klasses: Vec<(String, bool)> = Vec::new();
+                for name in &ticket_prescriptions {
+                    let (klass, name_space) =
+                        engine::ticket::prescription_parts(name, "translator");
+                    if name_space != "translator"
+                        && (klass == "script_translator" || klass == "table_translator")
+                        && !ticket_klasses.iter().any(|(k, _)| k == klass)
+                    {
+                        ticket_klasses.push((klass.to_string(), klass == "table_translator"));
+                    }
+                }
+                if let Some(dir) = data_dir.as_deref() {
+                    for (klass, table_mode) in ticket_klasses {
+                        let namespace_config = session.engine.schema().config().clone();
+                        let dir = dir.to_path_buf();
+                        session.engine.register_translator_ticket(
+                            klass,
+                            std::sync::Arc::new(move |name_space: &str| {
+                                let dict_name = namespace_config
+                                    .get_string(&format!("{name_space}/dictionary"))
+                                    .or_else(|| namespace_config.get_string("translator/dictionary"));
+                                let prism_name = namespace_config
+                                    .get_string(&format!("{name_space}/prism"))
+                                    .or_else(|| dict_name.clone());
+                                let packs: Vec<std::path::PathBuf> = namespace_config
+                                    .get_list(&format!("{name_space}/packs"))
+                                    .map(|list| {
+                                        list.iter()
+                                            .filter_map(|item| {
+                                                item.as_value().and_then(|value| value.as_str())
+                                            })
+                                            .map(|pack| {
+                                                artifact_path(&dir, &format!("{pack}.table.bin"))
+                                            })
+                                            .filter(|path| path.is_file())
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                let opened = match (dict_name, prism_name) {
+                                    (Some(dict), Some(prism)) => {
+                                        let table = artifact_path(&dir, &format!("{dict}.table.bin"));
+                                        let prism =
+                                            artifact_path(&dir, &format!("{prism}.prism.bin"));
+                                        if table_mode {
+                                            dict::translator::ScriptTranslator::open_table_with_packs(
+                                                &table, &prism, &packs,
+                                            )
+                                        } else {
+                                            dict::translator::ScriptTranslator::open_with_packs(
+                                                &table, &prism, &packs,
+                                            )
+                                        }
+                                    }
+                                    _ => Err(std::io::Error::new(
+                                        std::io::ErrorKind::NotFound,
+                                        "translator dictionary",
+                                    )),
+                                };
+                                let mut translator = match opened {
+                                    Ok(translator) => translator,
+                                    Err(_) => {
+                                        return Box::new(engine::translator::EchoTranslator)
+                                            as Box<dyn engine::translator::Translator>;
+                                    }
+                                };
+                                translator.configure_with_namespace(&namespace_config, name_space);
+                                Box::new(translator) as Box<dyn engine::translator::Translator>
+                            }),
+                        );
+                    }
+                }
                 let lua_segmentors: Vec<String> = segmentor_names
                     .into_iter()
                     .filter(|name| name.starts_with("lua_segmentor@"))

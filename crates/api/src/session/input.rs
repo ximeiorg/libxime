@@ -165,6 +165,9 @@ impl Session {
                 });
         let mut script_system: Vec<engine::candidate::CandidatePtr> = Vec::new();
         let mut script_insert_at: Option<usize> = None;
+        // 码表翻译器只有在主翻译器完全没有候选时才回退造句（同 C++
+        // `TableTranslator::Query`：enable_sentence && !translation）。
+        let mut has_translation_candidates = false;
         // 引擎逐段翻译已产出段菜单时直接采用，不再走 Session 侧翻译器。
         if let Some(mut translation) = Self::take_last_segment_translation(&self.engine) {
             let mut moved = Vec::new();
@@ -176,6 +179,7 @@ impl Session {
                 script_insert_at = Some(collected.len());
                 script_system = moved;
             } else {
+                has_translation_candidates |= self.table_translator && !moved.is_empty();
                 collected.extend(moved);
             }
         } else {
@@ -191,6 +195,7 @@ impl Session {
                         if is_script && script_mode {
                             script_system.push(candidate);
                         } else {
+                            has_translation_candidates |= !is_script;
                             let mut forms = Vec::new();
                             if enabled_simplifiers.is_empty() {
                                 forms.push(candidate.clone());
@@ -424,11 +429,13 @@ impl Session {
                     ));
                 }
             }
-            let had_candidates = !collected.is_empty();
             let has_reliable_user_phrase_old = fallback_user_candidates
                 .iter()
                 .any(|candidate| candidate.end() == lookup_input.len());
-            let raw_sentence = if has_reliable_phrase || has_reliable_user_phrase_old {
+            let raw_sentence = if has_translation_candidates
+                || has_reliable_phrase
+                || has_reliable_user_phrase_old
+            {
                 None
             } else {
                 self.sentence_candidate(lookup_input)
@@ -440,7 +447,7 @@ impl Session {
                     sentence,
                 );
                 // 参考实现的句式翻译还带出「比输入短的前缀词条」，只在没有码表候选时才有。
-                if !had_candidates {
+                if !has_translation_candidates {
                     collected.extend(self.prefix_entries(lookup_input));
                 }
             }
@@ -594,28 +601,73 @@ impl Session {
                 })
                 .collect();
             let config = self.engine.schema().config();
-            let promote_after = config
+            // 同 C++ `T9Filter` ctor：拼音九键（有 script_translator）默认开启
+            // 单字提权（插入点第 5 个候选）；英文九键默认关闭。配置可覆盖。
+            let has_script_translator = config.get_list("engine/translators").is_some_and(|list| {
+                list.iter().any(|item| {
+                    item.as_value()
+                        .and_then(|value| value.as_str())
+                        .is_some_and(|name| name == "script_translator")
+                })
+            });
+            let configured = config
                 .get_int("t9/single_char_promote_after")
-                .unwrap_or(0)
-                .max(0) as usize;
+                .map(|value| value.max(0) as usize);
+            let promote_after = configured.unwrap_or(if has_script_translator { 5 } else { 0 });
+            // 同 C++ `T9Filter::Apply` + `T9Translation::IsPromotableSingle`：
+            // 默认提权只对纯数字输入生效。含分词键时首音节已收敛，Rust 候选
+            // 的 start 均归一为 0，无法复现 C++ 的 start>0 排除，故不提权。
+            // 显式配置 `single_char_promote_after` 时按配置生效（接口级调用
+            // 不经过按键门控）。
+            let digit_lead =
+                !lookup_input.is_empty() && lookup_input.chars().all(|c| c.is_ascii_digit());
+            let promote_after = if digit_lead || configured.is_some() {
+                promote_after
+            } else {
+                0
+            };
             if promote_after > 0 {
                 let max_lift = config
                     .get_int("t9/single_char_promote_max")
                     .unwrap_or(0)
                     .max(0) as usize;
-                let flags: Vec<bool> = collected
-                    .iter()
-                    .map(|candidate| candidate.text().chars().count() == 1)
-                    .collect();
-                let order = plugin_t9::filter::build_single_char_promotion_order(
-                    &flags,
-                    promote_after,
-                    max_lift,
-                );
-                collected = order
-                    .into_iter()
-                    .filter_map(|index| collected.get(index).cloned())
-                    .collect();
+                collected = if configured.is_some() {
+                    // 接口级显式配置：沿用非重叠提权（无 uniquifier 的测试方案
+                    // 靠它避免首项重复）。
+                    let flags: Vec<bool> = collected
+                        .iter()
+                        .map(|candidate| candidate.text().chars().count() == 1)
+                        .collect();
+                    let order = plugin_t9::filter::build_single_char_promotion_order(
+                        &flags,
+                        promote_after,
+                        max_lift,
+                    );
+                    order
+                        .into_iter()
+                        .filter_map(|index| collected.get(index).cloned())
+                        .collect()
+                } else {
+                    // C++ 默认提权：窗口首项与头部末项重叠，重复项由
+                    // uniquifier 合并成 `uniquified` 候选。C++ 的
+                    // `Menu::CreatePage` 会额外探测第 5 个之后的重复，而
+                    // Rust 的 `menu.prepare(page_size)` 拉满即停；这里在进
+                    // 菜单前主动合并一次，保证首页槽位语义一致。
+                    let promoted = plugin_t9::filter_component::promote_single_chars_window(
+                        collected,
+                        promote_after,
+                        max_lift,
+                    );
+                    // 仅纯数字输入做主动合并：含分词键时 C++ 的后缀窗口
+                    // 不把重复暴露在首页（如 `64'6` 的第 5 个「吗」不合并）。
+                    let all_digits = !lookup_input.is_empty()
+                        && lookup_input.chars().all(|c| c.is_ascii_digit());
+                    if self.uniquifier && all_digits {
+                        engine::candidate::uniquify_candidates(promoted)
+                    } else {
+                        promoted
+                    }
+                };
             }
         }
         let mut filtered = engine::translation::FifoTranslation::new();
@@ -776,9 +828,12 @@ impl Session {
             .and_then(|cell| {
                 let mut borrowed = cell.borrow_mut();
                 let mut fifo = engine::translation::FifoTranslation::new();
-                // has_more 已拉入菜单的候选在前。
-                for candidate in borrowed.take_candidates() {
-                    fifo.append(candidate);
+                // 同 C++ `Composition` 段菜单持久保留候选：只克隆已备候选，
+                // 不掏空段菜单，非末段的 preedit 才能取到已选词（如 `ni.` 的 `你`）。
+                for index in 0..borrowed.candidate_count() {
+                    if let Some(candidate) = borrowed.candidate_at(index) {
+                        fifo.append(candidate);
+                    }
                 }
                 let mut chain = borrowed.take_translations();
                 // 同 C++ 懒分页口径：合并补丁只在菜单真拉到深处才写回，

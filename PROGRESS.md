@@ -8,7 +8,7 @@
 ## 当前基线
 
 - Rust 基线：`dc95c6c`（+ plan.md 提交 `8d5703b`；本轮基于 `4a666b7`）
-- `cargo test --workspace --offline --no-fail-fast`（Windows）：**980 passed / 0 failed / 17 ignored**（2026-12-17；macOS 另有 2 条 unix 日志用例）
+- `cargo test --workspace --offline --no-fail-fast`（Windows）：**992 passed / 0 failed / 17 ignored**（2026-12-17；macOS 另有 2 条 unix 日志用例）
   - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 通过。
   - 修复基线的 2 个失败用例（`dict` `predictive_lookup` / `predictive_lookup_follows_prism_order`）：它们断言的是旧排序（同层按字母序），而 HEAD 已按 C++ `compare_head_entries` 改为「剩余码长度 → chunk 头权重降序 → 插入序」，同步改断言。
   - 跨平台测试补齐（W0.6）：`common` 日志的 fd/byte 用例按 `cfg(unix)` 隔离、`lua_runtime_test` 的 `package.path` 路径统一 `/`、`resource_resolver_test::resolve_path` 改用临时目录断言，Windows 全量测试不再有编译/运行失败。
@@ -26,7 +26,7 @@
 |---|---|---|
 | W0 差分测试与 oracle | ✅ 基础设施完成 | 829c13a5 全插件 host oracle、JSONL trace（含用户库写文件快照）、分层夹具/黄金 trace、严格已知差异账本、CI 分层；已知差异 1600 条已逐条登记，行为修复留给后续包 |
 | W1 Engine/Context/Session | ⚠️ 部分 | W1.1/W1.2/W1.4 完成（Context 数据模型、Phrase/Sentence 结构化 entry/spans、Segment.spans、原生 Compose/CalculateSegmentation/TranslateSegments 生命周期、翻译流类型）；Session 仍有影子管线（W1.3/W1.5/W1.7 未完成） |
-| W2 Gears/Translator/Poet | ⚠️ 部分 | ScriptTranslator/TableTranslator/Poet 主路径在；TranslatorOptions 全量装配、BeamSearch 细节、各 processor 完整语义待差分 |
+| W2 Gears/Translator/Poet | ⚠️ 部分 | W2.1 Ticket 装配模型 + TranslatorOptions 按 namespace 读取完成；Script/Table/Poet 主路径在；BeamSearch 细节、各 processor 完整语义待差分 |
 | W3 Lua 兼容层 | ⚠️ 部分 | luna-core 4.0.3 纯 Rust VM（事实决策见 DECISIONS）；KeyEvent/通知器/Config/Memory 大量对象待补 |
 | W4 词典/算法/存储 | ⚠️ 部分 | 编译 checksum 已对齐 C++；Prism/Table 互读通过；Darts 零拷贝、用户词事务/恢复、LookupAll 多起点待补 |
 | W5 API/JNI/配置/部署 | ⚠️ 部分 | 70 JNI 符号 + 版本化 C API；maintenance 线程、提交队列、配置 ABI、levers patch 待补 |
@@ -59,7 +59,7 @@
 
 - [ ] W1.3 收尾/W1.7：Session 确认/取消等剩余路径继续走原生 `confirm_current_selection`/`abort_composition`，并迁出会话侧其余影子管线（W1.5/W1.6）
 - [ ] W1.5 Filter 持久组件；W1.6 option/property/delete 通知与按段学习统一；W1.8 补方案切换异步化回归
-- [ ] 合成账本最大簇：W2.5 affix 116 条（夹具 `minimal_affix` 缺 `engine/processors`/`translators`，C++ 侧无组件而 Rust 走兜底链；需先决定夹具与默认链口径）、W7.3 T9 56 条、W2.4 码表 37 条（按账本 work_item 逐条修，W2/W3/W4/W6/W7）
+- [ ] 合成账本剩余簇：122 条（W3.7 27、W2.7 22、W2.3 20、W7.6 20、W6.3 14、W4.4 8、W7.3 T9 5、W7.9 4、W4.7 2；按账本 work_item 逐条修）
 - [ ] W4.7 `UserDbValue::pack` 浮点格式（C++ `std::ostringstream` 默认 6 位有效数字 vs Rust 全精度）及剩余用户库学习链路
 - [ ] t9_flush() 挂接（`tools/oracle-diff` 每键调 `t9_flush`，引擎侧无对应入口）；T9 空格/候选路径（W7.3/W7.9）
 - [ ] CI workflow 上线后复核 scheduled 真实词典任务与 PR 缓存命中
@@ -124,6 +124,43 @@
 - [x] 新增 3 条引擎级回归：`backspace_rolls_back_confirmed_selection_to_guess`、`backspace_after_partial_selection_pops_input_and_recomposes`、`cancel_composition_clears_and_allows_fresh_input`（`selection_lifecycle_test` 9 passed）
 - [x] 全量 980 passed / 0 failed / 17 ignored；`api_session_test` 165 passed / 1 ignored；fmt/clippy 通过；合成差分 54 cases 0 差异（326 条已登记，0 过期）；未提交 git
 
+### 本轮（W2.4 TableTranslator 回退造句语义，2026-12-17）
+
+- [x] 对齐 C++ `TableTranslator::Query`：主翻译器有候选（含 completion）时不生成句候选；`enable_sentence` 仅在无候选时回退造句并带前缀词条，`sentence_over_completion` 才允许句候选插队
+- [x] `Session::set_input` 新增 `has_translation_candidates` 标记，只统计码表翻译器产出的候选，避免误伤无显式 `engine/translators` 的脚本回退路径；`prefix_entries` 现只在确有回退造句时追加
+- [x] 新增回归 `table_translator_does_not_insert_sentence_when_completion_exists`（候选类型 completion、preedit 不插空格）；`table_translator_falls_back_to_sentence` 仍通过
+- [x] 合成账本删除已消解的 37 条 W2.4 差异（326 → 289 条）；`check_golden.sh` 54 cases 0 差异 / 0 过期；全量 981 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git
+
+### W2.5 默认链口径与 affix 对齐（2026-12-17）
+
+- [x] 口径决策（DECISIONS D-010）：严格按 C++ `ConcreteEngine::InitializeComponents` 装配——显式 `engine` 段缺失的组件即空链；标准链仅用于无 schema 会话。`minimal_affix` 保留空链夹具，不伪造 golden；affix 分段由 `set_input` 级测试覆盖
+- [x] `Engine::apply_schema` 改为按 `config.has_key("engine")` 决定是否注入默认 processors/translators；新增 2 条 `engine_pipeline_test`：`explicit_engine_section_disables_default_chain`、`schemaless_engine_uses_default_chain`
+- [x] 4 份依赖隐式默认链的 API 测试 schema 显式补 `engine/processors`（t9 date、speller auto select、两处 punctuator），保持测试意图不变
+- [x] 合成账本删除 103 条 affix 差异（289 → 186 条）；`check_golden.sh` 54 cases 0 差异 / 0 过期；全量 983 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5 punctuator 对齐，2026-12-17）
+
+- [x] `PunctTranslator` 对齐 C++ `CreatePunctCandidate`：段文本取键兼容「段文本/完整输入」两种口径；候选带全/半角 comment（`punct_comment`）与单键段 preedit
+- [x] `take_last_segment_translation` 改为克隆已备候选（不再掏空段菜单），对齐 C++ `Composition` 段菜单持久语义，修复 `ni.` 非末段 preedit 取不到 `你`
+- [x] 新增 2 条 API 回归：`punct_candidates_carry_full_shape_comment_and_preedit`、`punct_segment_after_phrase_keeps_selected_word_in_preedit`
+- [x] 合成账本删除 13 条 punct 差异（186 → 173 条）；`check_golden.sh` 54 cases 0 差异 / 0 过期；全量 985 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git
+
+### 本轮（W7.3 T9 单字提权与 uniquifier，2026-12-17）
+
+- [x] 对齐 C++ `T9Filter`：有 `script_translator` 时默认 `single_char_promote_after=5`、数字开头门控；影子管线与引擎级 filter 共用 `promote_single_chars_window`（窗口首项与头部末项重叠）
+- [x] 修复候选第 5 位 `uniquified` 语义：纯数字输入提权后主动合并重复单字；非数字/含分词键输入不误合并；共用函数加 `start==0` 与 completion 排除
+- [x] 新增 API 回归 `t9_default_promotion_marks_duplicate_single_as_uniquified`
+- [x] 合成账本删除 51 条 W7.3 cand4 差异（173 → 122 条）；`check_golden.sh` 54 cases 0 差异 / 0 过期；全量 986 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git
+
+### 本轮（W2.1 Ticket 装配模型与 TranslatorOptions，2026-12-17）
+
+- [x] 按 C++ `Ticket(klass@namespace)` 建装配模型：`engine::ticket::prescription_parts` 拆分 `klass@ns`（无 `@` 时 namespace 取组件类型 `translator`）；`Engine` 新增 `register_translator_ticket`（按 klass 注册、创建时把 namespace 传给工厂）与 `create_translator`（完整名工厂优先、否则 ticket 工厂）。零回退：所有无 `@` 的 prescription 仍走原完整名工厂
+- [x] `ScriptTranslator::configure_with_namespace` 按 `{ns}` 读取 TranslatorOptions 全字段：delimiter（回退 speller/delimiter）、tag 覆盖首槽 + tags 追加、dictionary_exclude→blacklist（脚本/码表查询都过滤）、contextual_suggestions、max_sentences（clamp 1..100）、sentence_cutoff_threshold、disable_user_dict_for_patterns；`configure` 保留为默认 namespace=`translator`
+- [x] 注册侧 `script_translator@ns`/`table_translator@ns` 按 namespace 读 dictionary/prism/packs，按 klass 注册一次 ticket 工厂，实现同 klass 多实例独立装配（影子管线不动，保护 W2.4 已对齐行为）
+- [x] 新增回归：`translator_ticket_test` 3 例（namespaced 走 ticket 工厂、无 `@` 走兼容工厂、同 klass 双 namespace 独立实例）+ `translator_options_test` 3 例（默认 namespace、双 namespace 配置隔离、tag/tags 语义）
+- [x] 合成 golden 54 cases 0 差异 / 0 过期（122 条已登记不变）；全量 992 passed / 0 failed；fmt/clippy 通过。未提交 git
+- [ ] W2.1 剩余（合入 W2.2/W2.3）：max_sentences/cutoff 的 Poet 造句应用、`enable_*` 全量开关、学习衰减、纠错/T9 增量
+
 ## 上班打卡记录
 
 - 读 plan.md、local_docs/progress.md、final-status.md、completeness-review.md；基线 949 tests 复核通过。
@@ -139,3 +176,7 @@
 - 2026-12-17 续做 W1.2：Engine 原生 `compose`/`calculate_segmentation`/`translate_segments`/`sync_composition`，Context `update_serial` 驱动按键收尾自动重组，选项变化清未确认段并重组，`has_menu` 认段菜单；新增 5 条生命周期测试；合成差分 0 未解释；全量 975 passed / 0 failed；fmt/clippy 通过。未提交 git。
 - 2026-12-17 续做 W1.3：修 Windows 测试可移植性（3 处）；`apply_schema` 按编辑器组件写 `_auto_commit`；Engine 原生 `select`/`confirm_current_selection`/`OnSelect`/`commit_composition` 与按段提交历史；新增 6 条选择生命周期测试；合成差分 0 未解释（326 条已登记）；全量 977 passed / 0 failed；fmt/clippy 通过。未提交 git。
 - 2026-12-17 续做 W1.7：Session 候选选择改走 Engine 原生流程（`select_candidate`/按键选择），`Context` 支持 Context 菜单装入段菜单与整串归一化；补 3 条引擎级回退/取消回归；全量 980 passed / 0 failed / 17 ignored；合成差分 0 差异；fmt/clippy 通过。未提交 git。
+- 2026-12-17 续做 W2.4：TableTranslator 有候选时不再插入句候选，仅无候选时按 C++ 回退造句并带前缀词条；新增回归测试，合成账本 W2.4 37 条清零（289 条）；全量 981 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
+- 2026-12-17 续做 W2.5：按 C++ `InitializeComponents` 收紧默认链，只按 `engine/*` 声明装配；`minimal_affix` 空链 golden 对齐，affix 103 条差异清零（186 条）；新增 2 条引擎链测试并修正 4 份测试 schema；全量 983 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
+- 2026-12-17 续做 W2.5 punctuator：`PunctTranslator` 对齐 `CreatePunctCandidate`（段文本取键、全/半角 comment、单键 preedit），段菜单改克隆保留（修 `ni.` 的 preedit）；13 条 punct 差异清零（173 条）；新增 2 条 API 回归；全量 985 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
+- 2026-12-17 续做 W7.3 T9：对齐 C++ `T9Filter` 默认单字提权（`script_translator` → `promote_after=5`）与窗口重叠算法，纯数字提权后主动合并重复单字为 `uniquified`；51 条 cand4 差异清零（122 条）；新增 1 条 API 回归；全量 986 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。

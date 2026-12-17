@@ -93,12 +93,17 @@
 ### W2. Gears、Translator 与 Poet（P0，可与 W4 并行）
 
 - [ ] W2.1 移植 `TranslatorOptions/TranslatorCommons`：每个 `translator@namespace` 独立配置、tags、delimiter、整串正则、blacklist、contextual/max_sentences/cutoff 等；按 `engine/translators` 真正装配全部实例，而非只根据主 dictionary 和固定名称特判。
+  - [x] 2026-12-17：按 C++ `Ticket(klass@namespace)` 建装配模型——`Engine` 新增 `register_translator_ticket`（按 klass 注册、创建时传 namespace），完整名工厂保留以零回退；`translator_options` 按 `{ns}` 读取 delimiter（回退 speller/delimiter）、tag/tags、blacklist（dictionary_exclude，脚本与码表查询均过滤）、contextual_suggestions、max_sentences（clamp 1..100）、sentence_cutoff_threshold、整串正则 disable_user_dict_for_patterns；注册侧 `script_translator@ns`/`table_translator@ns` 按 namespace 读 dictionary/prism/packs；新增 engine 装配 3 例 + dict 配置隔离 3 例；合成 golden 54 cases 零差异
+  - [ ] 剩余：max_sentences/cutoff 的 Poet 造句应用、`enable_*` 全量开关、`core_word_length/max_word_length` 学习衰减、纠错接入、T9 增量（与 W2.2/W2.3 合并）
 - [ ] W2.2 完整 `ScriptTranslator`：系统词/用户词进入同一查询，`user_phrase`、拼写提示/preedit/comment、quality 全码长度积分、补全排序和限制、黑名单、`enable_*` 开关、`core_word_length/max_word_length` 的提交学习与衰减、纠错接入、T9 增量、可靠整句判定。
   - [x] 2026-12-17：系统词/用户词进入同一查询（`UserDictionary::lookup_phrases` 音节图 DFS + `ScriptTranslation::PrepareCandidate` 交错）；`user_phrase`/`completion` 类型、quality 全码长度积分、preedit/comment、`DistinctTranslation` 去重、可靠整句判定；合成账本 W2.2 52 条清零
   - [ ] 剩余：补全限制/黑名单、`enable_*` 全量开关、`core_word_length/max_word_length` 学习衰减、纠错接入、T9 增量
 - [ ] W2.3 完整 `Poet`：无 grammar 的 DP 与参考一致；有 grammar 的 BeamSearch（宽度、末词分桶、LeftAssociateCompare 破平局）；首词 preceding_text、后续前两词 context；`max_sentences`/cutoff；缓存失效包含 grammar 与句尾状态。
 - [ ] W2.4 完整 `TableTranslator` 与码表语义：系统/用户词按码长与权重交错、`table/user_table`、unity/encoder 标记、注释与 preedit、惰性扩容、独立配置。
+  - [x] 2026-12-17：回退造句按 C++ `TableTranslator::Query` 收敛（`enable_sentence` 仅在主翻译器无候选时生成句候选并带前缀词条，`sentence_over_completion` 才插队）；`Session` 仅统计码表候选，脚本回退路径不受影响；新增回归测试，合成账本 W2.4 37 条清零
 - [ ] W2.5 Processor 对齐：`ascii_composer`（继承/确认语义）、`recognizer/matcher`（confirmed position、分段回退）、`key_binder`（`send_sequence`、条件、索引、单选组）、`speller`（自动/手动上屏规则）、`punctuator`（数字分隔、配对、形状与提示）、`selector/navigator`（配置化按键、音节/spans）、`express_editor` 全部动作、`fluid_editor`。
+  - 进展（2026-12-17）：默认链口径按 C++ `InitializeComponents` 收紧（DECISIONS D-010），affix 空链 golden 对齐（103 条清零）；`PunctTranslator` 对齐 `CreatePunctCandidate`（全/半角 comment、单键 preedit、段文本取键），段菜单改克隆保留修复多段 preedit，合成账本 punct 13 条清零。剩余见 PROGRESS 账本簇。
+  - [x] 2026-12-17：按 C++ `InitializeComponents` 收紧默认链（显式 `engine` 段缺失组件即空链，标准链仅用于无 schema 会话），`minimal_affix` 空链 golden 对齐，合成账本 affix 103 条清零；口径见 DECISIONS D-010
 - [ ] W2.6 Filter 对齐：`simplifier/opencc` 真实词级多形式与随机转换；`contextual_translation` 仅对指定类型按原权重+grammar+真实句尾；`reverse_lookup_filter` 多实例/tag/原地注释；`single_char_filter` 解包 genuine；`memory` 完整提交学习；`unity_table_encoder`；`cjk_minifier`。
 - [ ] W2.7 补齐特殊 Translator：`reverse_lookup_*` 完整元数据、`echo` 原生惰性语义、`history` tag/排序、`schema_list` 活跃列表与时间排序、`switch` 单选/折叠/持久化。
 - [ ] W2.8 OpenCC 词库多译、异体字与配置（`tips/comment_format/show_in_comment/excluded_types` 等）按参考实现核对。
@@ -194,6 +199,7 @@
 - [ ] W7.4 拆分并移植三种右选策略：apostrophe、letter-buffer、digit-segment 的全部分支、回退、部分/全提交收尾、清 undo/分隔符及异常防御。
 - [ ] W7.5 UndoModel：`delete_min_pos`、全拼/简拼阶段、TailConsume、删除位置比较、联动撤销防连击、删除操作栈同步；替换生产路径 `expect`。
 - [ ] W7.6 T9Filter：默认值与 script translator 判定、全数字前置条件、真实 Phrase 单音节单汉字/非 completion 校验、惰性 100 项窗口、`'t9` 包装/genuine/码缓存。
+  - [x] 本轮：默认 `promote_after=5`（有 script_translator）+ 数字门控 + 窗口首项/头部末项重叠提权，重复单字由 uniquifier 合并成 `uniquified`（消解合成账本 W7.3 51 条 cand4 差异）；共用 `promote_single_chars_window` 供影子管线与引擎 filter；新增 API 回归 `t9_default_promotion_marks_duplicate_single_as_uniquified`。剩余 W7.3 5 条为 nav-left/delete 状态机差异。
 - [ ] W7.7 面板状态：unassigned 非空清零、selection digits/separator 多级回退、候选选中与 JNI 视图一致。
 
 #### 翻译、学习与接线

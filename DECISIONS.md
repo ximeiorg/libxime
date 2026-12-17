@@ -49,3 +49,9 @@
 
 - 背景：librime 运行期持有 userdb LevelDB 锁，进程内二次打开会崩；万象 Lua 可能向 stdout 打印日志。
 - 决定：oracle 每个用例退出后由独立 `rime_snapshot` 读取 `*.userdb` 语义键值；oracle trace 支持 `XIME_ORACLE_TRACE_OUT` 独立文件，stdout 污染不影响 JSONL。用户词重置在夹具中按 `reset_user` 清理全部 `*.userdb*` 与 `installation.yaml`。
+
+## D-010 W2.5 夹具与默认组件链口径（2026-12-17）
+
+- 背景：`minimal_affix` 只声明 `engine/segmentors`，C++ golden 中所有按键均为未处理、输入始终为空；Rust 此前对空 `processors` 注入标准链，产生 103 条与 affix 算法本身无关的差异。
+- 决定：严格对齐 C++ `ConcreteEngine::InitializeComponents`：只按 `engine/*` 声明创建组件，声明缺失即为空链；标准处理器/翻译器链仅用于无 schema 的简单会话。`minimal_affix` 保留空链定义，不伪造 golden；affix 分段语义由 `set_input` 级接口测试覆盖，后续有 oracle 环境再补完整链夹具。
+- 影响/回滚：4 个依赖隐式默认链的 API 测试 schema 显式补 `engine/processors`；若恢复便利默认链，改动 `Engine::apply_schema` 条件即可，但会重新引入与 C++ 的组件装配偏差。
