@@ -200,7 +200,7 @@ fn notifier_family_tracks_events() {
     assert_eq!(select.load(Ordering::SeqCst), 1);
     assert_eq!(commit.load(Ordering::SeqCst), 1);
     assert_eq!(delete.load(Ordering::SeqCst), 1);
-    // 同 C++ `Context::set_option`：不做值比较，重复设置同值也会发 option 通知。
+    // 不做值比较，重复设置同值也会发 option 通知。
     assert_eq!(option.load(Ordering::SeqCst), 2);
 }
 

@@ -83,7 +83,7 @@ fn rejected_key_without_post_processor_notifies_unhandled() {
 
 #[test]
 fn explicit_engine_section_disables_default_chain() {
-    // 同 C++ `InitializeComponents`：方案声明了 engine 段但没声明 processors
+    // 方案声明了 engine 段但没声明 processors
     // 时是空链，不能再注入标准处理器。
     let mut engine = Engine::create();
     {

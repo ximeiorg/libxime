@@ -521,10 +521,10 @@ fn reverse_lookup_respects_tags() {
     assert!(api.switch_schema(id, "xime"));
     api.set_input(id, "ni");
     let types = api.candidate_types(id).unwrap();
-    // C++ `ReverseLookupTranslator::Query`：段带触发标签（`abc_segmentor`
-    // 的 `extra_tags`）时产出 `reverse_lookup` 候选。C++ oracle 实跑同一
-    // schema 确认候选为「你 / reverse_lookup」。W1.7 起反查翻译器挂进引擎
-    // 组件链，不再由 Session 手工插入（原先插入的候选会被引擎段菜单覆盖）。
+    // 段带触发标签（`abc_segmentor` 的 `extra_tags`）时产出
+    // `reverse_lookup` 候选。参考实现实跑同一 schema 确认候选为
+    // 「你 / reverse_lookup」。W1.7 起反查翻译器挂进引擎组件链，不再由
+    // Session 手工插入（原先插入的候选会被引擎段菜单覆盖）。
     assert!(
         types.iter().any(|kind| kind == "reverse_lookup"),
         "{types:?}"
@@ -574,8 +574,7 @@ fn reverse_lookup_filter_annotates_existing_candidates() {
 #[test]
 fn reverse_lookup_candidate_uses_input_as_preedit() {
     // W1.7：反查翻译器挂进引擎组件链后，候选 preedit 是原输入
-    // （同 C++ `ReverseLookupTranslation::Peek` 的 `preedit(input)`），
-    // 不是候选文本。
+    // preedit 是原输入，不是候选文本。
     let dir = std::env::temp_dir().join(format!("xime-reverse-preedit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -4319,7 +4318,7 @@ fn caps_lock_switch_key_switches_ascii_mode_and_commits_ascii() {
     let dir = std::env::temp_dir().join(format!("xime-caps-ascii-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // 同 C++ `AsciiComposer::LoadConfig`：CapsLock 只有在配置了
+    // CapsLock 只有在配置了
     // `ascii_composer/switch_key` 时才是模式切换键。
     std::fs::write(
         dir.join("xime.schema.yaml"),
@@ -4333,7 +4332,7 @@ fn caps_lock_switch_key_switches_ascii_mode_and_commits_ascii() {
     let id = api.create_session();
     assert!(api.switch_schema(id, "xime"));
     assert!(!api.get_option("ascii_mode"));
-    // 同 C++ `AsciiComposer::ProcessCapsLock`：新模式取 `!key_event.caps()`
+    // 新模式取 `!key_event.caps()`
     // （宿主送的是切换前的 CapsLock 状态），不是简单翻转。
     assert!(api.process_key(id, 0xffe5, 0));
     assert!(api.get_option("ascii_mode"));
@@ -4390,7 +4389,7 @@ translator:
 
 #[test]
 fn t9_default_promotion_marks_duplicate_single_as_uniquified() {
-    // 同 C++ `T9Filter`：有 script_translator 时默认单字提权（插入点第 5），
+    // 有 script_translator 时默认单字提权（插入点第 5），
     // 窗口首项与头部末项重叠产生的重复「民」由 uniquifier 合并成 `uniquified`。
     let dir = std::env::temp_dir().join(format!("xime-t9-uniq-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -4599,7 +4598,7 @@ translator:
 
 #[test]
 fn table_translator_does_not_insert_sentence_when_completion_exists() {
-    // 同 C++ `TableTranslator::Query`：只有在主翻译器没有候选时才回退造句。
+    // 只有在主翻译器没有候选时才回退造句。
     let dir = std::env::temp_dir().join(format!("xime-table-sentence-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -5017,8 +5016,8 @@ fn punct_candidates_carry_full_shape_comment_and_preedit() {
     let dir = std::env::temp_dir().join(format!("xime-punct-meta-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // 单段标点：C++ `CreatePunctCandidate` 给全角标点带 `〔全角〕` 提示，
-    // preedit 为候选本身（单键段），不是空串。
+    // 单段标点：全角标点带 `〔全角〕` 提示，preedit 为候选本身（单键段），
+    // 不是空串。
     std::fs::write(
         dir.join("xime.schema.yaml"),
         "schema:\n  schema_id: xime\nengine:\n  processors:\n    - punctuator\n    - selector\n    - express_editor\n  segmentors:\n    - punct_segmentor\n  translators:\n    - punct_translator\npunctuator:\n  half_shape:\n    \",\": [\"，\", \"、\"]\n",
@@ -6049,7 +6048,7 @@ fn raw_commit_emits_no_select_but_candidate_selection_does() {
         }
     }
 
-    // 空格确认候选：C++ `ConfirmCurrentSelection` → select 通知。
+    // 空格确认候选：确认当前选择 → select 通知。
     assert!(api.process_key(id, u32::from(b'n'), 0));
     assert!(api.process_key(id, u32::from(b'i'), 0));
     events.lock().unwrap().clear();
@@ -6113,7 +6112,7 @@ fn unhandled_keys_enter_commit_history_as_thru() {
         ]
     );
 
-    // 未处理的 BackSpace / Return 清空历史（同 C++ CommitHistory::Push(KeyEvent)）。
+    // 未处理的 BackSpace / Return 清空历史。
     api.set_option("ascii_mode", false);
     api.set_option("ascii_mode", true);
     assert!(!api.process_key(id, 0xff08, 0));

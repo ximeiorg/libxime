@@ -867,5 +867,86 @@
       "Control+slash"
     ],
     "reset_user": true
+  },
+  {
+    "name": "table-sentence-fallback",
+    "schema": "minimal_table",
+    "keys": [
+      "s",
+      "h",
+      "i",
+      "j",
+      "i",
+      "e",
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "table-sentence-over",
+    "schema": "minimal_table_over",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "table-sentence-off",
+    "schema": "minimal_table_off",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "table-sentence-disabled",
+    "schema": "minimal_table_off",
+    "keys": [
+      "s",
+      "h",
+      "i",
+      "j",
+      "i",
+      "e",
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "table-learn",
+    "schema": "minimal_table",
+    "keys": [
+      "s",
+      "h",
+      "i",
+      "j",
+      "i",
+      "e",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "table-user-prefix",
+    "schema": "minimal_table",
+    "keys": [
+      "s",
+      "h",
+      "i",
+      "j",
+      "i",
+      "e",
+      "n",
+      "i"
+    ],
+    "reset_user": false
   }
 ]

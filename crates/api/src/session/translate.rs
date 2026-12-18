@@ -56,14 +56,12 @@ impl Session {
         let prism = self.dictionaries.first()?.prism();
         let config = self.engine.schema().config();
         let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
-        let enable_completion = config
-            .get_bool("translator/enable_completion")
-            .unwrap_or(true);
         let strict_spelling = config
             .get_bool("translator/strict_spelling")
             .unwrap_or(false);
-        let mut syllabifier =
-            Syllabifier::with_options(&delimiters, enable_completion, strict_spelling, None);
+        // 词图不带补全边——悬尾借补全边会多消费一
+        // 个音节，让本不该整串覆盖的句候选成立。
+        let mut syllabifier = Syllabifier::with_options(&delimiters, false, strict_spelling, None);
         let mut graph = engine::syllable::SyllableGraph::default();
         if syllabifier.build_syllable_graph(input, prism, &mut graph) == 0 {
             return None;
@@ -170,7 +168,7 @@ impl Session {
         }
     }
 
-    /// 同 C++ `Context::update_notifier`：上下文更新时通知 Lua。
+    /// 上下文更新时通知 Lua。
     pub(crate) fn run_lua_update(&mut self) {
         let input = self.engine.context().input().to_string();
         for runtime in &self.lua_runtimes {
@@ -182,7 +180,7 @@ impl Session {
         }
     }
 
-    /// 同 C++ `Context::delete_notifier`：删除候选时通知 Lua。
+    /// 删除候选时通知 Lua。
     pub(crate) fn run_lua_delete(&mut self) {
         for runtime in &self.lua_runtimes {
             if let Ok(runtime) = runtime.lock() {
@@ -191,7 +189,7 @@ impl Session {
         }
     }
 
-    /// 同 C++ `Context::property_update_notifier`：属性变更时通知 Lua。
+    /// 属性变更时通知 Lua。
     pub(crate) fn run_lua_property(&mut self, name: &str) {
         for runtime in &self.lua_runtimes {
             if let Ok(runtime) = runtime.lock() {
@@ -458,8 +456,8 @@ impl Session {
         let started = std::time::Instant::now();
         let _timing = std::env::var("XIME_DICT_TIMING").ok().map(|_| ());
         let table = artifact_path(data_dir, &format!("{name}.table.bin"));
-        // 同 C++ DictionaryComponent：prism 优先取 `translator/prism`，
-        // 缺失时回退词典名（如 t9_pinyin 方案覆盖成数字 prism）。
+        // prism 优先取 `translator/prism`，缺失时回退词典名（如 t9_pinyin
+        // 方案覆盖成数字 prism）。
         let prism_name = self
             .engine
             .schema()

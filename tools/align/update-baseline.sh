@@ -3,7 +3,7 @@
 #
 # 用法: ./tools/align/update-baseline.sh <rime-wubi-2.2.2 解压目录>
 #
-# 需要 librime（默认取同级 libimedesktop 里预编译的 dist，可用 RIME_DIST 覆盖）。
+# 需要参考实现（默认取同级 libimedesktop 里预编译的 dist，可用 RIME_DIST 覆盖）。
 set -euo pipefail
 
 PKG="${1:?用法: update-baseline.sh <rime-wubi 目录>}"

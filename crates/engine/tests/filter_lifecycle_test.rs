@@ -1,7 +1,7 @@
 //! W1.5 Filter 作为持久组件：实例按方案创建一次、跨输入复用，
-//! 并按 `applies_to_segment`（C++ `Filter::AppliesToSegment` / `TagMatching`）逐段门控挂入。
+//! 并按 `applies_to_segment` 逐段门控挂入。
 //!
-//! 对齐 C++ `ConcreteEngine::TranslateSegments`：每个未翻译段新建 Menu，
+//! 每个未翻译段新建 Menu，
 //! filter 实例来自持久的 `filters_`，仅在 `AppliesToSegment(segment)` 为真时 `AddFilter`。
 
 use std::sync::atomic::{AtomicUsize, Ordering};

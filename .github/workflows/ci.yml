@@ -30,7 +30,7 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
-  # W0.5 快速差分：合成夹具 + 跟踪的 C++ oracle golden trace，PR 必跑。
+  # W0.5 快速差分：合成夹具 + 跟踪的参考 oracle golden trace，PR 必跑。
   # 大模型/私有包/真实用户词库不进 PR，按需使用 tools/oracle-fixtures/check_optional.sh。
   diff-quick:
     name: W0 快速差分（合成夹具）
@@ -71,7 +71,7 @@ jobs:
         run: cargo test -p api --test align_rime_wubi -- --nocapture
 
   # W0.5 定时/手动真实词典差分：下载公开固定版本 rime-wubi，用冻结的
-  # C++ oracle golden trace 跑 Rust 部署与逐键比较；不依赖私有数据。
+  # 参考 oracle golden trace 跑 Rust 部署与逐键比较；不依赖私有数据。
   diff-real-scheduled:
     name: W0 真实词典差分（定时）
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

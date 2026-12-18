@@ -238,7 +238,7 @@ impl LuaRuntime {
         ));
     }
 
-    /// 同 C++ `Context::property_update_notifier`：属性变更通知。
+    /// 属性变更通知。
     pub fn fire_property(&self, name: &str) {
         let _ = self.eval(&format!(
             "return __xime_fire_property({})",
@@ -246,7 +246,7 @@ impl LuaRuntime {
         ));
     }
 
-    /// 同 C++ `Context::delete_notifier`：删除候选通知。
+    /// 删除候选通知。
     pub fn fire_delete(&self) {
         let _ = self.eval("return __xime_fire_delete()");
     }

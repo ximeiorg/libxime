@@ -12,7 +12,7 @@ use algo::syllabifier::Syllabifier;
 use config::Config;
 use engine::candidate::{
     CandidatePtr, GraphSyllabifier, PhraseCandidate, PhraseEntry, SentenceCandidate,
-    StaticSpansSyllabifier,
+    SentenceSyllabifier, StaticSpansSyllabifier,
 };
 use engine::poet::{Grammar, Poet, WordGraph};
 use engine::segmentation::Segmentation;
@@ -84,19 +84,21 @@ pub struct ScriptTranslator {
     max_homographs: usize,
     preedit_format: Vec<(Regex, String)>,
     comment_format: Vec<(Regex, String)>,
-    /// C++ `TranslatorOptions::blacklist_`（来自 `{namespace}/dictionary_exclude`）。
+    /// 黑名单（来自 `{namespace}/dictionary_exclude`）。
     blacklist: HashSet<String>,
-    /// C++ `TranslatorOptions::contextual_suggestions_`。
+    /// 上下文建议开关（`{namespace}/contextual_suggestions`）。
     contextual_suggestions: bool,
-    /// C++ `TranslatorOptions::max_sentences_`（clamp 到 1..=100）。
+    /// 句候选上限（clamp 到 1..=100）。
     max_sentences: i64,
-    /// C++ `TranslatorOptions::sentence_cutoff_threshold_`。
+    /// 句长截断阈值。
     sentence_cutoff_threshold: f64,
     /// W1.7：用户词典/语法共享资源（部署期工厂注入）。
     resources: Option<Arc<SharedResources>>,
-    /// C++ `TranslatorCommons::enable_sentence_`。
+    /// 无主翻译命中时是否回退造句。
     enable_sentence: bool,
-    /// C++ `TranslatorOptions::enable_word_completion_`（默认随 enable_completion）。
+    /// 主翻译为补全词时，句候选插到补全前而不是替换。
+    sentence_over_completion: bool,
+    /// 词级补全开关（默认随 enable_completion）。
     enable_word_completion: bool,
     /// 创建实例的 namespace（无 `@` 时为 `translator`），仅用于自省/测试。
     name_space: String,
@@ -171,6 +173,7 @@ impl ScriptTranslator {
             sentence_cutoff_threshold: 0.1,
             resources: None,
             enable_sentence: true,
+            sentence_over_completion: false,
             enable_word_completion: true,
             name_space: "translator".to_string(),
         })
@@ -201,11 +204,11 @@ impl ScriptTranslator {
         self.configure_with_namespace(config, "translator");
     }
 
-    /// 按 C++ `TranslatorOptions(Ticket)` 口径读取 `{namespace}/...` 配置。
+    /// 按 `{namespace}/...` 配置读取翻译选项。
     ///
-    /// 无 `@` 的 prescription 由 C++ `Ticket` 映射到组件类型 `translator`，
-    /// 因此本方法与 [`Self::configure`] 行为一致；`translator@foo` 则读
-    /// `foo/*`，实现每个实例独立配置。
+    /// 无 `@` 的 prescription 落在组件类型 `translator` 下，因此本方法与
+    /// [`Self::configure`] 行为一致；`translator@foo` 则读 `foo/*`，实现
+    /// 每个实例独立配置。
     pub fn configure_with_namespace(&mut self, config: &Config, namespace: &str) {
         self.name_space = namespace.to_string();
         let key = |field: &str| format!("{namespace}/{field}");
@@ -219,14 +222,14 @@ impl ScriptTranslator {
             .get_bool(&key("always_show_comments"))
             .unwrap_or(false);
         self.enable_user_dict = config.get_bool(&key("enable_user_dict")).unwrap_or(true);
-        // C++ TranslatorOptions：先读 `{ns}/delimiter`，回退 `speller/delimiter`。
+        // 分隔符：先读 `{ns}/delimiter`，回退 `speller/delimiter`。
         if let Some(delimiters) = config
             .get_string(&key("delimiter"))
             .or_else(|| config.get_string("speller/delimiter"))
         {
             self.delimiters = delimiters;
         }
-        // C++ TranslatorOptions：有 `tag` 则替换首个并理解 `tags` 为附加；
+        // 有 `tag` 则替换首个并理解 `tags` 为附加；
         // 否则清空默认 tags 再由 `tags` 完整覆盖；仍为空则回落 `abc`。
         let mut tags: Vec<String> = Vec::new();
         if let Some(tag) = config.get_string(&key("tag")) {
@@ -275,6 +278,9 @@ impl ScriptTranslator {
             .get_double(&key("sentence_cutoff_threshold"))
             .unwrap_or(0.1);
         self.enable_sentence = config.get_bool(&key("enable_sentence")).unwrap_or(true);
+        self.sentence_over_completion = config
+            .get_bool(&key("sentence_over_completion"))
+            .unwrap_or(false);
         self.enable_word_completion = config
             .get_bool(&key("enable_word_completion"))
             .unwrap_or(self.enable_completion);
@@ -323,7 +329,7 @@ impl ScriptTranslator {
     pub fn set_resources(&mut self, resources: Arc<SharedResources>) {
         self.resources = Some(resources);
     }
-    /// C++ `dict->Lookup(syllable_graph, 0, &blacklist, predict_word)`：
+    ///
     /// 系统词条候选（同一音节内按权重、跨码表主表在前，与参考实现一致）。
     fn translate_script_phrases(
         &self,
@@ -336,17 +342,16 @@ impl ScriptTranslator {
         };
         let mut groups: Vec<_> = result.into_iter().collect();
         groups.sort_by_key(|(end, _)| std::cmp::Reverse(*end));
-        // preedit 注释：同 C++ `ScriptSyllabifier::GetPreeditString`，按候选
-        // 自身的 code 路径反推音节边界（逐音节走图）。
+        // preedit 注释：按候选自身的 code 路径反推音节边界（逐音节走图）。
         let delimiter = self.delimiters.chars().next().unwrap_or(' ');
-        // C++ `full_code_length = end_of_input_ - start_`：段字符数。
+        // 段字符数。
         let full_code_length = input.chars().count().max(1) as f64;
         let phrase_syllabifier: Arc<dyn engine::candidate::PhraseSyllabifier> =
             Arc::new(GraphSyllabifier::new(Arc::clone(graph), offset));
         let mut candidates = Vec::new();
         for (end, entries) in groups {
             for entry in entries {
-                // C++ `Lookup(..., &blacklist)`：dictionary_exclude 的词被排除。
+                // dictionary_exclude 的词被排除。
                 if self.blacklist.contains(&entry.text) {
                     continue;
                 }
@@ -357,9 +362,9 @@ impl ScriptTranslator {
                     + entry.quality_len / full_code_length;
                 let decoded = self.dictionary.decode(&entry.code);
                 let code = decoded.join(" ");
-                // preedit：沿候选 code 路径走图，音节切片用分隔符连接（同 C++
-                // `GetPreeditString`）；comment：仅 `spelling_hints`/`always_show_comments`
-                // 开启时给原始拼写（默认 hints=0 时为空）。
+                // preedit：沿候选 code 路径走图，音节切片用分隔符连接；
+                // comment：仅 `spelling_hints`/`always_show_comments` 开启时
+                // 给原始拼写（默认 hints=0 时为空）。
                 let mut preedit_raw = String::new();
                 let complete = syllabify_path(
                     graph,
@@ -432,17 +437,27 @@ impl ScriptTranslator {
         }
     }
 
-    /// ：编码精确查询 + 前缀补全，候选类型 table/completion。
+    /// 编码精确查询 + 前缀补全（候选类型 table/completion）；无候选时回退
+    /// 造句（带前缀词条）、`sentence_over_completion` 时句候选插队，
+    /// 空翻译不产出。
     fn translate_table(&mut self, input: &str, offset: usize) -> Option<Box<dyn Translation>> {
         let code = input
             .trim_end_matches(|ch| self.delimiters.contains(ch))
             .to_string();
-        if code.is_empty() {
-            return None;
-        }
-        Some(Box::new(DistinctTranslation::new(Box::new(
-            TableEntryTranslation {
+        // 用户词典并入主翻译流，随 `enable_user_dict` 与 pattern 门控。
+        let user_dict = if self.enable_user_dict && !self.user_dict_disabled_for(input) {
+            self.resources
+                .as_ref()
+                .and_then(|resources| resources.user_dict())
+        } else {
+            None
+        };
+        let mut translation: Option<Box<dyn Translation>> = if code.is_empty() {
+            None
+        } else {
+            Some(Box::new(TableEntryTranslation {
                 dictionary: Arc::clone(&self.dictionary),
+                user_dict,
                 code,
                 predictive: self.enable_completion,
                 offset,
@@ -456,16 +471,164 @@ impl ScriptTranslator {
                 comment_format: self.comment_format.clone(),
                 blacklist: self.blacklist.clone(),
                 cache: std::collections::VecDeque::new(),
-            },
-        ))))
+                user_cache: std::collections::VecDeque::new(),
+                user_done: false,
+            }))
+        };
+        // `enable_sentence` 且主翻译为空时回退造句（带前缀词条）；
+        // `sentence_over_completion` 且首候选是 completion 时句候选插到最前。
+        if self.enable_sentence {
+            let head = translation.as_mut().and_then(|link| link.peek());
+            if head.is_none() {
+                let stream = self.make_table_sentence(input, offset, true);
+                if !stream.is_empty() {
+                    translation = Some(Box::new(fifo_translation(stream)));
+                }
+            } else if self.sentence_over_completion
+                && head.is_some_and(|candidate| candidate.candidate_type() == "completion")
+            {
+                let mut stream = self.make_table_sentence(input, offset, false);
+                if let Some(sentence) = stream.drain(..).next()
+                    && let Some(tail) = translation.take()
+                {
+                    translation = Some(Box::new(SentenceOverTranslation {
+                        head: vec![sentence],
+                        tail,
+                    }));
+                }
+            }
+        }
+        // 收尾：空翻译不产出。
+        let mut translation = translation?;
+        translation.peek()?;
+        Some(Box::new(DistinctTranslation::new(translation)))
+    }
+
+    /// Poet 造句；`include_prefix` 时
+    /// 附带比输入短的前缀词条（同 `SentenceTranslation`：码长降序、同长
+    /// 用户词优先）。Poet 不出句时前缀也不带出。
+    fn make_table_sentence(
+        &self,
+        input: &str,
+        offset: usize,
+        include_prefix: bool,
+    ) -> Vec<CandidatePtr> {
+        // 词图走 `prism CommonPrefixSearch`：只有输入内的完整匹配，没有
+        // 补全边——图因此不带 completion 选项。
+        let mut syllabifier =
+            Syllabifier::with_options(&self.delimiters, false, self.strict_spelling, None);
+        let mut graph = SyllableGraph::default();
+        if syllabifier.build_syllable_graph(input, &self.prism, &mut graph) == 0 {
+            return Vec::new();
+        }
+        let graph = Arc::new(graph);
+        let grammar = self
+            .resources
+            .as_ref()
+            .and_then(|resources| resources.grammar());
+        let Some(mut sentence) = make_sentence_candidate(
+            &self.dictionary,
+            input,
+            &graph,
+            grammar.as_ref().map(|grammar| &**grammar as &dyn Grammar),
+            self.max_homographs.max(1),
+            &self.preedit_format,
+            &self.delimiters,
+        ) else {
+            return Vec::new();
+        };
+        // 同 `SentenceTranslation::PrepareSentence`：段偏移、`☯` 注释、
+        // 按词长切音节的 syllabifier。
+        sentence.offset(offset);
+        sentence.set_comment(UNITY_SYMBOL);
+        sentence.set_syllabifier(Arc::new(SentenceSyllabifier));
+        let mut out = vec![Arc::new(sentence) as CandidatePtr];
+        if include_prefix {
+            out.extend(self.prefix_entry_candidates(input, offset));
+        }
+        out
+    }
+
+    /// 前缀词条：编码是输入的前缀，按码长降序、
+    /// 同长用户词先于码表词（`PreferUserPhrase`）；质量取 `Phrase` 默认 0，
+    /// preedit 是格式化后的输入前缀。
+    fn prefix_entry_candidates(&self, input: &str, offset: usize) -> Vec<CandidatePtr> {
+        let user_dict = self
+            .resources
+            .as_ref()
+            .and_then(|resources| resources.user_dict());
+        let mut table_buckets: BTreeMap<usize, Vec<crate::user_dictionary::DictEntry>> =
+            BTreeMap::new();
+        let mut user_buckets: BTreeMap<usize, Vec<crate::user_dictionary::DictEntry>> =
+            BTreeMap::new();
+        for length in 1..=input.len() {
+            let Some(key) = input.get(..length) else {
+                continue;
+            };
+            let consumed = consume_trailing_delimiters(length, input, &self.delimiters);
+            if consumed == 0 {
+                continue;
+            }
+            let entries: Vec<_> = self
+                .dictionary
+                .lookup_words(key, false)
+                .into_iter()
+                .filter(|entry| !self.blacklist.contains(&entry.text))
+                .collect();
+            if !entries.is_empty() {
+                table_buckets.entry(consumed).or_default().extend(entries);
+            }
+            if let Some(user_dict) = &user_dict {
+                let entries = user_dict.lookup_words(key, false);
+                if !entries.is_empty() {
+                    user_buckets.entry(consumed).or_default().extend(entries);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        loop {
+            let user_len = user_buckets.keys().next_back().copied().unwrap_or(0);
+            let table_len = table_buckets.keys().next_back().copied().unwrap_or(0);
+            if user_len == 0 && table_len == 0 {
+                break;
+            }
+            let (buckets, key, is_user) = if user_len > 0 && user_len >= table_len {
+                (&mut user_buckets, user_len, true)
+            } else {
+                (&mut table_buckets, table_len, false)
+            };
+            let Some(mut entries) = buckets.remove(&key) else {
+                break;
+            };
+            let Some(entry) = entries.first().cloned() else {
+                break;
+            };
+            entries.remove(0);
+            if !entries.is_empty() {
+                buckets.insert(key, entries);
+            }
+            let Some(prefix) = input.get(..key) else {
+                break;
+            };
+            let candidate = PhraseCandidate::new(
+                if is_user { "user_table" } else { "table" },
+                offset,
+                offset + key,
+                PhraseEntry::from(&entry),
+            )
+            .with_preedit(apply_format(&self.preedit_format, prefix));
+            out.push(Arc::new(candidate) as CandidatePtr);
+        }
+        out
     }
 }
 
-/// 码表翻译流：同 C++ `LazyTableTranslation` 的懒展开——expand_search
-/// 首轮 limit 10，耗尽后 ×10 再查一轮；避免一次性全量展开把同文本
-/// 从多条 key 路径重复取出。
+/// 码表翻译流：懒展开——expand_search 首轮 limit 10，耗尽后 ×10 再查一轮；
+/// 避免一次性全量展开把同文本从多条 key 路径重复取出。
 struct TableEntryTranslation {
     dictionary: Arc<Dictionary>,
+    /// 用户词典侧；`enable_user_dict` + pattern 门控后注入。
+    user_dict: Option<UserDictionary>,
     code: String,
     predictive: bool,
     offset: usize,
@@ -479,10 +642,12 @@ struct TableEntryTranslation {
     comment_format: Vec<(Regex, String)>,
     blacklist: HashSet<String>,
     cache: std::collections::VecDeque<CandidatePtr>,
+    user_cache: std::collections::VecDeque<CandidatePtr>,
+    user_done: bool,
 }
 
 impl TableEntryTranslation {
-    /// 缓存取空且未收尾时拉下一批（同 `FetchMoreTableEntries`）。
+    /// 缓存取空且未收尾时拉下一批。
     fn fetch(&mut self) {
         if self.done || !self.cache.is_empty() {
             return;
@@ -502,7 +667,7 @@ impl TableEntryTranslation {
         } else {
             self.done = true;
         }
-        // 同 C++ `more.Skip(previous_entry_count)`：扩限重查从头返回，
+        // 扩限重查从头返回，
         // 跳过已供给的前缀，避免同文本重复进菜单。
         let mut skip = self.emitted;
         for entry in entries {
@@ -513,14 +678,14 @@ impl TableEntryTranslation {
             if self.max_homographs > 0 && self.emitted >= self.max_homographs {
                 break;
             }
-            // C++ `LookupWords(..., blacklist)`：被排除的词不进入候选。
+            // 被排除的词不进入候选。
             if self.blacklist.contains(&entry.text) {
                 continue;
             }
             self.emitted += 1;
             let incomplete = entry.remaining_code_length > 0;
             let entry_code = self.dictionary.decode(&entry.code).join(" ");
-            // 同 C++ `TableTranslation::Peek`：comment 取 entry 合成注释
+            // comment 取 entry 合成注释
             // （"~" + 剩余码），不是解码码。
             let comment = apply_format(&self.comment_format, &entry.comment);
             let quality =
@@ -539,29 +704,153 @@ impl TableEntryTranslation {
             self.cache.push_back(Arc::new(candidate));
         }
     }
+
+    /// 用户词查询：精确 + 前缀扩展一次取齐（Rust 用户词典查询无
+    /// limit/resume key，扩展上限只是性能优化）。
+    fn fetch_user(&mut self) {
+        if self.user_done || !self.user_cache.is_empty() {
+            return;
+        }
+        self.user_done = true;
+        let Some(user_dict) = &self.user_dict else {
+            return;
+        };
+        for entry in user_dict.lookup_words(&self.code, true) {
+            let incomplete = entry.remaining_code_length > 0;
+            let entry_code = self.dictionary.decode(&entry.code).join(" ");
+            let comment = apply_format(&self.comment_format, &entry.comment);
+            // 用户分支：质量 +0.5。
+            let quality = entry.weight.exp()
+                + self.initial_quality
+                + if incomplete { -1.0 } else { 0.0 }
+                + 0.5;
+            let phrase_entry = PhraseEntry::from(&entry);
+            let mut candidate = PhraseCandidate::new(
+                if incomplete {
+                    "completion"
+                } else {
+                    "user_table"
+                },
+                self.offset,
+                self.end,
+                phrase_entry,
+            )
+            .with_quality(quality)
+            .with_code_string(entry_code)
+            .with_preedit(self.preedit.clone());
+            candidate.set_comment(comment);
+            self.user_cache.push_back(Arc::new(candidate));
+        }
+    }
+
+    /// 码表精确且用户词未完成时码表优先，否则用户词优先；无 encoder，
+    /// 构造恒为假。
+    fn prefer_user(&self) -> bool {
+        let Some(user) = self.user_cache.front() else {
+            return false;
+        };
+        let Some(table) = self.cache.front() else {
+            return true;
+        };
+        !(table.candidate_type() == "table" && user.candidate_type() == "completion")
+    }
 }
 
 impl Translation for TableEntryTranslation {
     fn next(&mut self) -> bool {
-        self.cache.pop_front();
         self.fetch();
+        self.fetch_user();
+        // 推进当前偏好的一侧。
+        if self.prefer_user() {
+            self.user_cache.pop_front();
+        } else {
+            self.cache.pop_front();
+            self.fetch();
+        }
         !self.exhausted()
     }
 
     fn peek(&mut self) -> Option<CandidatePtr> {
         self.fetch();
-        self.cache.front().cloned()
+        self.fetch_user();
+        // 按 `PreferUserPhrase` 取偏好侧头部。
+        let user = self.user_cache.front().cloned();
+        let table = self.cache.front().cloned();
+        match (user, table) {
+            (Some(user), Some(_)) if self.prefer_user() => Some(user),
+            (_, table) => table,
+        }
     }
 
     fn exhausted(&self) -> bool {
-        self.cache.is_empty() && self.done
+        self.cache.is_empty() && self.user_cache.is_empty() && self.done && self.user_done
     }
 
     fn set_exhausted(&mut self, exhausted: bool) {
         if exhausted {
             self.done = true;
+            self.user_done = true;
         }
     }
+}
+
+/// 码表句候选的注释。
+const UNITY_SYMBOL: &str = " \u{262f} ";
+
+/// 惰性合并：头部是先备好的句候选，尾部是码表翻译流。
+struct SentenceOverTranslation {
+    head: Vec<CandidatePtr>,
+    tail: Box<dyn Translation>,
+}
+
+impl Translation for SentenceOverTranslation {
+    fn next(&mut self) -> bool {
+        if !self.head.is_empty() {
+            self.head.remove(0);
+            return true;
+        }
+        self.tail.next()
+    }
+
+    fn peek(&mut self) -> Option<CandidatePtr> {
+        if !self.head.is_empty() {
+            return self.head.first().cloned();
+        }
+        self.tail.peek()
+    }
+
+    fn exhausted(&self) -> bool {
+        self.head.is_empty() && self.tail.exhausted()
+    }
+
+    fn set_exhausted(&mut self, exhausted: bool) {
+        if exhausted {
+            self.head.clear();
+            self.tail.set_exhausted(true);
+        }
+    }
+}
+
+fn fifo_translation(candidates: Vec<CandidatePtr>) -> FifoTranslation {
+    let mut translation = FifoTranslation::new();
+    for candidate in candidates {
+        translation.append(candidate);
+    }
+    translation
+}
+
+/// 从 `pos` 起跳过尾部定界符。
+fn consume_trailing_delimiters(mut pos: usize, input: &str, delimiters: &str) -> usize {
+    while let Some(rest) = input.get(pos..) {
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if !delimiters.contains(ch) {
+            break;
+        }
+        pos += ch.len_utf8();
+    }
+    pos
 }
 
 impl Translator for ScriptTranslator {
@@ -594,7 +883,7 @@ impl Translator for ScriptTranslator {
             return None;
         }
         let graph = std::sync::Arc::new(graph);
-        // C++ `ScriptTranslation::Evaluate`：系统词条候选。
+        // 系统词条候选。
         let system = self.translate_script_phrases(input, &graph, offset);
         // 用户词典音节图查询：`predict_word` 整串补全预测取深度 4。
         let predict_word = self.enable_word_completion && consumed == input.len();
@@ -619,8 +908,8 @@ impl Translator for ScriptTranslator {
             user_matches.iter().next_back().is_some_and(|(&end, list)| {
                 end == consumed && list.first().is_some_and(|entry| !entry.predictive)
             });
-        // C++ `Evaluate`：无严格匹配词且至少两个音节时造句；语法缺省时
-        // Poet 照造句（只是无上下文加权）。仅注入了共享资源的实例造句：
+        // 无严格匹配词且至少两个音节时造句；语法缺省时 Poet 照造句（只是
+        // 无上下文加权）。仅注入了共享资源的实例造句：
         // 引擎组件链都有，Session 影子翻译器（lookup API/引擎兜底）无资源、
         // 保持纯词流。
         let mut sentences: Vec<CandidatePtr> = Vec::new();
@@ -640,8 +929,8 @@ impl Translator for ScriptTranslator {
                 &self.preedit_format,
                 &self.delimiters,
             ) {
-                // C++ `Sentence` 的 quality_ 保持默认 0：`Extend` 只累加
-                // entry weight，不设 quality。
+                // 句候选 quality 保持默认 0：`Extend` 只累加 entry weight，
+                // 不设 quality。
                 sentences.push(Arc::new(sentence));
             }
         }
@@ -669,7 +958,7 @@ impl Translator for ScriptTranslator {
     }
 }
 
-/// 沿候选 code 路径走图拼 preedit（同 C++ `syllabify_dfs`：code 驱动、
+/// 沿候选 code 路径走图拼 preedit（code 驱动、
 /// 终点倒序优先长拼写、带回溯），返回是否抵达 `target` 终点。
 fn syllabify_path(
     graph: &SyllableGraph,
@@ -719,7 +1008,7 @@ fn syllabify_path(
     dfs(&path, 0, 0, out)
 }
 
-/// 同 C++ `ScriptSyllabifier::GetPreeditString`：沿图路径切音节切片，音节间
+/// 沿图路径切音节切片，音节间
 /// 补分隔符，再过 preedit_format 规则。
 pub fn sentence_preedit(
     input: &str,
@@ -756,7 +1045,7 @@ pub fn sentence_preedit(
     apply_format(rules, &out)
 }
 
-/// C++ `ScriptTranslation::MakeSentence`：音节图 + 词典词条构造 WordGraph，
+/// 音节图 + 词典词条构造 WordGraph，
 /// Poet 造句；单词或空文本不出候选。
 pub fn make_sentence_candidate(
     dictionary: &Dictionary,
@@ -818,9 +1107,8 @@ pub fn make_sentence_candidate(
     Some(candidate)
 }
 
-/// C++ `ScriptTranslation::PrepareCandidate` 的并集近似：系统词按终点分组、
-/// 用户词按终点倒序、句候选置顶，按「长者优先、同长用户词优先（严格匹配
-/// 例外）」交错合并。
+/// 并集近似：系统词按终点分组、用户词按终点倒序、句候选置顶，按「长者
+/// 优先、同长用户词优先（严格匹配例外）」交错合并。
 #[allow(clippy::too_many_arguments)]
 pub fn merge_script_candidates(
     system: Vec<CandidatePtr>,
@@ -915,8 +1203,8 @@ pub fn merge_script_candidates(
                                 .get(group.cursor)
                                 .is_some_and(|candidate| candidate.candidate_type() != "completion")
                     });
-                    // C++ `prefer_user_phrase(bool, bool)`：仅当系统为严格匹配、
-                    // 用户词不是时才让系统先出，其余情况用户词优先。
+                    // 仅当系统为严格匹配、用户词不是时才让系统先出，
+                    // 其余情况用户词优先。
                     user_exact || !sys_exact
                 }
             } else {

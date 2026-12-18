@@ -35,8 +35,8 @@ fn predictive_lookup() {
     let (dictionary, table, prism) = compile("dict-predictive");
     let entries = dictionary.lookup_words("z", true);
     assert!(!entries.is_empty());
-    // 同 C++ compare_head_entries：剩余码短者在前，同长度按 chunk 头权重降序，
-    // 桶内候选交错供给（每次取剩余候选头权重最高者）。
+    // 头部比较：剩余码短者在前，同长度按 chunk 头权重降序，桶内候选交错
+    // 供给（每次取剩余候选头权重最高者）。
     // 两字母音节桶头权重：ze(28270) > zu(22421) > zi(19769) > za(12160)。
     assert!(entries.iter().any(|entry| entry.text == "咋"));
     let codes: Vec<Vec<String>> = entries
@@ -103,8 +103,8 @@ fn compiled(name: &str) -> Dictionary {
 
 #[test]
 fn predictive_lookup_follows_prism_order() {
-    // 同 C++ DictEntryIterator 堆序：先按剩余码长度升序，同层按 chunk 头
-    // 权重降序（平手按 prism 插入序），同一音节桶内权重降序。
+    // 供给堆序：先按剩余码长度升序，同层按 chunk 头权重降序（平手按 prism
+    // 插入序），同一音节桶内权重降序。
     for (name, code) in [("dict-order-z", "z"), ("dict-order-empty", "")] {
         let dictionary = compiled(name);
         let entries = dictionary.lookup_words(code, true);

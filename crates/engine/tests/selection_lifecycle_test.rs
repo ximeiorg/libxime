@@ -136,7 +136,7 @@ fn select_full_candidate_with_auto_commit_commits_and_clears() {
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].commit_type, "phrase");
     assert_eq!(history[0].text, "ABCD");
-    // 同 C++：commit → Clear(update) → 其余 select 监听者。
+    // commit → Clear(update) → 其余 select 监听者。
     assert_eq!(*events.lock().unwrap(), vec!["commit", "update", "select"]);
 }
 

@@ -33,6 +33,7 @@ sort: by_weight
 世\tshi\t60
 界\tjie\t60
 世界\tshijie\t80
+哈\tha\t50
 十\tshi\t50
 是\tshi\t80
 中\tzhong\t50
@@ -156,6 +157,22 @@ def build_synthetic(out: Path) -> None:
             "最小码表方案",
             "table_translator",
         ),
+        # W1.7 increment 4：码表造句簇——`sentence_over_completion` 句插补全
+        # 词前 / `enable_sentence` 关闭对照（同源 `minimal_table`）。
+        "minimal_table_over": minimal_schema(
+            "minimal_table_over",
+            "最小码表插队方案",
+            "table_translator",
+        ).replace(
+            "  enable_sentence: true\n",
+            "  enable_sentence: true\n  sentence_over_completion: true\n",
+            1,
+        ),
+        "minimal_table_off": minimal_schema(
+            "minimal_table_off",
+            "最小码表无造句方案",
+            "table_translator",
+        ).replace("  enable_sentence: true\n", "  enable_sentence: false\n", 1),
         # W1.8：CapsLock 模式切换。`caps` 配了 `ascii_composer/switch_key`，
         # `caps_old` 额外开 `good_old_caps_lock`（按键透传给系统）。
         "caps": minimal_schema("caps", "CapsLock 切换样式方案", "script_translator").replace(
@@ -180,7 +197,7 @@ def build_synthetic(out: Path) -> None:
             1,
         ),
         # W1.8：`ascii_composer/bindings` 自定义上屏绑定；`bind_noop` 用
-        # `noop` 解除绑定（C++ `Keymap::Bind` 的 erase 分支）。
+        # `noop` 解除绑定。
         "bind": minimal_schema("bind", "绑定上屏方案", "script_translator").replace(
             "switches:\n",
             "ascii_composer:\n"

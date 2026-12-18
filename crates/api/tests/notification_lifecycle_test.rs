@@ -1,7 +1,7 @@
 //! W1.6 通知生命周期：property / delete 通知链路。
 //!
-//! 对齐 C++ `Context::set_property`（发 property_update 通知）与
-//! `Context::DeleteCandidate`（发 delete 通知）。
+//! 对齐参考实现：`set_property` 发 property_update 通知、
+//! `DeleteCandidate` 发 delete 通知。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -82,7 +82,7 @@ fn delete_candidate_emits_delete_notification() {
     assert!(!api.delete_candidate(id, 9));
     assert_eq!(delete_hits.load(Ordering::SeqCst), 0);
 
-    // 删除成功才发 delete 通知（同 C++ `Context::DeleteCandidate`）。
+    // 删除成功才发 delete 通知。
     assert!(api.delete_candidate(id, 0));
     assert_eq!(delete_hits.load(Ordering::SeqCst), 1);
 }

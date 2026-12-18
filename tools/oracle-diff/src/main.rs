@@ -263,7 +263,7 @@ fn cmp_quality(
     }
 }
 
-/// 把 C++ options map（name→bool）归一为「显式开启的名字列表」。
+/// 把 options map（name→bool）归一为「显式开启的名字列表」。
 fn normalize_cpp_options(value: &Value) -> Vec<String> {
     let Some(obj) = value.as_object() else {
         return Vec::new();
@@ -588,7 +588,7 @@ fn capture_step(session: &mut api::Session, status: &api::XimeStatus, commit: &s
         .collect();
     step["options"] = json!(options);
 
-    // properties（同 C++ `Context::properties()`）
+    // properties
     let mut properties = serde_json::Map::new();
     for (name, value) in session.engine().context().properties() {
         properties.insert(name.clone(), json!(value));
@@ -617,7 +617,7 @@ fn capture_step(session: &mut api::Session, status: &api::XimeStatus, commit: &s
     }
     step["segments"] = json!({ "count": segments.len(), "items": segments });
 
-    // menu 候选全字段（同 C++ 口径：CreatePage(5, 0) 后只吐当前页）
+    // menu 候选全字段（CreatePage(5, 0) 后只吐当前页）
     let mut candidates = Vec::new();
     if let Some(menu) = session.engine_mut().context_mut().menu_mut()
         && let Some(page) = menu.create_page(5, 0)
@@ -859,7 +859,7 @@ fn run_case(api: &mut api::XimeApi, dir: &Path, case: &Value) -> Value {
         if has_t9 {
             t9_flush(api, sid);
         }
-        // commit：同 C++ get_commit 读即清，每步无条件取一次。
+        // commit：读即清，每步无条件取一次。
         let commit = api.get_commit(sid).unwrap_or_default();
         let status = api.get_status(sid).unwrap_or_default();
         let mut step = if let Some(session) = api.session(sid) {
@@ -872,7 +872,7 @@ fn run_case(api: &mut api::XimeApi, dir: &Path, case: &Value) -> Value {
         steps.push(step);
     }
 
-    // 收尾：同 C++ clear_composition + get_commit（只读缓冲，不主动提交）
+    // 收尾：clear_composition + get_commit（只读缓冲，不主动提交）
     if has_t9 {
         t9_flush(api, sid);
     }

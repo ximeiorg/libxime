@@ -78,8 +78,8 @@ impl XimeApi {
                 max_encode_phrase_length: 0,
             },
         );
-        // `_auto_commit` 由 `Engine::apply_schema` 按编辑器组件装配结果写入
-        // （同 C++ `Editor` 构造）；会话侧只同步选项缓存。
+        // `_auto_commit` 由 `Engine::apply_schema` 按编辑器组件装配结果写入；
+        // 会话侧只同步选项缓存。
         if let Some(session) = self.sessions.get_mut(&id)
             && session.engine.context().get_option("_auto_commit")
         {
@@ -432,7 +432,7 @@ impl XimeApi {
             .and_then(|session| session.last_committed.clone())
     }
 
-    /// 同 C++ `RimeGetCommit`：读会话 commit 缓冲，读即清。
+    /// 读会话 commit 缓冲，读即清。
     pub fn get_commit(&mut self, session_id: u64) -> Option<String> {
         self.session(session_id)
             .and_then(|session| session.last_committed.take())

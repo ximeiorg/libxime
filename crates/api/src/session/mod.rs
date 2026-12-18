@@ -123,7 +123,7 @@ impl Session {
         }
     }
 
-    /// 中断当前组合并发出 abort 通知（同 C++ `Session::ClearComposition`）。
+    /// 中断当前组合并发出 abort 通知。
     pub fn abort_composition(&mut self) {
         self.page_no = 0;
         for runtime in &self.lua_runtimes {

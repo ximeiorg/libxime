@@ -39,19 +39,19 @@ pub struct DictEntry {
     pub custom_code: String,
     pub quality_len: f64,
     pub remaining_code_length: usize,
-    /// 同 C++ `DictEntry::comment`：补全时合成 `~` + 剩余码。
+    /// 补全时合成 `~` + 剩余码。
     pub comment: String,
     pub preedit: String,
     pub matching_code_size: usize,
 }
 
 impl DictEntry {
-    /// 同 C++ `DictEntry::IsExactMatch`。
+    /// 精确匹配：未标记或全部音节命中。
     pub fn is_exact_match(&self) -> bool {
         self.matching_code_size == 0 || self.matching_code_size == self.code.len()
     }
 
-    /// 同 C++ `DictEntry::IsPredictiveMatch`。
+    /// 预测匹配：命中数大于 0 且小于完整编码。
     pub fn is_predictive_match(&self) -> bool {
         self.matching_code_size != 0 && self.matching_code_size < self.code.len()
     }
@@ -442,13 +442,21 @@ impl UserDictionary {
                 .ln()
                 + 1.0;
             let full_code = entry.code.trim_end();
+            let remaining = full_code.len().saturating_sub(input.len());
             result.push(DictEntry {
                 text: entry.text.clone(),
                 custom_code: full_code.to_string(),
                 commit_count: entry.commits,
                 weight,
                 quality_len: input.len() as f64,
-                remaining_code_length: full_code.len().saturating_sub(input.len()),
+                remaining_code_length: remaining,
+                // 未完成条目合成
+                // `~` + 剩余码。
+                comment: if remaining > 0 {
+                    format!("~{}", full_code.get(input.len()..).unwrap_or_default())
+                } else {
+                    String::new()
+                },
                 ..DictEntry::default()
             });
         }
@@ -461,7 +469,7 @@ impl UserDictionary {
     }
 }
 
-/// 音节图查询命中的用户词条（同 C++ `UserDictionary::Lookup` 的条目语义）。
+/// 音节图查询命中的用户词条。
 #[derive(Clone, Debug)]
 pub struct UserPhraseMatch {
     pub text: String,
@@ -484,10 +492,10 @@ pub struct UserPhraseMatch {
 }
 
 impl UserDictionary {
-    /// 音节图查询用户词（同 C++ `UserDictionary::Lookup` / `CacheLookup` 语义）。
+    /// 音节图查询用户词。
     ///
     /// 返回 `end_pos -> 条目`，每组按权重降序；`predict_from_depth != 0` 时把
-    /// 精确匹配条目旋转到组首（同 C++ `Lookup` 末尾的 `std::rotate`）。
+    /// 精确匹配条目旋转到组首。
     pub fn lookup_phrases(
         &self,
         graph: &engine::syllable::SyllableGraph,

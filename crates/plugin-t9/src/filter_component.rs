@@ -8,7 +8,7 @@ use engine::candidate::{Candidate, CandidatePtr};
 pub struct T9PreeditCandidate {
     inner: CandidatePtr,
     preedit: String,
-    /// 同 C++：构造时拼上 `'t9` 后缀（`item->type() + "'t9"`）。
+    /// 构造时拼上 `'t9` 后缀（`item->type() + "'t9"`）。
     candidate_type: String,
 }
 
@@ -65,11 +65,11 @@ impl Candidate for T9PreeditCandidate {
     }
 }
 
-/// 首音节单字提权（同 C++ `T9Translation` 三相）：
+/// 首音节单字提权（三相）：
 /// 头部流式供给 `promote_after` 个候选后，从最后一个头部候选起物化后缀窗口
 /// （上限 100），窗口内单字提升到窗口头部（至多 `promote_max` 个，0 = 不限），
-/// 其余按原序供给。窗口首项与头部末项重叠，重复项由下游 uniquifier 原地合并
-/// （同 C++ 菜单槽位的 `uniquified` 候选）。
+/// 其余按原序供给。窗口首项与头部末项重叠，重复项由下游 uniquifier 原地
+/// 合并（`uniquified` 候选）。
 pub fn promote_single_chars_window(
     mut candidates: Vec<CandidatePtr>,
     promote_after: usize,
@@ -81,7 +81,7 @@ pub fn promote_single_chars_window(
     const SCAN_CAP: usize = 100;
     let window_start = promote_after - 1;
     let window_end = (window_start + SCAN_CAP).min(candidates.len());
-    // 同 C++ `T9Translation::IsPromotableSingle`：只提首音节（start==0）、
+    // 只提首音节（start==0）、
     // 单字 Phrase；后缀里 start>0 的词条不参与，避免误造重复候选。
     let flags: Vec<bool> = candidates[window_start..window_end]
         .iter()
@@ -104,8 +104,8 @@ pub fn promote_single_chars_window(
 }
 
 /// 按 `t9/isDisplayOriginalPreedit` 转换一个候选；无需转换时原样返回。
-/// 引擎级 `t9_filter`：同 C++ `T9Translation`（engine/filters 链）——
-/// 逐候选转换 preedit + 单字提权，产出 FifoTranslation 供菜单惰性拉取。
+/// 引擎级 `t9_filter`（engine/filters 链）：逐候选转换 preedit + 单字提权，
+/// 产出 FifoTranslation 供菜单惰性拉取。
 pub struct T9EngineFilter {
     display_original: bool,
     promote_after: usize,
@@ -147,7 +147,7 @@ impl engine::filter::Filter for T9EngineFilter {
                 *candidate = convert_candidate(candidate.clone(), false);
             }
         }
-        // 同 C++ `T9Filter::Apply`：单字提权仅对数字开头的输入启用。
+        // 单字提权仅对数字开头的输入启用。
         let digit_lead = input
             .as_bytes()
             .first()

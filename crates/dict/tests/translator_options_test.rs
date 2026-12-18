@@ -1,4 +1,4 @@
-//! W2.1：TranslatorOptions 按 `{namespace}` 独立配置（C++ Ticket 模型）。
+//! W2.1：TranslatorOptions 按 `{namespace}` 独立配置。
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};

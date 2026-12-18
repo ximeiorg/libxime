@@ -25,7 +25,7 @@ pub type ProcessorFactory = Arc<dyn Fn() -> Box<dyn Processor> + Send + Sync>;
 pub type SegmentorFactory = Arc<dyn Fn() -> Box<dyn Segmentor> + Send + Sync>;
 /// 无命名空间的兼容工厂：注册名是完整 prescription（可含 `@`）。
 pub type TranslatorFactory = Arc<dyn Fn() -> Box<dyn Translator> + Send + Sync>;
-/// 对齐 C++ `TranslatorComponent::Create(const Ticket&)`：按 `klass` 注册，
+/// 按 `klass` 注册，
 /// 创建时把解析出的 namespace 交给工厂，工厂据此读取 `{namespace}/*` 配置。
 pub type TranslatorTicketFactory = Arc<dyn Fn(&str) -> Box<dyn Translator> + Send + Sync>;
 pub type FilterFactory = Arc<dyn Fn() -> Box<dyn Filter> + Send + Sync>;
@@ -47,16 +47,16 @@ pub struct Engine {
     segmentors: Vec<ProcessorSpec>,
     segmentor_instances: Vec<Option<Box<dyn Segmentor>>>,
     translator_factories: BTreeMap<String, TranslatorFactory>,
-    /// 按 `klass` 注册的 namespace-aware 工厂（C++ Ticket 模型）。
+    /// 按 `klass` 注册的 namespace-aware 工厂。
     translator_ticket_factories: BTreeMap<String, TranslatorTicketFactory>,
     translators: Vec<ProcessorSpec>,
     translator_instances: Vec<Option<Box<dyn Translator>>>,
     filter_factories: BTreeMap<String, FilterFactory>,
     filters: Vec<ProcessorSpec>,
     filter_instances: Vec<Option<Box<dyn Filter>>>,
-    /// 已同步到组合的 Context `update_serial`（同 C++ `OnContextUpdate` 触发口径）。
+    /// 已同步到组合的 Context `update_serial`。
     composed_update_serial: u64,
-    /// 最近一次提交上屏的文本（同 C++ `Engine::sink` 输出）。
+    /// 最近一次提交上屏的文本。
     last_committed: String,
     commit_serial: u64,
 }
@@ -109,8 +109,7 @@ impl Engine {
         &mut self.context
     }
 
-    /// 引擎实际装配的翻译器里是否有指定 klass（`script_translator@ns` 视为
-    /// `script_translator`）。
+    /// 引擎实际装配的翻译器里是否有指定类。
     ///
     /// 方案未声明 `engine` 段时引擎会补默认 `script_translator`（见
     /// `apply_schema`），宿主必须以引擎的实际装配为准，不能自己解析配置。
@@ -133,7 +132,7 @@ impl Engine {
         self.translator_factories.insert(name.into(), factory);
     }
 
-    /// 按 `klass` 注册 namespace-aware 工厂（对齐 C++ 组件注册）。
+    /// 按 `klass` 注册 namespace-aware 工厂。
     /// 与 [`Engine::register_translator`] 并存：装配时优先匹配完整名，
     /// 未命中再按 `klass` 用本表并传入 namespace。
     pub fn register_translator_ticket(
@@ -189,7 +188,7 @@ impl Engine {
 
     /// 重新读取 schema config 的 `engine/processors` 与 `engine/segmentors`。
     pub fn apply_schema(&mut self) {
-        // 同 C++ `ConcreteEngine::InitializeComponents`：只按 `engine/*` 声明
+        // 只按 `engine/*` 声明
         // 创建组件；声明缺失即为空链。标准链仅用于无 schema 的简单会话。
         let has_schema_engine = self.schema.config().has_key("engine");
         self.processors = self.read_specs("engine/processors");
@@ -211,9 +210,9 @@ impl Engine {
             })
             .collect();
         }
-        // 同 C++ `Editor` 构造：组件实例化时写入 `_auto_commit`，
-        // `express_editor` 为真、`fluid_editor`/`fluency_editor` 为假。
-        // 方案未声明编辑器组件时保持未设置。
+        // 组件实例化时写入 `_auto_commit`：`express_editor` 为真、
+        // `fluid_editor`/`fluency_editor` 为假。方案未声明编辑器组件时
+        // 保持未设置。
         let mut auto_commit = None;
         for spec in &self.processors {
             match spec.name.split('@').next().unwrap_or(&spec.name) {
@@ -242,7 +241,7 @@ impl Engine {
         self.translator_instances
             .resize_with(self.translators.len(), || None);
         self.filters = self.read_specs("engine/filters");
-        // Filter 实例是持久组件（同 C++ `filters_`），方案确定后只创建一次。
+        // Filter 实例是持久组件，方案确定后只创建一次。
         self.filter_instances.clear();
         self.filter_instances
             .resize_with(self.filters.len(), || None);
@@ -259,7 +258,7 @@ impl Engine {
         }
     }
 
-    /// 设置输入并立即运行原生组合生命周期（同 C++ `ConcreteEngine::Compose`）。
+    /// 设置输入并立即运行原生组合生命周期。
     pub fn set_input(&mut self, input: impl Into<String>) {
         self.context.set_input(input);
         self.compose();
@@ -275,7 +274,7 @@ impl Engine {
         // 保留旧组合的段（`ConcreteEngine::CalculateSegmentation` 复用
         // `composition()` 而非新建 Segmentation）。
         let mut segmentation = std::mem::take(&mut self.context.composition_inner());
-        // 同 C++ `ConcreteEngine::Compose`：已确认段复用旧组合；caret 不在末尾
+        // 已确认段复用旧组合；caret 不在末尾
         // 且恰好落在已确认位置时，多翻译 caret 后的一段。
         let active_input = if caret_pos < input.len() {
             input.get(..caret_pos).unwrap_or(&input).to_string()
@@ -294,9 +293,9 @@ impl Engine {
         self.composed_update_serial = self.context.update_serial();
     }
 
-    /// 对齐 C++ `ConcreteEngine::CalculateSegmentation`。
+    /// 多轮计算分词，直到所有段分完。
     pub fn calculate_segmentation(&mut self, segmentation: &mut Segmentation) {
-        // `ConcreteEngine::CalculateSegmentation` 的多轮循环。
+        // 多轮循环：未分完的段持续交给 segmentor。
         while !segmentation.has_finished_segmentation() {
             let start_pos = segmentation.get_current_start_position();
             for (index, spec) in self.segmentors.iter().enumerate() {
@@ -340,11 +339,11 @@ impl Engine {
         }
     }
 
-    /// 对齐 C++ `ConcreteEngine::TranslateSegments`：按段惰性翻译，
+    /// 按段惰性翻译，
     /// 只为尚未翻译（`status < Guess`）的段建菜单并挂 filter。
     pub fn translate_segments(&mut self, segmentation: &mut Segmentation) {
         let input = self.context.input().to_string();
-        // 同 C++ `TranslateSegments`：逐段建菜单，filter 懒挂入。
+        // 逐段建菜单，filter 懒挂入。
         for index in 0..segmentation.len() {
             if segmentation.segments()[index].status >= crate::segmentation::SegmentStatus::Guess {
                 continue;
@@ -368,7 +367,7 @@ impl Engine {
                     translator.translate_in(&segment_input, segmentation, &self.context)
                     && !translation.exhausted()
                 {
-                    // 同 C++ futile skip。
+                    // 非空翻译才挂入菜单。
                     menu.add_translation(translation);
                 }
             }
@@ -397,7 +396,7 @@ impl Engine {
         }
     }
 
-    /// 同步上下文更新驱动的重组（同 C++ `OnContextUpdate`）：
+    /// 同步上下文更新驱动的重组：
     /// Processor 修改输入、清空组合或选项变化（`Context::set_option` 已按
     /// `OnOptionUpdate` 清掉未确认段）后，收尾执行一次原生组合。
     pub fn sync_composition(&mut self) -> bool {
@@ -442,7 +441,7 @@ impl Engine {
         true
     }
 
-    /// 同 C++ `ConcreteEngine::OnSelect`：截断部分候选、确认/前移分段，
+    /// 截断部分候选、确认/前移分段，
     /// 到末尾按 `_auto_commit` 直接提交或继续留空段，否则推进 caret 并重组。
     fn on_select(&mut self) {
         let input_len = self.context.input().len();
@@ -473,8 +472,7 @@ impl Engine {
         self.compose();
     }
 
-    /// 同 C++ `Context::Commit` + `ConcreteEngine::OnCommit`：
-    /// 按段写入提交历史、记录上屏文本、发 commit 通知后清空组合。
+    /// 提交组合：按段写入提交历史、记录上屏文本、发 commit 通知后清空组合。
     pub fn commit_composition(&mut self) -> bool {
         if !self.context.is_composing() {
             return false;
@@ -527,7 +525,7 @@ impl Engine {
         true
     }
 
-    /// 最近一次提交文本（同 C++ `Engine::sink` 收到的内容）。
+    /// 最近一次提交文本。
     pub fn committed_text(&self) -> &str {
         &self.last_committed
     }
@@ -631,7 +629,7 @@ impl Engine {
         if self.context.take_pending_confirm_selection() {
             self.confirm_current_selection();
         }
-        // 同 C++ `OnContextUpdate`：处理器改过输入/组合或选项后收尾重组。
+        // 处理器改过输入/组合或选项后收尾重组。
         self.sync_composition();
         result
     }

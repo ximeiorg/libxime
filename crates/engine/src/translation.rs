@@ -17,7 +17,7 @@ pub trait Translation: Send {
     fn set_exhausted(&mut self, exhausted: bool);
 
     /// Uniquifier 的原地合并补丁：`(已供给下标, 合并后候选)`，
-    /// 菜单侧据此写回旧槽（同 C++ 对 `candidates_` 的 `*previous` 替换）。默认空。
+    /// 菜单侧据此写回旧槽。默认空。
     fn take_replacements(&mut self) -> Vec<(usize, CandidatePtr)> {
         Vec::new()
     }
@@ -35,7 +35,7 @@ pub trait Translation: Send {
         Vec::new()
     }
 
-    /// 动态类型查询（同 C++ `an<T>` downcast）；Menu 据此下探最内层 MergedTranslation。
+    /// 动态类型查询；Menu 据此下探最内层 MergedTranslation。
     fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
         None
     }
@@ -251,8 +251,8 @@ impl Translation for UnionTranslation {
 
 /// 按 `compare` 轮转选择 translation（菜单用）。
 ///
-/// `previous` 与 `Menu::candidates_` 共享同一份已供给候选列表（同 C++
-/// `MergedTranslation(const CandidateList&)` 持有引用），比较时实时可见。
+/// `previous` 与 `Menu::candidates_` 共享同一份已供给候选列表，比较时
+/// 实时可见。
 pub struct MergedTranslation {
     previous: Arc<Mutex<Vec<CandidatePtr>>>,
     translations: Vec<Box<dyn Translation>>,
@@ -292,7 +292,7 @@ impl MergedTranslation {
         };
         let mut k = 0usize;
         while k < self.translations.len() {
-            // 先剔除已耗尽的流（同 C++ `Translation::Merge` 的 exhausted 检查）。
+            // 先剔除已耗尽的流。
             if self.translations[k].exhausted() {
                 self.translations.remove(k);
                 continue;
@@ -350,7 +350,7 @@ impl Translation for MergedTranslation {
         translation.pull(out, count);
         if translation.exhausted() {
             // 只标 exhausted、不丢流：子流里可能还压着未写回的合并补丁
-            // （同 C++ `candidates_` 原地替换，补丁随流丢弃菜单就写不回了）；
+            //（`candidates_` 原地替换，补丁随流丢弃菜单就写不回了）；
             // 死流由 `elect` 在下一次 `add` 时清理。
             self.exhausted = true;
         }
@@ -390,7 +390,7 @@ impl Translation for MergedTranslation {
     }
 }
 
-/// 缓存当前候选，同 C++ `CacheTranslation`：`Peek` 只读取源流一次，
+/// 缓存当前候选，`Peek` 只读取源流一次，
 /// `Next` 推进源流并丢弃缓存。
 pub struct CacheTranslation {
     source: Box<dyn Translation>,
@@ -444,7 +444,7 @@ impl Translation for CacheTranslation {
     }
 }
 
-/// 跳过同文本候选，同 C++ `DistinctTranslation`：只保留首次出现的文本。
+/// 跳过同文本候选，只保留首次出现的文本。
 pub struct DistinctTranslation {
     source: Box<dyn Translation>,
     cache: Option<CandidatePtr>,
@@ -518,7 +518,7 @@ impl Translation for DistinctTranslation {
 
 type ReplenishFn = Box<dyn FnMut(&mut VecDeque<CandidatePtr>) -> bool + Send>;
 
-/// 预取翻译，同 C++ `PrefetchTranslation`：`Replenish` 填充本地队列后，
+/// 预取翻译，`Replenish` 填充本地队列后，
 /// 先消费队列再向源流要候选。
 pub struct PrefetchTranslation {
     source: Box<dyn Translation>,
@@ -598,14 +598,13 @@ impl Translation for PrefetchTranslation {
     }
 }
 
-/// 懒去重过滤，同 C++ `UniquifiedTranslation`（CacheTranslation + Uniquify）：
-/// 菜单拉到的窗口里，重复文本被吸收进前一个候选（C++ 原地包成
-/// `UniquifiedCandidate`），遇到第一个不重复即停。`provided` 对应 C++
-/// `Menu::candidates_` 的文本集合。
+/// 懒去重过滤（缓存 + 去重）：菜单拉到的窗口里，重复文本被吸收进前一个
+/// 候选（原地包成 `UniquifiedCandidate`），遇到第一个不重复即停。
+/// `provided` 是 `Menu::candidates_` 的文本集合。
 pub struct UniquifiedTranslation {
     source: Box<dyn Translation>,
     cache: Option<CandidatePtr>,
-    /// 已供给候选（同 C++ `Menu::candidates_`），下标即菜单槽位。
+    /// 已供给候选，下标即菜单槽位。
     provided: Vec<CandidatePtr>,
     /// 待菜单写回的合并补丁。
     pending: Vec<(usize, CandidatePtr)>,
@@ -623,7 +622,7 @@ impl UniquifiedTranslation {
         result
     }
 
-    /// 同 C++ `Uniquify`：填缓存；文本已供给过则合并进前一个同文本候选
+    /// 填缓存；文本已供给过则合并进前一个同文本候选
     /// （原地包成 `UniquifiedCandidate`）并消费重复，直到第一个不重复。
     fn uniquify(&mut self) {
         loop {
@@ -655,7 +654,7 @@ impl UniquifiedTranslation {
         }
     }
 
-    /// 同 C++：重复候选 Append 进前一个同文本候选；二次合并从 items 重建。
+    /// 重复候选 Append 进前一个同文本候选；二次合并从 items 重建。
     fn merge(previous: CandidatePtr, duplicate: CandidatePtr) -> CandidatePtr {
         let mut items: Vec<CandidatePtr> = Vec::new();
         if let Some(uniquified) = previous.as_any().downcast_ref::<UniquifiedCandidate>() {

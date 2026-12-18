@@ -15,11 +15,11 @@ pub struct Page {
     pub candidates: Vec<CandidatePtr>,
 }
 
-/// 候选菜单：`result` 是 `merged → filter…` 链（同 C++ `result_`），
+/// 候选菜单：`result` 是 `merged → filter…` 链，
 /// filter 经 `add_filter` 懒挂入，直接写 `candidates`。
 pub struct Menu {
     candidates: Vec<CandidatePtr>,
-    /// 与 `MergedTranslation` 共享的已供给候选列表（同 C++ 引用 `candidates_`）。
+    /// 与 `MergedTranslation` 共享的已供给候选列表。
     previous: Arc<Mutex<Vec<CandidatePtr>>>,
     result: Box<dyn Translation>,
 }
@@ -47,7 +47,7 @@ impl Menu {
         }
     }
 
-    /// 同 C++ `Menu::AddTranslation`：进最内层 merged 流。
+    /// 进最内层 merged 流。
     pub fn add_translation(&mut self, translation: Box<dyn Translation>) {
         if let Some(merged) = self
             .result
@@ -57,8 +57,8 @@ impl Menu {
         {
             merged.add(translation);
         } else {
-            // AddFilter 之后才 AddTranslation（C++ 仍进 merged_）：链下不去，
-            // 用 union 流把整条链和新流包在一起，语义等价。
+            // AddFilter 之后才 AddTranslation：链下不去，用 union 流把
+            // 整条链和新流包在一起，语义等价。
             let current = std::mem::replace(&mut self.result, Box::new(UnionTranslation::new()));
             let mut union = UnionTranslation::new();
             union.add(current);
@@ -67,7 +67,7 @@ impl Menu {
         }
     }
 
-    /// 同 C++ `Menu::AddFilter`：filter 包住最外层流，候选原地写回。
+    /// filter 包住最外层流，候选原地写回。
     pub fn add_filter(&mut self, filter: &mut dyn Filter, input: &str) {
         let current = std::mem::replace(&mut self.result, Box::new(UnionTranslation::new()));
         self.result = filter.apply_with_input(current, &mut self.candidates, input);
@@ -100,7 +100,7 @@ impl Menu {
         std::mem::take(&mut self.candidates)
     }
 
-    /// 同 C++ `Menu::Prepare`：逐个 Peek 入槽再 Next。
+    /// 逐个 Peek 入槽再 Next。
     pub fn prepare(&mut self, requested: usize) -> usize {
         while self.candidates.len() < requested && !self.result.exhausted() {
             if let Some(candidate) = self.result.peek() {
@@ -113,7 +113,7 @@ impl Menu {
         self.candidates.len()
     }
 
-    /// 同 C++ `Uniquify` 对 `candidates_` 的原地替换：菜单写回合并补丁。
+    /// 写回合并补丁：菜单原地替换旧槽。
     fn apply_replacements(&mut self) {
         let drained: Vec<(usize, CandidatePtr)> = self.result.take_replacements();
         for (index, candidate) in drained {
@@ -140,14 +140,14 @@ impl Menu {
         !self.candidates.is_empty() || !self.result.exhausted()
     }
 
-    /// 把 merged 剩余候选全部备好（同 C++ `Menu::Prepare` 的整页语义）。
+    /// 把 merged 剩余候选全部备好。
     pub fn prepare_all(&mut self) -> usize {
         let before = self.candidates.len();
         self.prepare(usize::MAX);
         self.candidates.len() - before
     }
 
-    /// 只拉一个候选确认菜单非空（同 C++ `Menu::CreatePage` 前的探测）。
+    /// 只拉一个候选确认菜单非空。
     pub fn prepare_one(&mut self) -> bool {
         self.prepare(1) > 0
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# W0.5 快速差分：用已冻结的 C++ oracle golden trace 驱动 Rust 侧部署与逐步比较。
+# W0.5 快速差分：用已冻结的参考 oracle golden trace 驱动 Rust 侧部署与逐步比较。
 # 不编译参考实现，可用于每个 PR；大模型/真实用户数据见 check_optional.sh。
 #
 # 用法: check_golden.sh <shared_dir> <cases.json> <golden.jsonl> [ledger.json]

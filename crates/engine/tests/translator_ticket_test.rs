@@ -1,4 +1,4 @@
-//! W2.1：按 `klass@namespace` 装配翻译器（对齐 C++ `Ticket` 模型）。
+//! W2.1：按 `klass@namespace` 装配翻译器（对齐 `Ticket` 模型）。
 
 use std::sync::{Arc, Mutex};
 

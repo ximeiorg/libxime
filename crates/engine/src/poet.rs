@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::candidate::PhraseEntry;
 
-/// 造句图里的词条与候选共用的结构化词条（C++ `DictEntryList` 的元素）。
+/// 造句图里的词条与候选共用的结构化词条。
 pub type PoetEntry = PhraseEntry;
 
 pub type DictEntryList = Vec<PhraseEntry>;
@@ -27,7 +27,7 @@ pub struct Sentence {
     pub text: String,
     pub weight: f64,
     pub word_lengths: Vec<usize>,
-    /// 组成句子的词条（同 C++ `Sentence::components`）。
+    /// 组成句子的词条。
     pub components: Vec<PhraseEntry>,
 }
 

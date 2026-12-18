@@ -24,7 +24,7 @@ impl<'a> Ticket<'a> {
 
 /// 拆分 `engine/*` 列表里的 prescription：`klass` 或 `klass@namespace`。
 ///
-/// 对齐 C++ `Ticket(Engine*, component_type, prescription)`：无 `@` 后缀时
+/// 无 `@` 后缀时
 /// `name_space` 取组件类型（translator/segmentor/filter/processor），有则用
 /// `@` 后的别名覆盖。`klass` 始终是不带命名空间的基础组件名，用于查工厂。
 pub fn prescription_parts<'a>(

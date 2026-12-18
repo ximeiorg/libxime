@@ -1,7 +1,7 @@
-//! 音节切分点集合，同 C++ `Spans`（`rime/gear/translator_commons.h`）。
+//! 音节切分点集合。
 //!
-//! 用一组递增去重的顶点表示音节边界；与 C++ 一样，`count()` 返回顶点数减一
-//! （空时为 0），`previous_stop` / `next_stop` 找不到时返回传入位置本身。
+//! 用一组递增去重的顶点表示音节边界；`count()` 返回顶点数减一（空时为 0），
+//! `previous_stop` / `next_stop` 找不到时返回传入位置本身。
 
 use std::ops::RangeInclusive;
 
@@ -64,7 +64,7 @@ impl Spans {
         &self.vertices
     }
 
-    /// 同 C++ `Spans::set_vertices`：直接替换顶点表。
+    /// 直接替换顶点表。
     pub fn set_vertices(&mut self, vertices: Vec<usize>) {
         self.vertices = vertices;
     }
@@ -98,7 +98,7 @@ impl Spans {
         caret_pos
     }
 
-    /// 同 C++ `Spans::Count()`：顶点数减一。
+    /// 顶点数减一。
     pub fn count(&self) -> usize {
         if self.vertices.is_empty() {
             0
@@ -107,7 +107,7 @@ impl Spans {
         }
     }
 
-    /// 同 C++ `Spans::Count(start_pos, end_pos)`：统计开区间 `(start, end]` 内的顶点数。
+    /// 统计开区间 `(start, end]` 内的顶点数。
     pub fn count_in(&self, start_pos: usize, end_pos: usize) -> usize {
         self.vertices
             .iter()

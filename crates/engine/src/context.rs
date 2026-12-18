@@ -119,7 +119,7 @@ pub struct Context {
     menu: Option<Menu>,
     commit_history: Vec<CommitRecord>,
     chord: ChordState,
-    /// 组合纪元：非追加式输入变化或选项变化时递增（同 C++ `composition_epoch_`）。
+    /// 组合纪元：非追加式输入变化或选项变化时递增。
     composition_epoch: u64,
     /// Processor 请求 API 层上屏的文本与类型。
     pending_commit: Option<(String, String)>,
@@ -129,13 +129,13 @@ pub struct Context {
     /// 本次提交是否来自「确认/选择候选」；只有它才会触发 select 通知，
     /// 原始上屏（Return / 标点直出等）对应参考实现的 `Context::Commit` 路径，不发 select。
     pending_commit_select: bool,
-    /// 本次提交是否走 C++ `Engine::CommitText` 口径：直接落历史 + sink，
-    /// 不经 `Context::Commit`，不发 commit/select 通知，也不学习/编码/刷新预测。
+    /// 本次提交是否静默：直接落历史 + sink，不经 `Context::Commit`，
+    /// 不发 commit/select 通知，也不学习/编码/刷新预测。
     pending_commit_silent: bool,
     /// Processor 请求走 Engine 原生选择的候选下标；由 `select_menu_candidate` 写入。
     pending_select_index: Option<usize>,
-    /// Processor 请求确认当前选择（同 C++ `Context::ConfirmCurrentSelection` 的
-    /// select 通知效果）；由 Engine 在按键收尾时执行 `OnSelect`。
+    /// Processor 请求确认当前选择（select 通知效果）；由 Engine 在按键
+    /// 收尾时执行 `OnSelect`。
     pending_confirm_selection: bool,
     /// Processor 请求的翻页动作：-1 上一页，1 下一页。
     pending_page: Option<i32>,
@@ -181,7 +181,7 @@ impl Context {
         self.update_notifier = notifier;
     }
 
-    /// 组合更新计数：每次 `notify_update` 递增（同 C++ `update_notifier` 触发口径）。
+    /// 组合更新计数：每次 `notify_update` 递增。
     pub fn update_serial(&self) -> u64 {
         self.update_serial
     }
@@ -309,7 +309,7 @@ impl Context {
         } else {
             self.options.remove(option);
         }
-        // 同 C++ `Context::set_option`：不做值比较，每次写入都发 option 通知
+        // 不做值比较，每次写入都发 option 通知
         // （`Engine::OnOptionUpdate` 也无条件刷新未确认段）。切方案时
         // `InitializeOptions` 按 `switches[].reset` 回写选项，即使值没变也要
         // 让宿主/Lua 看到通知序列。
@@ -336,12 +336,12 @@ impl Context {
         &self.properties
     }
 
-    /// 显式设置过的选项名集合（与 C++ `Context::options()` 同口径）。
+    /// 显式设置过的选项名集合。
     pub fn option_names(&self) -> &BTreeSet<String> {
         &self.options
     }
 
-    /// 只清理 `_` 开头的局部选项与属性（同 C++ `ClearTransientOptions`）。
+    /// 只清理 `_` 开头的局部选项与属性。
     pub fn clear_transient_options(&mut self) {
         self.options.retain(|name| !name.starts_with('_'));
         self.properties.retain(|name, _| !name.starts_with('_'));
@@ -385,12 +385,11 @@ impl Context {
 
     pub fn set_input(&mut self, input: impl Into<String>) {
         let input = input.into();
-        // 严格追加不算合成失效（同 C++ `set_input` 的纪元规则）。
+        // 严格追加不算合成失效。
         if input.len() <= self.input.len() || !input.starts_with(self.input.as_str()) {
             self.bump_composition_epoch();
         }
-        // 同 C++ `PushInput`/`Clear` 口径：真正变化才通知；Session 重建时
-        // 回写同值不重复触发。
+        // 真正变化才通知；Session 重建时回写同值不重复触发。
         if input != self.input {
             self.input = input;
             self.notify_update();
@@ -411,7 +410,7 @@ impl Context {
     }
 
     pub fn set_caret_pos(&mut self, caret_pos: usize) {
-        // 位置按 UTF-8 字节计（同 C++ `Context::caret_pos_`）；为保持 Rust
+        // 位置按 UTF-8 字节计；为保持 Rust
         // 字符串边界安全，落在多字节字符内部时退到字符起点。
         let mut pos = caret_pos.min(self.input.len());
         while pos > 0 && !self.input.is_char_boundary(pos) {
@@ -524,7 +523,7 @@ impl Context {
         true
     }
 
-    /// 删除光标之后的 `count` 个字节（同 C++ `DeleteInput`）。
+    /// 删除光标之后的 `count` 个字节。
     pub fn delete_input(&mut self, count: usize) -> bool {
         let start = self.caret_pos;
         let end = self.caret_pos + count;
@@ -548,12 +547,12 @@ impl Context {
         pos
     }
 
-    /// 清空输入与组合；同 C++ `Context::Clear`。
+    /// 清空输入与组合。
     pub fn clear(&mut self) {
         self.input.clear();
         self.caret_pos = 0;
         self.composition = Segmentation::default();
-        // 同 C++ `Context::Clear`：组合清空后段与其菜单一并消失，会话级
+        // 组合清空后段与其菜单一并消失，会话级
         // 候选菜单（末段菜单的镜像）也要清掉，否则切方案后仍留着旧候选。
         self.menu = None;
         self.pending_select_index = None;
@@ -568,7 +567,7 @@ impl Context {
         self.notify_abort();
     }
 
-    /// 选中组合末段候选并更新状态（不通知）；同 C++ `Context::Select` 的状态部分。
+    /// 选中组合末段候选并更新状态（不通知）。
     ///
     /// 会话侧候选挂在 Context 菜单（段菜单只是引擎翻译的中间产物）；
     /// 指针落在 Context 菜单上时把它装入末段菜单，让原生 `Close/Confirm`
@@ -663,7 +662,7 @@ impl Context {
         true
     }
 
-    /// 选中组合末段候选；同 C++ `Context::Select`。
+    /// 选中组合末段候选。
     pub fn select(&mut self, index: usize) -> bool {
         if !self.set_selected_candidate_mode(index, false) {
             return false;
@@ -672,7 +671,7 @@ impl Context {
         true
     }
 
-    /// 删除候选（通知 Memory 等监听者）；同 C++ `Context::DeleteCandidate`。
+    /// 删除候选（通知 Memory 等监听者）。
     pub fn delete_candidate(&mut self, index: usize) -> bool {
         let Some(segment) = self.composition.back() else {
             return false;
@@ -697,7 +696,7 @@ impl Context {
         self.delete_candidate(index)
     }
 
-    /// 确认当前选中的状态部分（不通知）；同 C++ `Context::ConfirmCurrentSelection`。
+    /// 确认当前选中的状态部分（不通知）。
     pub fn mark_confirmed_selection(&mut self) -> bool {
         let Some(segment) = self.composition.back_mut() else {
             return false;
@@ -710,7 +709,7 @@ impl Context {
         true
     }
 
-    /// 确认当前选中候选；同 C++ `Context::ConfirmCurrentSelection`。
+    /// 确认当前选中候选。
     pub fn confirm_current_selection(&mut self) -> bool {
         if !self.mark_confirmed_selection() {
             return false;
@@ -719,7 +718,7 @@ impl Context {
         true
     }
 
-    /// 编辑输入前标记之前的选中段；同 C++ `Context::BeginEditing`。
+    /// 编辑输入前标记之前的选中段。
     pub fn begin_editing(&mut self) {
         let segments = self.composition.segments_mut();
         for segment in segments.iter_mut().rev() {
@@ -837,7 +836,7 @@ impl Context {
         self.pending_commit_silent = false;
     }
 
-    /// C++ `Engine::CommitText` 口径的提交请求（`AsciiComposer` 上屏等）。
+    /// 静默提交请求（`AsciiComposer` 上屏等）。
     pub fn request_commit_silent(&mut self, text: impl Into<String>) {
         self.pending_commit = Some((text.into(), "raw".to_string()));
         self.pending_commit_input = None;
@@ -917,7 +916,7 @@ impl Context {
         self.pending_select_index.take()
     }
 
-    /// Processor 请求确认当前选择（同 C++ `ConfirmCurrentSelection` 的语义）。
+    /// Processor 请求确认当前选择。
     pub fn request_confirm_selection(&mut self) {
         self.pending_confirm_selection = true;
     }
@@ -938,7 +937,7 @@ impl Context {
         &self.commit_history
     }
 
-    /// 同 C++ `CommitHistory::Push`：保留最多 20 条。
+    /// 保留最多 20 条。
     pub fn push_commit_record(&mut self, commit_type: impl Into<String>, text: impl Into<String>) {
         self.commit_history.push(CommitRecord {
             text: text.into(),
@@ -949,7 +948,7 @@ impl Context {
         }
     }
 
-    /// 同 C++ `CommitHistory::clear`：未处理 BackSpace/Return 时清空。
+    /// 未处理 BackSpace/Return 时清空。
     pub fn clear_commit_history(&mut self) {
         self.commit_history.clear();
     }
@@ -992,7 +991,7 @@ impl Context {
         if self.menu.is_some() {
             return true;
         }
-        // 同 C++ `Context::HasMenu`：组合末段带非空菜单也算有候选
+        // 组合末段带非空菜单也算有候选
         // （引擎逐段翻译路径的段菜单）。
         self.composition
             .segments()
@@ -1023,7 +1022,7 @@ impl Context {
     }
 
     pub(crate) fn set_composition(&mut self, composition: Segmentation) {
-        // C++ 侧组合由 Engine 原地改写，不发 update 通知。
+        // 组合由 Engine 原地改写，不发 update 通知。
         self.composition = composition;
     }
 

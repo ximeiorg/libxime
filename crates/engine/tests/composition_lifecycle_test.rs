@@ -253,7 +253,7 @@ fn option_change_refreshes_non_confirmed_composition() {
     engine.set_input("ab");
     assert_eq!(*calls.lock().expect("calls"), vec!["a", "b"]);
 
-    // 同 C++ `OnOptionUpdate`：选项变化清掉未确认段，并触发一次重组。
+    // 选项变化清掉未确认段，并触发一次重组。
     assert!(engine.process_key(&KeyEvent::new(0, 0)));
     assert!(engine.context().get_option("flag"));
     assert_eq!(*calls.lock().expect("calls"), vec!["a", "b", "a", "b"]);

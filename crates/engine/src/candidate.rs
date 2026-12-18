@@ -341,7 +341,7 @@ impl Candidate for UniquifiedCandidate {
     }
 }
 
-/// 结构化词条，同 C++ `DictEntry`（`rime/dict/vocabulary.h`）。
+/// 结构化词条。
 ///
 /// Phrase/Sentence 候选都持有一份；`code` 是音节 id 序列，
 /// `matching_code_size` 标记实际匹配的音节数（预测匹配时小于完整编码）。
@@ -360,17 +360,17 @@ pub struct PhraseEntry {
 }
 
 impl PhraseEntry {
-    /// 同 C++ `DictEntry::IsExactMatch`。
+    /// 精确匹配：未标记或全部音节命中。
     pub fn is_exact_match(&self) -> bool {
         self.matching_code_size == 0 || self.matching_code_size == self.code.len()
     }
 
-    /// 同 C++ `DictEntry::IsPredictiveMatch`。
+    /// 预测匹配：命中数大于 0 且小于完整编码。
     pub fn is_predictive_match(&self) -> bool {
         self.matching_code_size != 0 && self.matching_code_size < self.code.len()
     }
 
-    /// 同 C++ `Phrase::matching_code_size`：未标记时视为完整编码。
+    /// 未标记时视为完整编码。
     pub fn matching_code_size(&self) -> usize {
         if self.matching_code_size != 0 {
             self.matching_code_size
@@ -385,8 +385,7 @@ impl PhraseEntry {
     }
 }
 
-/// 音节切分器看到的 Phrase 信息（C++ `PhraseSyllabifier::Syllabify(const Phrase*)`
-/// 只需 start/end/code/word_lengths）。
+/// 音节切分器看到的 Phrase 信息（只需 start/end/code/word_lengths）。
 pub struct PhraseSyllabifyView<'a> {
     pub start: usize,
     pub end: usize,
@@ -394,12 +393,12 @@ pub struct PhraseSyllabifyView<'a> {
     pub word_lengths: &'a [usize],
 }
 
-/// 计算 Phrase/Sentence 音节切分点，同 C++ `PhraseSyllabifier`。
+/// 计算 Phrase/Sentence 音节切分点。
 pub trait PhraseSyllabifier: Send + Sync {
     fn syllabify(&self, phrase: PhraseSyllabifyView<'_>) -> Spans;
 }
 
-/// 同 C++ `ScriptSyllabifier::Syllabify`：沿音节图与候选 `code` 走唯一路径，
+/// 沿音节图与候选 `code` 走唯一路径，
 /// 收集音节边界顶点。`origin` 是段起点在整段输入中的字节偏移。
 pub struct GraphSyllabifier {
     graph: Arc<SyllableGraph>,
@@ -456,7 +455,7 @@ impl PhraseSyllabifier for GraphSyllabifier {
     }
 }
 
-/// 同 C++ `SentenceSyllabifier`：按 `word_lengths` 累加出切分点。
+/// 按 `word_lengths` 累加出切分点。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SentenceSyllabifier;
 
@@ -491,7 +490,7 @@ impl PhraseSyllabifier for StaticSpansSyllabifier {
     }
 }
 
-/// Phrase 候选，同 C++ `Phrase`（`rime/gear/translator_commons.h`）。
+/// Phrase 候选。
 pub struct PhraseCandidate {
     entry: PhraseEntry,
     candidate_type: String,
@@ -598,7 +597,7 @@ impl PhraseCandidate {
         self.entry.matching_code()
     }
 
-    /// 同 C++ `Phrase::spans`：未挂 syllabifier 时返回空 spans。
+    /// 未挂 syllabifier 时返回空 spans。
     pub fn spans(&self) -> Spans {
         match &self.syllabifier {
             Some(syllabifier) => syllabifier.syllabify(PhraseSyllabifyView {
@@ -654,7 +653,7 @@ impl Candidate for PhraseCandidate {
     }
 }
 
-/// Sentence 候选，同 C++ `Sentence`：`Phrase` 的扩展，额外记录组成词条与
+/// Sentence 候选，`Phrase` 的扩展，额外记录组成词条与
 /// 各词占用的输入长度；`extend` 同步累加文本与编码，`offset` 平移起止。
 #[derive(Default)]
 pub struct SentenceCandidate {
@@ -672,7 +671,7 @@ impl SentenceCandidate {
         Self::default()
     }
 
-    /// 同 C++ `Sentence::Extend`。
+    /// 句尾追加另一个词条。
     pub fn extend(&mut self, another: PhraseEntry, end_pos: usize, new_weight: f64) {
         self.entry.weight = new_weight;
         self.entry.text.push_str(&another.text);
@@ -682,7 +681,7 @@ impl SentenceCandidate {
         self.end = end_pos;
     }
 
-    /// 同 C++ `Sentence::Offset`。
+    /// 平移句子的 start/end。
     pub fn offset(&mut self, offset: usize) {
         self.start += offset;
         self.end += offset;

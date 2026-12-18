@@ -96,17 +96,19 @@ impl Session {
                 });
         let mut script_system: Vec<engine::candidate::CandidatePtr> = Vec::new();
         let mut script_insert_at: Option<usize> = None;
-        // C++ `EchoTranslation`（UniqueTranslation）：有其他候选即压制；
-        // 分类侧收集 `raw` 候选，链接搬运完后按此规则决定去留。
+        // 有其他候选即压制；分类侧收集 `raw` 候选，链接搬运完后按此规则
+        // 决定去留。
         let mut echo_pending: Vec<engine::candidate::CandidatePtr> = Vec::new();
-        // 码表翻译器只有在主翻译器完全没有候选时才回退造句（同 C++
-        // `TableTranslator::Query`：enable_sentence && !translation）。
+        // 码表翻译器只有在主翻译器完全没有候选时才回退造句
+        // （enable_sentence && !translation）。
         let mut has_translation_candidates = false;
         // W1.7：引擎组件链产出候选——末段段菜单优先（逐段翻译的并集流），
         // 没有时取整串兜底菜单（`install_context_menu_fallback` 产物）；
         // 脚本类候选延后与用户词、句候选交错，其余按链序保留。
         let engine_links = self.take_engine_translations();
-        if engine_links.is_empty() {
+        // 影子路径判据：引擎组件链没有产出（下面搬运时 `engine_links` 被移走）。
+        let shadow_path = engine_links.is_empty();
+        if shadow_path {
             // 引擎链没有产出：回退 Session 侧影子翻译器。
             for translator in &mut self.translators {
                 let is_script = !translator.is_table();
@@ -202,7 +204,7 @@ impl Session {
         if script_mode {
             // W1.7：引擎组件链已产出合并流（系统词+用户词+句候选），这里只
             // 去重并做 opencc 转换。
-            // 同 C++ `DistinctTranslation`：同一文本只保留先出现的候选。
+            // 同一文本只保留先出现的候选。
             let mut seen = std::collections::BTreeSet::new();
             script_system.retain(|candidate| seen.insert(candidate.text().to_string()));
             let mut forms = Vec::new();
@@ -224,8 +226,10 @@ impl Session {
                 .unwrap_or(collected.len())
                 .min(collected.len());
             collected.splice(insert_at..insert_at, forms);
-        } else {
-            // 非脚本翻译器（码表翻译器 / 未装配脚本翻译器）保留原有用户词与句候选管线。
+        } else if shadow_path {
+            // 影子路径（引擎链无产出）：Session 级用户词与句候选兜底——
+            // 无 `engine` 段的方案直接透传，这层是 Rust 影子语义；声明了
+            // 引擎链的方案用户词已并入翻译流，不再走这里。
             if self.user_dict_enabled
                 && user_dict_allowed
                 && !lookup_input.is_empty()
@@ -265,7 +269,7 @@ impl Session {
             let has_reliable_user_phrase_old = fallback_user_candidates
                 .iter()
                 .any(|candidate| candidate.end() == lookup_input.len());
-            // 同 C++：只有码表翻译器（`TableTranslator::Query` 的
+            // 只有码表翻译器（`TableTranslator::Query` 的
             // `enable_sentence`）与脚本翻译器（Poet）会造句。方案里只有
             // `reverse_lookup_translator` 之类的其它翻译器时不造句。
             // 判据取引擎实际装配的翻译器：方案未声明 `engine` 段时引擎会补
@@ -289,61 +293,43 @@ impl Session {
                     collected.extend(self.prefix_entries(lookup_input));
                 }
             }
-        }
-        if self
-            .engine
-            .schema()
-            .config()
-            .get_bool("translator/sentence_over_completion")
-            .unwrap_or(false)
-            && collected
-                .first()
-                .is_some_and(|candidate| candidate.candidate_type() == "completion")
-            && let Some(index) = collected
-                .iter()
-                .position(|candidate| candidate.candidate_type() == "sentence")
-        {
-            let sentence = collected.remove(index);
-            collected.insert(0, sentence);
+            let has_user_words =
+                !fallback_user_candidates.is_empty() || !fallback_user_completions.is_empty();
+            if !fallback_user_candidates.is_empty() {
+                let table_exact = collected
+                    .iter()
+                    .take_while(|candidate| candidate.genuine_type() == "table")
+                    .count();
+                collected.splice(
+                    table_exact..table_exact,
+                    std::mem::take(&mut fallback_user_candidates),
+                );
+            }
+            if !fallback_user_completions.is_empty() {
+                let insert_at = collected
+                    .iter()
+                    .position(|candidate| {
+                        matches!(candidate.genuine_type(), "completion" | "sentence")
+                    })
+                    .unwrap_or(collected.len());
+                collected.splice(
+                    insert_at..insert_at,
+                    std::mem::take(&mut fallback_user_completions),
+                );
+            }
+            if has_user_words {
+                // 用户词和码表里的同一条会各出一份，合并成一条再展示，
+                // 否则学过的词上屏后候选列表会多出一个重复项。
+                let mut seen = std::collections::BTreeSet::new();
+                collected.retain(|candidate| seen.insert(candidate.text().to_string()));
+            }
         }
         if !lookup_input.is_empty() {
-            // 反查候选由引擎级 `reverse_lookup_translator` 产出（同 C++
-            // `ReverseLookupTranslator` 是 Translator），不再由 Session 手工
-            // 插入——手工插入的候选会被引擎段菜单覆盖，且顺序与参考实现不符。
-            // 用户词：精确词跟码表精确候选并列，码表已有精确命中时排在其后
-            // （`PreferUserPhrase`）；补全词排在反查之后、码表补全之前。
-            if !script_mode {
-                let has_user_words =
-                    !fallback_user_candidates.is_empty() || !fallback_user_completions.is_empty();
-                if !fallback_user_candidates.is_empty() {
-                    let table_exact = collected
-                        .iter()
-                        .take_while(|candidate| candidate.genuine_type() == "table")
-                        .count();
-                    collected.splice(
-                        table_exact..table_exact,
-                        std::mem::take(&mut fallback_user_candidates),
-                    );
-                }
-                if !fallback_user_completions.is_empty() {
-                    let insert_at = collected
-                        .iter()
-                        .position(|candidate| {
-                            matches!(candidate.genuine_type(), "completion" | "sentence")
-                        })
-                        .unwrap_or(collected.len());
-                    collected.splice(
-                        insert_at..insert_at,
-                        std::mem::take(&mut fallback_user_completions),
-                    );
-                }
-                if has_user_words {
-                    // 用户词和码表里的同一条会各出一份，合并成一条再展示，
-                    // 否则学过的词上屏后候选列表会多出一个重复项。
-                    let mut seen = std::collections::BTreeSet::new();
-                    collected.retain(|candidate| seen.insert(candidate.text().to_string()));
-                }
-            }
+            // 反查候选由引擎级 `reverse_lookup_translator` 产出（它本身就是
+            // Translator），不再由 Session 手工插入——手工插入的候选会被
+            // 引擎段菜单覆盖，且顺序与参考实现不符。
+            // 用户词由码表翻译流的 `uter_` 侧并入（`TableTranslation` 的
+            // `PreferUserPhrase` 交错），同文本重复由 `DistinctTranslation` 收敛。
             if let Some(filter) = &self.reverse_lookup_filter {
                 collected = filter.apply(collected);
             }
@@ -376,8 +362,8 @@ impl Session {
                 })
                 .collect();
             let config = self.engine.schema().config();
-            // 同 C++ `T9Filter` ctor：拼音九键（有 script_translator）默认开启
-            // 单字提权（插入点第 5 个候选）；英文九键默认关闭。配置可覆盖。
+            // 拼音九键（有 script_translator）默认开启单字提权（插入点第 5
+            // 个候选）；英文九键默认关闭。配置可覆盖。
             let has_script_translator = config.get_list("engine/translators").is_some_and(|list| {
                 list.iter().any(|item| {
                     item.as_value()
@@ -389,11 +375,10 @@ impl Session {
                 .get_int("t9/single_char_promote_after")
                 .map(|value| value.max(0) as usize);
             let promote_after = configured.unwrap_or(if has_script_translator { 5 } else { 0 });
-            // 同 C++ `T9Filter::Apply` + `T9Translation::IsPromotableSingle`：
-            // 默认提权只对纯数字输入生效。含分词键时首音节已收敛，Rust 候选
-            // 的 start 均归一为 0，无法复现 C++ 的 start>0 排除，故不提权。
-            // 显式配置 `single_char_promote_after` 时按配置生效（接口级调用
-            // 不经过按键门控）。
+            // 默认提权只对纯数字输入生效。含分词键时首音节已收敛，候选的
+            // start 均归一为 0，无法复现 start>0 排除，故不提权。显式配置
+            // `single_char_promote_after` 时按配置生效（接口级调用不经过
+            // 按键门控）。
             let digit_lead =
                 !lookup_input.is_empty() && lookup_input.chars().all(|c| c.is_ascii_digit());
             let promote_after = if digit_lead || configured.is_some() {
@@ -423,18 +408,17 @@ impl Session {
                         .filter_map(|index| collected.get(index).cloned())
                         .collect()
                 } else {
-                    // C++ 默认提权：窗口首项与头部末项重叠，重复项由
-                    // uniquifier 合并成 `uniquified` 候选。C++ 的
-                    // `Menu::CreatePage` 会额外探测第 5 个之后的重复，而
-                    // Rust 的 `menu.prepare(page_size)` 拉满即停；这里在进
-                    // 菜单前主动合并一次，保证首页槽位语义一致。
+                    // 默认提权：窗口首项与头部末项重叠，重复项由 uniquifier
+                    // 合并成 `uniquified` 候选。菜单翻页会额外探测第 5 个之后
+                    // 的重复，而 `menu.prepare(page_size)` 拉满即停；这里在
+                    // 进菜单前主动合并一次，保证首页槽位语义一致。
                     let promoted = plugin_t9::filter_component::promote_single_chars_window(
                         collected,
                         promote_after,
                         max_lift,
                     );
-                    // 仅纯数字输入做主动合并：含分词键时 C++ 的后缀窗口
-                    // 不把重复暴露在首页（如 `64'6` 的第 5 个「吗」不合并）。
+                    // 仅纯数字输入做主动合并：含分词键时后缀窗口不把重复
+                    // 暴露在首页（如 `64'6` 的第 5 个「吗」不合并）。
                     let all_digits = !lookup_input.is_empty()
                         && lookup_input.chars().all(|c| c.is_ascii_digit());
                     if self.uniquifier && all_digits {
@@ -450,8 +434,8 @@ impl Session {
             filtered.append(candidate);
         }
         if filtered.size() > 0 || !self.lua_filters.is_empty() {
-            // 去重同 C++ 挂在 Menu 上的懒过滤：菜单拉多少就检查多少，
-            // 深处重复不会把首页候选包成 uniquified。
+            // 去重是挂在 Menu 上的懒过滤：菜单拉多少就检查多少，深处重复
+            // 不会把首页候选包成 uniquified。
             let mut translation: Box<dyn Translation> = if self.uniquifier {
                 Box::new(engine::translation::UniquifiedTranslation::new(Box::new(
                     filtered,
@@ -463,8 +447,8 @@ impl Session {
                 translation =
                     filter.apply_lazy_with_segments(translation, input, segmentation.segments());
             }
-            // 同 C++ 菜单逐次翻译重建：先清旧候选，否则 add_translation
-            // 会在复用的 context 菜单上累积出重复候选。
+            // 菜单逐次翻译重建：先清旧候选，否则 add_translation 会在复用
+            // 的 context 菜单上累积出重复候选。
             self.engine.context_mut().clear_menu();
             let menu = self.engine.context_mut().ensure_menu();
             menu.add_translation(translation);
@@ -484,7 +468,7 @@ impl Session {
                 self.engine.context_mut().clear_menu();
             }
         }
-        // 同 C++ `Context::update_notifier`：上下文更新后通知 Lua，
+        // 上下文更新后通知 Lua，
         // 让 `ctx.update_notifier` 监听者看到本轮最新组合与候选。
         self.run_lua_update();
     }
@@ -522,17 +506,17 @@ impl Session {
             let selected = self.engine.context_mut().take_pending_commit_select();
             let silent = self.engine.context_mut().take_pending_commit_silent();
             if silent {
-                // C++ `Engine::CommitText`（AsciiComposer 上屏等）：直接落历史
-                // + sink，无 commit/select 通知，无学习/编码/预测刷新。
+                // 直接落历史的提交（AsciiComposer 上屏等）：历史 + sink，
+                // 无 commit/select 通知，无学习/编码/预测刷新。
                 self.commit_engine_raw(&text);
             } else {
                 self.learn_selected_entry(&text, code.as_deref(), &commit_type);
                 self.commit_text_typed(&text, &commit_type);
-                // 只有候选确认/选择（C++ `Context::ConfirmCurrentSelection`）才发
-                // select；原始上屏（Return / 标点直出）只有 commit + update。
+                // 只有候选确认/选择才发 select；原始上屏（Return / 标点直出）
+                // 只有 commit + update。
                 if selected {
-                    // C++：select 信号嵌套 engine OnSelect → Commit(commit)+Clear(update)，
-                    // select 通知最后才到 oracle。
+                    // select 信号嵌套 OnSelect → Commit(commit)+Clear(update)，
+                    // select 通知最后才到。
                     self.engine.context_mut().notify_select();
                 }
             }
@@ -634,8 +618,8 @@ impl Session {
     /// （兜底路径接管）。
     fn drain_menu_translations(menu: &mut engine::menu::Menu) -> Vec<Box<dyn Translation>> {
         let mut links: Vec<Box<dyn Translation>> = Vec::new();
-        // 同 C++ `Composition` 段菜单持久保留候选：只克隆已备候选，
-        // 不掏空段菜单，非末段的 preedit 才能取到已选词（如 `ni.` 的 `你`）。
+        // 段菜单持久保留候选：只克隆已备候选，不掏空段菜单，非末段的
+        // preedit 才能取到已选词（如 `ni.` 的 `你`）。
         let mut prepared = engine::translation::FifoTranslation::new();
         for index in 0..menu.candidate_count() {
             if let Some(candidate) = menu.candidate_at(index) {
@@ -646,8 +630,8 @@ impl Session {
             links.push(Box::new(prepared));
         }
         let mut chain = menu.take_translations();
-        // 同 C++ 懒分页口径：合并补丁只在菜单真拉到深处才写回，
-        // 搬运流取引擎级 uniquifier 之下的源流，由消费菜单懒去重。
+        // 懒分页：合并补丁只在菜单真拉到深处才写回，搬运流取引擎级
+        // uniquifier 之下的源流，由消费菜单懒去重。
         for link in chain.iter_mut() {
             if let Some(source) = link.take_uniquified_source() {
                 *link = source;
@@ -672,16 +656,16 @@ impl Session {
             .and_then(|cell| {
                 let mut borrowed = cell.borrow_mut();
                 let mut fifo = engine::translation::FifoTranslation::new();
-                // 同 C++ `Composition` 段菜单持久保留候选：只克隆已备候选，
-                // 不掏空段菜单，非末段的 preedit 才能取到已选词（如 `ni.` 的 `你`）。
+                // 段菜单持久保留候选：只克隆已备候选，不掏空段菜单，非末段的
+                // preedit 才能取到已选词（如 `ni.` 的 `你`）。
                 for index in 0..borrowed.candidate_count() {
                     if let Some(candidate) = borrowed.candidate_at(index) {
                         fifo.append(candidate);
                     }
                 }
                 let mut chain = borrowed.take_translations();
-                // 同 C++ 懒分页口径：合并补丁只在菜单真拉到深处才写回，
-                // 搬运流取引擎级 uniquifier 之下的源流，由消费菜单懒去重。
+                // 懒分页：合并补丁只在菜单真拉到深处才写回，搬运流取引擎级
+                // uniquifier 之下的源流，由消费菜单懒去重。
                 for link in chain.iter_mut() {
                     if let Some(source) = link.take_uniquified_source() {
                         *link = source;
@@ -693,7 +677,7 @@ impl Session {
                         link.next();
                     }
                 }
-                // 同 C++ `Menu::empty`：空菜单不搬运（兑底路径接管）。
+                // 空菜单不搬运（兑底路径接管）。
                 if fifo.is_empty() {
                     None
                 } else {
@@ -770,7 +754,7 @@ impl Session {
         const SHIFT_MASK: i32 = 1 << 0;
         const XK_BACKSPACE: u32 = 0xff08;
         const XK_RETURN: u32 = 0xff0d;
-        // 同 C++ `CommitHistory::Push(const KeyEvent&)`：未处理键里无修饰的
+        // 未处理键里无修饰的
         // BackSpace/Return 清空历史，可打印 ASCII 记一条 `thru`。
         if key.modifier() == 0 {
             let keycode = key.keycode();
@@ -836,7 +820,7 @@ impl Session {
         if !auto_select {
             return false;
         }
-        // librime 的自动上屏由 auto_select 一项控制，唯一候选即上屏，没有单独的开关。
+        // 自动上屏由 auto_select 一项控制，唯一候选即上屏，没有单独的开关。
         let pattern = (!auto_select_pattern.is_empty())
             .then(|| regex::Regex::new(&auto_select_pattern).ok())
             .flatten();

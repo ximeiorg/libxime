@@ -158,7 +158,7 @@ impl XimeApi {
             session.option_state.insert(name.to_string(), value);
             // `Engine::OnOptionUpdate`：选项必须写入 Context，条件组件、
             // Lua `ctx:get_option` 与 ascii_mode 依赖它；选项变化清掉未确认
-            // 段后由引擎收尾重组（同 C++ 同步 Compose 生命周期）。
+            // 段后由引擎收尾重组。
             session.engine.context_mut().set_option(name, value);
             session.engine.sync_composition();
             for runtime in &session.lua_runtimes {
@@ -180,7 +180,7 @@ impl XimeApi {
         self.options.get(name).copied().unwrap_or(false)
     }
 
-    /// 同 C++ `RimeSetProperty`：属性写入指定会话的 `Context`，
+    /// 属性写入指定会话的 `Context`，
     /// 由 `Context::set_property` 发 property 通知（含 Lua 同步）。
     pub fn set_property(&mut self, session_id: u64, name: &str, value: &str) -> bool {
         let Some(session) = self.sessions.get_mut(&session_id) else {
@@ -191,7 +191,7 @@ impl XimeApi {
         true
     }
 
-    /// 同 C++ `RimeGetProperty`：从指定会话的 `Context` 读属性。
+    /// 从指定会话的 `Context` 读属性。
     pub fn get_property(&self, session_id: u64, name: &str) -> Option<String> {
         let session = self.sessions.get(&session_id)?;
         let value = session.engine.context().get_property(name);

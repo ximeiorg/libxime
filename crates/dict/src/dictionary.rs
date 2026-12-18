@@ -1075,7 +1075,7 @@ impl Dictionary {
                 .map(|value| vec![(code.len(), value)])
                 .unwrap_or_default()
         };
-        // 同 C++ DictEntryIterator：每个音节匹配一个 chunk，按堆序供给。
+        // 每个音节匹配一个 chunk，按堆序供给。
         let mut chunks: Vec<LookupChunk> = Vec::new();
         for (matched_length, spelling_id) in keys {
             let spellings = self.prism.query_spelling(spelling_id as u32);
@@ -1095,7 +1095,7 @@ impl Dictionary {
                 } else {
                     0
                 };
-                // 同 C++ `DictEntryIterator::Peek`：comment = "~" + 剩余码。
+                // comment = "~" + 剩余码。
                 let comment = if remaining_code_length > 0 {
                     format!("~{}", &syllable[code.len()..])
                 } else {
@@ -1150,7 +1150,7 @@ impl Dictionary {
     }
 }
 
-/// 码表查询的一个 chunk，同 C++ `dictionary::Chunk` 的供给粒度。
+/// 码表查询的一个 chunk（供给粒度）。
 struct LookupChunk {
     entries: Vec<DictEntry>,
     cursor: usize,
@@ -1158,8 +1158,7 @@ struct LookupChunk {
     exact: bool,
 }
 
-/// 同 C++ `chunk_visited_later` 取头：耗尽最后、精确在前、
-/// 剩余码升、权重降、平手按插入序。
+/// 取头：耗尽最后、精确在前、剩余码升、权重降、平手按插入序。
 fn best_lookup_chunk(chunks: &[LookupChunk]) -> Option<usize> {
     let mut best: Option<usize> = None;
     for (index, chunk) in chunks.iter().enumerate() {

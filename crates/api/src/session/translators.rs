@@ -1,8 +1,8 @@
 //! W1.7：引擎组件链适配翻译器。
 //!
-//! C++ 把方案列表、开关、日期快捷码、纠错都作为 `engine/translators`
-//! 下声明的 Translator 组件；Rust 此前由 `Session::set_input` 手工拼装，
-//! 现迁到引擎链，这里只是薄适配壳。
+//! 方案列表、开关、日期快捷码、纠错都作为 `engine/translators` 下声明的
+//! Translator 组件；此前由 `Session::set_input` 手工拼装，现迁到引擎链，
+//! 这里只是薄适配壳。
 
 use std::sync::{Arc, Mutex};
 
@@ -14,7 +14,7 @@ use engine::translator::Translator;
 
 use crate::*;
 
-/// 同 C++ `SchemaListTranslator`：输入为空时列出方案列表，当前方案带 `✓`。
+/// 输入为空时列出方案列表，当前方案带 `✓`。
 pub struct SchemaListTranslator {
     schema_list: Vec<(String, String)>,
     current: Arc<Mutex<String>>,
@@ -64,7 +64,7 @@ impl Translator for SchemaListTranslator {
     }
 }
 
-/// 同 C++ `SwitchTranslator`：按 `switches[]` 配置的当前选项值生成切换候选。
+/// 按 `switches[]` 配置的当前选项值生成切换候选。
 pub struct SwitchTranslator {
     config: config::Config,
 }
@@ -146,7 +146,7 @@ impl Translator for SwitchTranslator {
     }
 }
 
-/// 同 C++ `T9DateTranslator`：日期快捷码候选。
+/// 日期快捷码候选。
 pub struct T9DateTranslator {
     config: plugin_t9::date_translator::DateTranslatorConfig,
 }
@@ -204,8 +204,8 @@ impl Translator for CorrectionAdapter {
     }
 }
 
-/// C++ `Translator::Query` 直接收到当前段；引擎组件链只传段文本与完整
-/// segmentation，按文本反查当前段（整串兜底路径无命中段，调用方用整串）。
+/// 引擎组件链只传段文本与完整 segmentation，按文本反查当前段（整串兜底
+/// 路径无命中段，调用方用整串）。
 fn current_segment<'a>(
     input: &str,
     segmentation: &'a Segmentation,
@@ -219,7 +219,7 @@ fn current_segment<'a>(
         .find(|segment| input.get(segment.start..segment.end) == Some(input))
 }
 
-/// 同 C++ `EchoTranslator`：段文本原样作 `raw` 候选、quality -100（最低
+/// 段文本原样作 `raw` 候选、quality -100（最低
 /// 优先）。`EchoTranslation` 的 UniqueTranslation 语义（有其他候选即压制）
 /// 由 Session 分类侧处理。
 pub struct EchoAdapter;
@@ -245,7 +245,7 @@ impl Translator for EchoAdapter {
     }
 }
 
-/// 同 C++ `HistoryTranslator`：段 tag 门控 + `history/input` 输入匹配，
+/// 段 tag 门控 + `history/input` 输入匹配，
 /// 提交历史倒序回填（跳过 `thru`），至 `history/size` 上限。
 pub struct HistoryAdapter {
     config: HistoryTranslatorConfig,

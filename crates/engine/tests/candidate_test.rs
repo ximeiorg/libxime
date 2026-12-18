@@ -200,7 +200,7 @@ fn phrase_candidate_exposes_entry_and_syllabifier_spans() {
     assert_eq!(candidate.spans().vertices(), &[0, 2, 5]);
     assert_eq!(candidate.entry().quality_len, 5.0);
 
-    // 音节图路径不匹配时 spans 为空（同 C++ `ScriptSyllabifier`）。
+    // 音节图路径不匹配时 spans 为空。
     let mut wrong = PhraseEntry {
         text: "错".to_string(),
         code: vec![9],

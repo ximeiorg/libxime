@@ -141,7 +141,7 @@ impl ReverseLookup {
                 .lookup(&entry.text)
                 .filter(|code| !code.is_empty())
                 .unwrap_or_default();
-            // 同 C++ `ReverseLookupTranslation::Peek`：preedit 是原输入，
+            // preedit 是原输入，
             // 不是候选文本（`const string& preedit(input)`）。
             let mut candidate =
                 SimpleCandidate::new("reverse_lookup", start, end, entry.text.clone())
@@ -156,10 +156,10 @@ impl ReverseLookup {
     }
 }
 
-/// 反查翻译器：按 C++ `ReverseLookupTranslator` 语义，作为引擎级
-/// Translator 参与逐段翻译（不再由 Session 手工插入候选）。
+/// 反查翻译器：作为引擎级 Translator 参与逐段翻译（不再由 Session 手工
+/// 插入候选）。
 ///
-/// 同 C++：段没有触发标签时直接不产出翻译；命中时按 prefix/suffix 剥离后
+/// 段没有触发标签时直接不产出翻译；命中时按 prefix/suffix 剥离后
 /// 查词典，候选类型为 `reverse_lookup`。
 pub struct ReverseLookupTranslator {
     lookup: ReverseLookup,
@@ -183,7 +183,7 @@ impl engine::translator::Translator for ReverseLookupTranslator {
         segmentation: &engine::segmentation::Segmentation,
     ) -> Option<Box<dyn engine::translation::Translation>> {
         let segments = segmentation.segments();
-        // 同 C++ `ReverseLookupTranslator::Query`：段无触发标签不产出候选。
+        // 段无触发标签不产出候选。
         if !self.lookup.matches(segments) {
             return None;
         }

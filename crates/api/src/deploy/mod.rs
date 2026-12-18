@@ -49,7 +49,7 @@ pub(crate) fn is_up_to_date(source: &Path, artifact: &Path) -> bool {
     artifact >= source
 }
 
-/// 产物是否与当前词典/方案校验和一致（同 C++ `DictCompiler::Compile`）。
+/// 产物是否与当前词典/方案校验和一致。
 ///
 /// 只比 mtime 是不够的：同一词典被多个方案（不同 `speller/algebra`）复用时，
 /// 先后编译的棱柱内容不同，后一个方案必须按 schema checksum 重编。
@@ -433,7 +433,7 @@ impl XimeApi {
                 dict::dictionary::expected_dict_checksum(std::slice::from_ref(&dict_yaml));
             let schema_checksum =
                 dict::dictionary::checksum_file(dict_checksum_source).unwrap_or(0);
-            // 同 C++ `DictCompiler::Compile`：按 checksum 判断是否需要重编。
+            // 按 checksum 判断是否需要重编。
             // 之前只比 mtime，共用同一词典的后续方案会被误判为「已最新」而
             // 跳过重编，棱柱里带着上一个方案的拼写规则（如缺少缩写拼写）。
             let default_custom = data_dir.join("default.custom.yaml");

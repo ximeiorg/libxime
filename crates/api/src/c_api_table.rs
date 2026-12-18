@@ -754,7 +754,7 @@ unsafe extern "C" fn get_option(_session_id: usize, option: *const c_char) -> c_
 
 unsafe extern "C" fn set_property(session_id: usize, prop: *const c_char, value: *const c_char) {
     if let (Some(prop), Some(value)) = (unsafe { text(prop) }, unsafe { text(value) }) {
-        // 同 C++ `RimeSetProperty`：写会话 Context 并发 property 通知。
+        // 写会话 Context 并发 property 通知。
         with_api(|api| api.set_property(session_id as u64, prop, value));
     }
 }

@@ -1,16 +1,15 @@
 //! W1.8 回归：空闲 Backspace 透传、ASCII 模式切换、方案切换（异步化 + 清空）。
 //!
-//! 口径对齐参考实现（librime 1.18.0）：
-//! - `Editor::ProcessKeyEvent` 只在 `ctx->IsComposing()` 时处理键绑定，空闲
-//!   Backspace 不会被编辑器消费，落到 `unhandled_key` 通路；
-//! - `AsciiComposer::LoadConfig` 从方案配置读 `ascii_composer/switch_key`，
-//!   方案没配时回落到 `default.yaml` 预设；两处都没有时
-//!   `caps_lock_switch_style_` 保持 `Noop`，CapsLock 不被输入法消费；
-//! - `AsciiComposer::ProcessCapsLock` 的新模式取 `!key_event.caps()`（宿主送
-//!   的是切换前的 CapsLock 状态），不是简单翻转；
-//! - `Engine::ApplySchema` 先 `context_->Clear()`（清输入与组合）再
-//!   `ClearTransientOptions()`（只清 `_` 前缀），最后按 `switches[].reset`
-//!   回写选项。
+//! 口径对齐参考实现：
+//! - 编辑器只在组合中处理键绑定，空闲 Backspace 不会被编辑器消费，落到
+//!   `unhandled_key` 通路；
+//! - `ascii_composer/switch_key` 从方案配置读取，方案没配时回落到
+//!   `default.yaml` 预设；两处都没有时 `caps_lock_switch_style_` 保持
+//!   `Noop`，CapsLock 不被输入法消费；
+//! - CapsLock 的新模式取 `!key_event.caps()`（宿主送的是切换前的
+//!   CapsLock 状态），不是简单翻转；
+//! - 切方案先清输入与组合，再清 `_` 前缀的局部选项/属性，最后按
+//!   `switches[].reset` 回写选项。
 
 use std::sync::{Arc, Mutex};
 
@@ -36,7 +35,7 @@ fn write_simple_dictionary(dir: &std::path::Path, name: &str, entries: &[(&str, 
     .unwrap();
 }
 
-/// 收集会话里「未被处理」的按键（同 C++ `unhandled_key_notifier`）。
+/// 收集会话里「未被处理」的按键。
 fn collect_unhandled_keys(api: &mut api::XimeApi, id: u64) -> Arc<Mutex<Vec<u32>>> {
     let seen: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
@@ -70,7 +69,7 @@ fn idle_backspace_is_not_consumed_and_reaches_unhandled_key() {
     assert!(api.switch_schema(id, "xime"));
     let seen = collect_unhandled_keys(&mut api, id);
 
-    // 空闲时按 Backspace：编辑器不消费（同 C++ 只在 IsComposing 时处理绑定）。
+    // 空闲时按 Backspace：编辑器不消费（只在组合中处理绑定）。
     assert!(!api.process_key(id, XK_BACKSPACE, 0));
     assert_eq!(seen.lock().unwrap().as_slice(), [XK_BACKSPACE]);
     assert_eq!(api.get_input(id).as_deref(), Some(""));
@@ -141,7 +140,7 @@ fn caps_lock_without_switch_key_leaves_ascii_mode_untouched() {
     assert!(api.switch_schema(id, "xime"));
     let seen = collect_unhandled_keys(&mut api, id);
 
-    // 同 C++：没有绑定时 `caps_lock_switch_style_ == Noop`，CapsLock 不被
+    // 没有绑定时 `caps_lock_switch_style_ == Noop`，CapsLock 不被
     // 输入法消费，落到未处理通路（系统自己切 CapsLock 灯）。
     assert!(!api.process_key(id, XK_CAPS_LOCK, 0));
     assert!(!api.get_option("ascii_mode"));
@@ -169,7 +168,7 @@ fn good_old_caps_lock_switches_mode_but_passes_key_through() {
     let seen = collect_unhandled_keys(&mut api, id);
 
     // `good_old_caps_lock` 下按键透传给系统（物理 CapsLock 灯照常亮），
-    // 但模式切换照样发生（同 C++ `ProcessCapsLock` 末尾返回 kRejected）。
+    // 但模式切换照样发生（CapsLock 处理末尾返回 rejected）。
     assert!(!api.process_key(id, XK_CAPS_LOCK, 0));
     assert!(api.get_option("ascii_mode"));
     assert_eq!(seen.lock().unwrap().as_slice(), [XK_CAPS_LOCK]);
@@ -208,8 +207,7 @@ fn switching_schema_clears_input_and_composition() {
     assert_eq!(api.get_input(id).as_deref(), Some("ni"));
     assert!(!api.get_context(id).unwrap().candidates.is_empty());
 
-    // 切方案：同 C++ `Engine::ApplySchema` 的 `context_->Clear()`，
-    // 输入与组合一起清掉。
+    // 切方案：输入与组合一起清掉。
     api.process_key(id, u32::from(b'o'), CONTROL_MASK);
     assert_eq!(api.get_current_schema(id).as_deref(), Some("xime2"));
     assert_eq!(api.get_input(id).as_deref(), Some(""));
@@ -236,7 +234,7 @@ fn switching_schema_keeps_regular_options_and_drops_transient_ones() {
     assert!(api.switch_schema(id, "xime"));
 
     // 普通选项跨方案保留；`_` 前缀的临时选项被清掉
-    // （同 C++ `ClearTransientOptions` 只清 `_` 开头的）。
+    // （只清 `_` 开头的局部选项/属性）。
     // 注意 `switches[].reset` 声明的选项会在切方案时被回写（`InitializeOptions`），
     //  ascii_mode 不适合拿来做「保留」断言。
     api.set_option("simplification", true);
@@ -283,7 +281,7 @@ const XK_SLASH: u32 = 0x2f;
 /// `crates/engine/src/key_table.rs` 的 `ALT_MASK`。
 const ALT_MASK: i32 = 1 << 3;
 
-/// 收集会话的 commit / update 通知次数（C++ notifier 口径）。
+/// 收集会话的 commit / update 通知次数。
 fn collect_commit_update_counts(api: &mut api::XimeApi, id: u64) -> Arc<Mutex<(usize, usize)>> {
     let counts: Arc<Mutex<(usize, usize)>> = Arc::default();
     let commit_sink = Arc::clone(&counts);
@@ -331,8 +329,8 @@ fn ascii_composer_bindings_commit_raw_input() {
     assert_eq!(api.get_input(id).as_deref(), Some("nihao"));
     counts.lock().unwrap().0 = 0;
 
-    // C++ `AsciiComposer::CommitRawInput`：物理账本上屏，`Engine::CommitText`
-    // 直接落历史 + sink，不发 commit 通知（只有 `Clear()` 的 update）。
+    // 原始输入上屏：物理账本直接落历史 + sink，不发 commit 通知（只有
+    // 清组合的 update）。
     assert!(api.process_key(id, XK_SLASH, CONTROL_MASK));
     assert_eq!(api.committed_text(id).as_deref(), Some("nihao"));
     assert_eq!(api.get_input(id).as_deref(), Some(""));
@@ -371,7 +369,7 @@ fn ascii_composer_bindings_idle_binding_falls_through() {
     let seen = collect_unhandled_keys(&mut api, id);
 
     // 账本空且不在组合中：动作返回 false，绑定不消费，按键继续下落
-    // （C++ `CommitRawInput` 的 false 分支）。
+    // （动作无东西可上屏）。
     assert!(!api.process_key(id, XK_SLASH, CONTROL_MASK));
     assert_eq!(api.get_input(id).as_deref(), Some(""));
     assert_eq!(seen.lock().unwrap().as_slice(), [XK_SLASH]);
@@ -392,7 +390,7 @@ fn ascii_composer_bindings_noop_unbinds_key() {
     assert!(api.switch_schema(id, "xime"));
     let seen = collect_unhandled_keys(&mut api, id);
 
-    // `noop` 绑定解除既有绑定（C++ `Keymap::Bind` 的 erase 分支）。
+    // `noop` 绑定解除既有绑定。
     for ch in "nihao".chars() {
         api.process_key(id, ch as u32, 0);
     }

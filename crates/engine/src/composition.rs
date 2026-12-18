@@ -251,7 +251,7 @@ impl Composition {
     }
 }
 
-/// 组合的提交文本；同 C++ `Composition::GetCommitText`。
+/// 组合的提交文本。
 pub fn commit_text(segmentation: &Segmentation) -> String {
     let mut result = String::new();
     let mut end = 0usize;

@@ -62,7 +62,7 @@ impl XimeApi {
             if let Ok(mut current) = session.schema_list_current.lock() {
                 *current = schema_id.to_string();
             }
-            // 同 C++ `ConcreteEngine::ApplySchema`：`context_->Clear()` 清空
+            // `context_->Clear()` 清空
             // 输入与组合（并发一次 update 通知），随后 `ClearTransientOptions()`
             // 只清 `_` 前缀的临时选项——普通选项（如 `ascii_mode`）跨方案保留，
             // 再由 `InitializeOptions` 按 `switches[].reset` 回写并逐条发通知。
@@ -195,9 +195,9 @@ impl XimeApi {
                         if probe.is_none() {
                             continue;
                         }
-                        // W1.7：反查翻译器挂进引擎组件链（同 C++
-                        // `ReverseLookupTranslator` 是 Translator），逐段翻译
-                        // 时按段 tag 门控产出候选，不再由 Session 手工插入。
+                        // W1.7：反查翻译器挂进引擎组件链（它本身就是
+                        // Translator），逐段翻译时按段 tag 门控产出候选，
+                        // 不再由 Session 手工插入。
                         let prescription = prescription.clone();
                         let namespace = namespace.clone();
                         let config = session.engine.schema().config().clone();
@@ -482,7 +482,7 @@ impl XimeApi {
                         (data_dir.as_deref(), user_dict_name.as_deref())
                 {
                     let table = artifact_path(dir, &format!("{dict_name}.table.bin"));
-                    // 同 C++ DictionaryComponent：prism 优先取 `translator/prism`。
+                    // prism 优先取 `translator/prism`。
                     let prism_name = session
                         .engine
                         .schema()
@@ -524,7 +524,7 @@ impl XimeApi {
                         session.engine.register_translator(name, factory.clone());
                     }
                 }
-                // W2.1：按 C++ `Ticket` 模型注册 namespace-aware 翻译器工厂。
+                // W2.1：按 `Ticket` 模型注册 namespace-aware 翻译器工厂。
                 // 上面的完整名工厂服务无 `@` 的 prescription（零回退）；这里按
                 // `klass` 注册一次，服务 `script_translator@ns` / `table_translator@ns`
                 // 实例，工厂从 `{ns}/dictionary`、`{ns}/prism`、`{ns}/packs`
@@ -615,8 +615,8 @@ impl XimeApi {
                         );
                     }
                 }
-                // W1.7：方案列表/开关/日期快捷码翻译器挂进引擎组件链（同 C++
-                // 按 `engine/translators` 声明装配），不再由 Session 手工拼装。
+                // W1.7：方案列表/开关/日期快捷码翻译器挂进引擎组件链（按
+                // `engine/translators` 声明装配），不再由 Session 手工拼装。
                 if session.schema_list_translator {
                     let schema_list = session.schema_list.clone();
                     let current = std::sync::Arc::clone(&session.schema_list_current);
@@ -653,7 +653,7 @@ impl XimeApi {
                         }),
                     );
                 }
-                // W1.7：echo/history 翻译器挂进引擎组件链（同 C++ gears 按
+                // W1.7：echo/history 翻译器挂进引擎组件链（按
                 // `engine/translators` 声明装配），不再由 Session 手工拼装。
                 let translator_declarations: Vec<String> = session
                     .engine
@@ -686,8 +686,8 @@ impl XimeApi {
                     (name == "history_translator" || name.starts_with("history_translator@"))
                         .then(|| name.clone())
                 }) {
-                    // C++ `Ticket`：裸名 → ticket namespace `translator` → 读
-                    // `history/*`；`history_translator@ns` → 读 `{ns}/*`。
+                    // 裸名 → namespace `translator` → 读 `history/*`；
+                    // `history_translator@ns` → 读 `{ns}/*`。
                     let prefix = name.rsplit_once('@').map_or("history", |(_, ns)| ns);
                     let schema_config = session.engine.schema().config().clone();
                     let history_config = HistoryTranslatorConfig {
@@ -832,7 +832,7 @@ impl XimeApi {
                 session.single_char_filter =
                     filter_names.iter().any(|name| name == "single_char_filter");
                 session.uniquifier = filter_names.iter().any(|name| name == "uniquifier");
-                // 引擎级 uniquifier：同 C++ engine/filters，段菜单链上懒去重。
+                // 引擎级 uniquifier：段菜单链上懒去重。
                 if session.uniquifier {
                     session.engine.register_filter(
                         "uniquifier",
@@ -842,15 +842,15 @@ impl XimeApi {
                         }),
                     );
                 }
-                // 引擎级 t9_filter：同 C++ engine/filters 里的 T9Translation，
-                // 段菜单路径也要带 't9 类型后缀与 preedit 转换。
+                // 引擎级 t9_filter：段菜单路径也要带 't9 类型后缀与
+                // preedit 转换。
                 if filter_names.iter().any(|name| name == "t9_filter") {
                     let schema_config = session.engine.schema().config();
                     let display_original = schema_config
                         .get_bool("t9/isDisplayOriginalPreedit")
                         .unwrap_or(false);
-                    // 同 C++ `T9Filter` ctor：拼音九键（engine/translators 含
-                    // script_translator）默认开启首音节单字提权，插入点第 5 个候选。
+                    // 拼音九键（engine/translators 含 script_translator）
+                    // 默认开启首音节单字提权，插入点第 5 个候选。
                     let has_script_translator = schema_config
                         .get_list("engine/translators")
                         .is_some_and(|translators| {
@@ -864,7 +864,7 @@ impl XimeApi {
                         .get_int("t9/single_char_promote_after")
                         .map(|value| value.max(0) as usize)
                         .unwrap_or(if has_script_translator { 5 } else { 0 });
-                    // 同 C++：`single_char_promote_max` 未配置时默认提权约一页
+                    // `single_char_promote_max` 未配置时默认提权约一页
                     // （menu/page_size，回退 10）；0 = 不限。
                     let promote_max = schema_config
                         .get_int("t9/single_char_promote_max")
@@ -973,8 +973,8 @@ impl XimeApi {
                     for (name, module) in lua_modules {
                         let runtime = ensure_runtime();
                         configure_runtime(&runtime);
-                        // W1.7：`lua_translator@*module` 挂进引擎组件链（同 C++
-                        // 按 prescription 全名注册），不再由 Session 手工翻译。
+                        // W1.7：`lua_translator@*module` 挂进引擎组件链（按
+                        // prescription 全名注册），不再由 Session 手工翻译。
                         session.engine.register_translator(
                             name.to_string(),
                             std::sync::Arc::new(move || {
