@@ -57,6 +57,9 @@ impl Session {
             if let Ok(runtime) = runtime.lock() {
                 runtime.set_engine_segments(&segments);
                 runtime.set_engine_spans(&self.syllable_spans);
+                // 引擎翻译期间建的 filter 协程同步的还是上一轮分段；
+                // 段标签更新后重新同步 ctx，filter 函数才能看到本轮段。
+                runtime.update_context(input);
             }
         }
         let mut collected: Vec<engine::candidate::CandidatePtr> = Vec::new();
@@ -66,7 +69,7 @@ impl Session {
             .iter()
             .enumerate()
             .filter(|(_, (option, tags, _))| {
-                if !self.option_state.get(option).copied().unwrap_or(false) {
+                if !self.engine.context().get_option(option) {
                     return false;
                 }
                 if tags.is_empty() || segmentation.is_empty() {
@@ -324,34 +327,42 @@ impl Session {
                 collected.retain(|candidate| seen.insert(candidate.text().to_string()));
             }
         }
+        // W1.7 increment 5：filters 已迁引擎组件链（段菜单装配时挂入）；
+        // 引擎链接有产出时候选已过滤，Session 影子 filter 只在影子路径
+        //（引擎链无产出）补装。
         if !lookup_input.is_empty() {
             // 反查候选由引擎级 `reverse_lookup_translator` 产出（它本身就是
             // Translator），不再由 Session 手工插入——手工插入的候选会被
             // 引擎段菜单覆盖，且顺序与参考实现不符。
             // 用户词由码表翻译流的 `uter_` 侧并入（`TableTranslation` 的
             // `PreferUserPhrase` 交错），同文本重复由 `DistinctTranslation` 收敛。
-            if let Some(filter) = &self.reverse_lookup_filter {
+            if shadow_path && let Some(filter) = &self.reverse_lookup_filter {
                 collected = filter.apply(collected);
             }
         }
-        if self
-            .engine
-            .schema()
-            .config()
-            .get_bool("translator/contextual_suggestions")
-            .unwrap_or(false)
+        // 引擎路径已由 ContextualTranslation 加权，影子路径在这里补装。
+        if shadow_path
+            && self
+                .engine
+                .schema()
+                .config()
+                .get_bool("translator/contextual_suggestions")
+                .unwrap_or(false)
             && let Some(grammar) = &self.grammar
         {
             let preceding = self.last_committed.clone().unwrap_or_default();
             collected = rerank_contextual(collected, grammar.as_ref(), &preceding);
         }
-        if self.charset_filter && !self.engine.context().get_option("extended_charset") {
+        if shadow_path
+            && self.charset_filter
+            && !self.engine.context().get_option("extended_charset")
+        {
             collected = gears::charset_filter::filter_candidates(collected);
         }
-        if self.single_char_filter {
+        if shadow_path && self.single_char_filter {
             collected = gears::single_char_filter::reorder(collected);
         }
-        if self.t9_filter {
+        if shadow_path && self.t9_filter {
             collected = collected
                 .into_iter()
                 .map(|candidate| {
@@ -433,7 +444,7 @@ impl Session {
         for candidate in collected {
             filtered.append(candidate);
         }
-        if filtered.size() > 0 || !self.lua_filters.is_empty() {
+        if filtered.size() > 0 || (shadow_path && !self.lua_filters.is_empty()) {
             // 去重是挂在 Menu 上的懒过滤：菜单拉多少就检查多少，深处重复
             // 不会把首页候选包成 uniquified。
             let mut translation: Box<dyn Translation> = if self.uniquifier {
@@ -443,9 +454,16 @@ impl Session {
             } else {
                 Box::new(filtered)
             };
-            for filter in &mut self.lua_filters {
-                translation =
-                    filter.apply_lazy_with_segments(translation, input, segmentation.segments());
+            // lua filter 链：引擎路径已在段菜单装配（带真实段门控），
+            // 影子路径在这里补装。
+            if shadow_path {
+                for filter in &mut self.lua_filters {
+                    translation = filter.apply_lazy_with_segments(
+                        translation,
+                        input,
+                        segmentation.segments(),
+                    );
+                }
             }
             // 菜单逐次翻译重建：先清旧候选，否则 add_translation 会在复用
             // 的 context 菜单上累积出重复候选。
@@ -473,6 +491,48 @@ impl Session {
         self.run_lua_update();
     }
 
+    /// 丢弃处理器留下的挂起提交请求（候选选择走原生链路时）。
+    fn discard_pending_commit(&mut self) {
+        let context = self.engine.context_mut();
+        let _ = context.take_pending_commit();
+        let _ = context.take_pending_commit_input();
+        let _ = context.take_pending_commit_code();
+        let _ = context.take_pending_commit_select();
+        let _ = context.take_pending_commit_silent();
+    }
+
+    /// 结算 Context 中挂起的提交请求：普通提交学习后上屏并视来源补发
+    /// select；静默提交只落历史与 sink；带余段输入时继续组合。
+    fn settle_pending_commit(&mut self) -> bool {
+        let context = self.engine.context_mut();
+        let Some((text, commit_type)) = context.take_pending_commit() else {
+            return false;
+        };
+        let remainder = context.take_pending_commit_input();
+        let code = context.take_pending_commit_code();
+        let selected = context.take_pending_commit_select();
+        let silent = context.take_pending_commit_silent();
+        if silent {
+            // 直接落历史的提交（AsciiComposer 上屏等）：历史 + sink，
+            // 无 commit/select 通知，无学习/编码/预测刷新。
+            self.commit_engine_raw(&text);
+        } else {
+            self.learn_selected_entry(&text, code.as_deref(), &commit_type);
+            self.commit_text_typed(&text, &commit_type);
+            // 只有候选确认/选择才发 select；原始上屏（Return / 标点直出）
+            // 只有 commit + update。
+            if selected {
+                // select 信号嵌套 OnSelect → Commit(commit)+Clear(update)，
+                // select 通知最后才到。
+                self.engine.context_mut().notify_select();
+            }
+        }
+        if let Some(remainder) = remainder.filter(|input| !input.is_empty()) {
+            self.set_input(&remainder);
+        }
+        true
+    }
+
     /// 标准按键管线：Lua processor 先行，随后交给 `Engine` 的 schema
     /// processor 链（ascii_composer/speller/punctuator/selector/navigator/
     /// express_editor），最后统一重建组合或执行上屏。
@@ -489,40 +549,14 @@ impl Session {
         let key_event = engine::key_event::KeyEvent::new(keycode, modifier);
         let accepted = self.engine.process_key(&key_event);
         if let Some(index) = self.engine.context_mut().take_pending_select_index() {
-            // 候选选择走 Engine 原生选择链路；清掉按键处理器留下的影子提交字段。
-            let _ = self.engine.context_mut().take_pending_commit();
-            let _ = self.engine.context_mut().take_pending_commit_input();
-            let _ = self.engine.context_mut().take_pending_commit_code();
-            let _ = self.engine.context_mut().take_pending_commit_select();
-            let _ = self.engine.context_mut().take_pending_commit_silent();
+            // 候选选择走 Engine 原生选择链路；丢弃处理器留下的提交请求。
+            self.discard_pending_commit();
             if self.select_candidate_from_key(index) {
                 return true;
             }
             return accepted;
         }
-        if let Some((text, commit_type)) = self.engine.context_mut().take_pending_commit() {
-            let remainder = self.engine.context_mut().take_pending_commit_input();
-            let code = self.engine.context_mut().take_pending_commit_code();
-            let selected = self.engine.context_mut().take_pending_commit_select();
-            let silent = self.engine.context_mut().take_pending_commit_silent();
-            if silent {
-                // 直接落历史的提交（AsciiComposer 上屏等）：历史 + sink，
-                // 无 commit/select 通知，无学习/编码/预测刷新。
-                self.commit_engine_raw(&text);
-            } else {
-                self.learn_selected_entry(&text, code.as_deref(), &commit_type);
-                self.commit_text_typed(&text, &commit_type);
-                // 只有候选确认/选择才发 select；原始上屏（Return / 标点直出）
-                // 只有 commit + update。
-                if selected {
-                    // select 信号嵌套 OnSelect → Commit(commit)+Clear(update)，
-                    // select 通知最后才到。
-                    self.engine.context_mut().notify_select();
-                }
-            }
-            if let Some(remainder) = remainder.filter(|input| !input.is_empty()) {
-                self.set_input(&remainder);
-            }
+        if self.settle_pending_commit() {
             return true;
         }
         self.drain_synthetic_keys();
@@ -561,10 +595,6 @@ impl Session {
             }
             return accepted;
         }
-        // CapsLock/组件直接改 option 时同步 Session 的选项缓存。
-        let ascii_mode = self.engine.context().get_option("ascii_mode");
-        self.option_state
-            .insert("ascii_mode".to_string(), ascii_mode);
         if !accepted && !is_release {
             self.on_unhandled_key(&key_event);
         }
@@ -699,11 +729,7 @@ impl Session {
                 let before = self.engine.context().input().to_string();
                 let accepted = self.engine.process_synthetic_key(&key);
                 if let Some(index) = self.engine.context_mut().take_pending_select_index() {
-                    let _ = self.engine.context_mut().take_pending_commit();
-                    let _ = self.engine.context_mut().take_pending_commit_input();
-                    let _ = self.engine.context_mut().take_pending_commit_code();
-                    let _ = self.engine.context_mut().take_pending_commit_select();
-                    let _ = self.engine.context_mut().take_pending_commit_silent();
+                    self.discard_pending_commit();
                     if !fallback.is_empty() {
                         self.commit_text_typed(&fallback, "raw");
                         fallback.clear();
@@ -711,20 +737,11 @@ impl Session {
                     self.select_candidate_from_key(index);
                     continue;
                 }
-                if let Some((text, commit_type)) = self.engine.context_mut().take_pending_commit() {
-                    let code = self.engine.context_mut().take_pending_commit_code();
-                    let selected = self.engine.context_mut().take_pending_commit_select();
-                    let _ = self.engine.context_mut().take_pending_commit_silent();
-                    if !fallback.is_empty() {
-                        self.commit_text_typed(&fallback, "raw");
-                        fallback.clear();
-                    }
-                    self.learn_selected_entry(&text, code.as_deref(), &commit_type);
-                    self.commit_text_typed(&text, &commit_type);
-                    // 同主路径：仅候选确认/选择才补 select，且最后到。
-                    if selected {
-                        self.engine.context_mut().notify_select();
-                    }
+                if !fallback.is_empty() && self.engine.context().has_pending_commit() {
+                    self.commit_text_typed(&fallback, "raw");
+                    fallback.clear();
+                }
+                if self.settle_pending_commit() {
                     continue;
                 }
                 let after = self.engine.context().input().to_string();

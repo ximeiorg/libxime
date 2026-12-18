@@ -68,9 +68,6 @@ impl XimeApi {
             // 再由 `InitializeOptions` 按 `switches[].reset` 回写并逐条发通知。
             session.engine.context_mut().clear();
             session.engine.context_mut().clear_transient_options();
-            session
-                .option_state
-                .retain(|name, _| !name.starts_with('_'));
             // 会话侧影子状态同步归零：候选菜单、页码、音节跨度与预测链都属
             // 于上一个方案（参考实现里这些由新组件实例接管）。
             session.page_no = 0;
@@ -137,11 +134,6 @@ impl XimeApi {
                     });
                 *session.engine.schema_mut().config_mut() = config;
                 session.engine.apply_schema();
-                if session.engine.context().get_option("_auto_commit") {
-                    session
-                        .option_state
-                        .insert("_auto_commit".to_string(), true);
-                }
                 // `reverse_lookup_translator` 与 `reverse_lookup_translator@ns`
                 // 都算，后者配置在 `ns/*` 下。
                 let reverse_namespaces: Vec<(String, String)> = session
@@ -877,6 +869,7 @@ impl XimeApi {
                                 10
                             }
                         });
+                    let session_uniquifier = session.uniquifier;
                     session.engine.register_filter(
                         "t9_filter",
                         std::sync::Arc::new(move || {
@@ -884,11 +877,89 @@ impl XimeApi {
                                 display_original,
                                 promote_after,
                                 promote_max,
+                                session_uniquifier,
                             )) as Box<dyn engine::filter::Filter>
                         }),
                     );
                 }
                 for name in filter_names {
+                    // charset 家族引擎组件：默认命名空间（空或 `filter`）过滤
+                    // 扩展 CJK；`@实例名` 的其它命名空间透传（tags 仍按
+                    // `{ns}/tags` 门控）。
+                    if name == "charset_filter"
+                        || name == "cjk_minifier"
+                        || name.starts_with("charset_filter@")
+                        || name.starts_with("cjk_minifier@")
+                    {
+                        let namespace = name
+                            .split_once('@')
+                            .map(|(_, namespace)| namespace.to_string())
+                            .unwrap_or_else(|| "filter".to_string());
+                        let tags = session
+                            .engine
+                            .schema()
+                            .config()
+                            .get_list(&format!("{namespace}/tags"))
+                            .map(|list| {
+                                list.iter()
+                                    .filter_map(|item| {
+                                        item.as_value()
+                                            .map(|value| value.to_string_value())
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        let filter_name = name.clone();
+                        session.engine.register_filter(
+                            filter_name,
+                            std::sync::Arc::new(move || {
+                                Box::new(engine::charset_filter::CharsetEngineFilter::new(
+                                    namespace.to_string(),
+                                    tags.clone(),
+                                )) as Box<dyn engine::filter::Filter>
+                            }),
+                        );
+                        continue;
+                    }
+                    // `single_char_filter` 引擎组件：表类单字候选提到最前。
+                    if name == "single_char_filter" {
+                        session.engine.register_filter(
+                            "single_char_filter",
+                            std::sync::Arc::new(|| {
+                                Box::new(engine::filter::SingleCharFilter)
+                                    as Box<dyn engine::filter::Filter>
+                            }),
+                        );
+                        continue;
+                    }
+                    // `reverse_lookup_filter` 引擎组件：逐候选按需补反查注释；
+                    // 裸名走 `reverse_lookup` 配置命名空间，`@实例名` 走该
+                    // 命名空间（Session 影子字段保留给影子路径）。
+                    if name == "reverse_lookup_filter" || name.starts_with("reverse_lookup_filter@")
+                    {
+                        let namespace = name
+                            .split_once('@')
+                            .map(|(_, namespace)| namespace.to_string())
+                            .unwrap_or_else(|| "reverse_lookup".to_string());
+                        let filter_name = name.clone();
+                        let config = session.engine.schema().config().clone();
+                        let dir = dir.clone();
+                        session.engine.register_filter(
+                            filter_name,
+                            std::sync::Arc::new(move || {
+                                let filter = gears::reverse_lookup::ReverseLookupFilter::from_config(
+                                    &config,
+                                    &dir,
+                                    &namespace,
+                                )
+                                .map(std::sync::Arc::new);
+                                Box::new(
+                                    gears::reverse_lookup::ReverseLookupEngineFilter::new(filter),
+                                ) as Box<dyn engine::filter::Filter>
+                            }),
+                        );
+                        continue;
+                    }
                     if let Some(option) = name.strip_prefix("simplifier@") {
                         let key = format!("{option}/opencc_config");
                         let config =
@@ -942,9 +1013,23 @@ impl XimeApi {
                                 .collect::<Vec<_>>()
                         })
                         .unwrap_or_default();
-                    session
-                        .lua_filters
-                        .push(plugin_lua::LuaFilter::new(runtime, module).with_tags(tags));
+                    let module = module.to_string();
+                    session.lua_filters.push(
+                        plugin_lua::LuaFilter::new(runtime.clone(), module.clone())
+                            .with_tags(tags.clone()),
+                    );
+                    // 引擎级 lua_filter：段菜单链懒包装（tags/tags_match
+                    // 门控走 `applies_to_segment`）。
+                    let filter_name = name.clone();
+                    session.engine.register_filter(
+                        filter_name,
+                        std::sync::Arc::new(move || {
+                            Box::new(
+                                plugin_lua::LuaFilter::new(runtime.clone(), module.clone())
+                                    .with_tags(tags.clone()),
+                            ) as Box<dyn engine::filter::Filter>
+                        }),
+                    );
                 }
                 if session.simplifiers.is_empty()
                     && let Some(config) = session
@@ -954,7 +1039,7 @@ impl XimeApi {
                         .get_string("simplifier/opencc_config")
                 {
                     session.attach_simplifier("legacy", dir, &config);
-                    session.option_state.insert("legacy".to_string(), true);
+                    session.engine.context_mut().set_option("legacy", true);
                 }
                 if let Some(translators) = session
                     .engine
@@ -1251,7 +1336,6 @@ impl XimeApi {
             if let Some(name) = map.get_value("name").map(|value| value.to_string_value()) {
                 let enabled = reset != 0;
                 session.engine.context_mut().set_option(&name, enabled);
-                session.option_state.insert(name, enabled);
             } else if let Some(options) = map.get("options").and_then(config::ConfigItem::as_list) {
                 for (index, option) in options.iter().enumerate() {
                     let Some(name) = option.as_value().map(|value| value.to_string_value()) else {
@@ -1259,7 +1343,6 @@ impl XimeApi {
                     };
                     let enabled = index as i32 == reset;
                     session.engine.context_mut().set_option(&name, enabled);
-                    session.option_state.insert(name, enabled);
                 }
             }
         }

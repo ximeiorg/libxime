@@ -385,7 +385,7 @@ impl Engine {
                     .as_mut()
                     .expect("filter instance");
                 if filter.applies_to_segment(&segmentation.segments()[index]) {
-                    menu.add_filter(filter.as_mut(), &input);
+                    menu.add_filter(filter.as_mut(), &input, &self.context);
                 }
             }
             if let Some(segment) = segmentation.segments_mut().get_mut(index) {
@@ -594,7 +594,8 @@ impl Engine {
                     let filter = self.filter_instances[f_index]
                         .as_mut()
                         .expect("filter instance");
-                    current = filter.apply_with_input(current, &mut candidates, &input);
+                    current =
+                        filter.apply_with_context(current, &mut candidates, &input, &self.context);
                 }
                 let mut menu = Menu::new();
                 menu.add_translation(current);

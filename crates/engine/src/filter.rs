@@ -1,6 +1,7 @@
 //! Filter 接口。
 
 use crate::candidate::CandidatePtr;
+use crate::context::Context;
 use crate::segmentation::Segment;
 use crate::translation::Translation;
 
@@ -26,6 +27,19 @@ pub trait Filter: Send {
         let _ = input;
         self.apply(translation, candidates)
     }
+
+    /// 带上下文的装配（如 charset 要读 `extended_charset` 选项）；
+    /// 默认忽略上下文。
+    fn apply_with_context(
+        &mut self,
+        translation: Box<dyn Translation>,
+        candidates: &mut Vec<CandidatePtr>,
+        input: &str,
+        context: &Context,
+    ) -> Box<dyn Translation> {
+        let _ = context;
+        self.apply_with_input(translation, candidates, input)
+    }
 }
 
 /// 懒去重挂上翻译流。
@@ -38,5 +52,51 @@ impl Filter for UniquifierFilter {
         _candidates: &mut Vec<CandidatePtr>,
     ) -> Box<dyn Translation> {
         Box::new(crate::translation::UniquifiedTranslation::new(translation))
+    }
+}
+
+/// `single_char_filter`：把开头连续的 table/user_table 候选里的单字提到最前，
+/// 其余按原序跟随（首个非表类候选起整段留在原位）。
+pub struct SingleCharFilter;
+
+impl Filter for SingleCharFilter {
+    fn apply(
+        &mut self,
+        mut translation: Box<dyn Translation>,
+        candidates: &mut Vec<CandidatePtr>,
+    ) -> Box<dyn Translation> {
+        let mut pulled: Vec<CandidatePtr> = Vec::new();
+        while let Some(candidate) = translation.peek() {
+            pulled.push(candidate);
+            translation.next();
+        }
+        let mut top = Vec::new();
+        let mut bottom = Vec::new();
+        let mut rest = Vec::new();
+        let mut in_table_run = true;
+        for candidate in pulled {
+            let genuine = candidate
+                .genuine()
+                .unwrap_or_else(|| std::sync::Arc::clone(&candidate));
+            let table_candidate = matches!(genuine.candidate_type(), "table" | "user_table");
+            if in_table_run && table_candidate {
+                if genuine.text().chars().count() == 1 {
+                    top.push(candidate);
+                } else {
+                    bottom.push(candidate);
+                }
+            } else {
+                in_table_run = false;
+                rest.push(candidate);
+            }
+        }
+        top.extend(bottom);
+        top.extend(rest);
+        let mut fifo = crate::translation::FifoTranslation::new();
+        for candidate in top {
+            fifo.append(candidate);
+        }
+        let _ = candidates;
+        Box::new(fifo)
     }
 }

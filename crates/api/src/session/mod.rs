@@ -24,7 +24,6 @@ pub struct Session {
         Vec<String>,
         gears::simplifier::Simplifier<gears::opencc::Opencc>,
     )>,
-    pub(super) option_state: BTreeMap<String, bool>,
     pub(super) reverse: Option<storage::reverse::ReverseDb>,
     pub(super) user_dict: Option<dict::user_dictionary::UserDictionary>,
     pub(super) user_dict_enabled: bool,
@@ -45,7 +44,6 @@ pub struct Session {
     pub(super) grammar: Option<std::sync::Arc<Octagram>>,
     /// W1.7：引擎脚本翻译器共享资源（用户词典/语法）。
     pub(super) resources: std::sync::Arc<dict::translator::SharedResources>,
-    pub(super) commit_history: Vec<CommitRecord>,
     pub(super) last_commit_type: Option<String>,
     pub(super) prediction_iteration: i32,
     pub(super) syllable_spans: Vec<(usize, usize)>,

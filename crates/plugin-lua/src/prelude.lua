@@ -1459,18 +1459,15 @@ function __xime_filter_begin(module, input_text)
   local co = coroutine.create(func)
   local id = __xime_next_filter_id
   __xime_next_filter_id = id + 1
-  local ok, value = coroutine.resume(co, translation, env)
-  if not ok then
-    __xime_pending_filters[id] = { done = true, error = tostring(value) }
-    return tostring(id)
-  end
   __xime_pending_filters[id] = {
     co = co,
-    value = value,
+    env = env,
     translation = translation,
+    value = nil,
     candidates = translation.candidates,
-    done = coroutine.status(co) == "dead",
+    done = false,
     input_done = false,
+    started = false,
   }
   return tostring(id)
 end
@@ -1506,6 +1503,18 @@ function __xime_filter_step(id, want, eof, ...)
     state.input_done = true
     -- 流对象自己也有 input_done：不置位的话 iter 会一直 yield 要输入。
     if state.translation then state.translation.input_done = true end
+  end
+  -- 首次推进才启动协程（同参考实现按消费启动线程）：begin 时
+  -- ctx 可能还是上一轮的分段。
+  if not state.started then
+    state.started = true
+    local ok, first = coroutine.resume(state.co, state.translation, state.env)
+    if not ok then
+      state.error = tostring(first)
+      state.done = true
+    else
+      state.value = first
+    end
   end
   local out = {}
   while #out < want do

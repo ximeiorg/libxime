@@ -528,6 +528,16 @@ impl LuaRuntime {
         }
     }
 
+    /// 挂起的过滤协程是否还在（set_input 开头的 clear 可能把上一轮
+    /// 组装期建的协程一并清掉，消费侧据此重挂）。
+    pub(crate) fn filter_exists(&self, id: i64) -> bool {
+        self.eval_text(&format!(
+            "return __xime_pending_filters[{id}] ~= nil and 1 or 0"
+        ))
+        .map(|text| text.trim() == "1")
+        .unwrap_or(true)
+    }
+
     pub fn filter_release(&self, id: i64) {
         let _ = self.eval_text(&format!("return __xime_filter_release({id})"));
     }

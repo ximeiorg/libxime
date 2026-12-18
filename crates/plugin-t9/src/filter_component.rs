@@ -110,14 +110,23 @@ pub struct T9EngineFilter {
     display_original: bool,
     promote_after: usize,
     promote_max: usize,
+    /// 链上有 uniquifier 时，提权窗口重叠产生的重复单字主动合并为
+    /// `uniquified`（同影子路径的首页槽位语义）。
+    uniquify: bool,
 }
 
 impl T9EngineFilter {
-    pub fn new(display_original: bool, promote_after: usize, promote_max: usize) -> Self {
+    pub fn new(
+        display_original: bool,
+        promote_after: usize,
+        promote_max: usize,
+        uniquify: bool,
+    ) -> Self {
         Self {
             display_original,
             promote_after,
             promote_max,
+            uniquify,
         }
     }
 }
@@ -147,13 +156,13 @@ impl engine::filter::Filter for T9EngineFilter {
                 *candidate = convert_candidate(candidate.clone(), false);
             }
         }
-        // 单字提权仅对数字开头的输入启用。
-        let digit_lead = input
-            .as_bytes()
-            .first()
-            .is_some_and(|byte| byte.is_ascii_digit());
-        let promote_after = if digit_lead { self.promote_after } else { 0 };
+        // 单字提权仅对全数字输入启用（含分词键/撇号时首音节已收敛）。
+        let all_digits = !input.is_empty() && input.bytes().all(|byte| byte.is_ascii_digit());
+        let promote_after = if all_digits { self.promote_after } else { 0 };
         pulled = promote_single_chars_window(pulled, promote_after, self.promote_max);
+        if self.uniquify && all_digits {
+            pulled = engine::candidate::uniquify_candidates(pulled);
+        }
         let mut fifo = engine::translation::FifoTranslation::new();
         for candidate in pulled {
             fifo.append(candidate);

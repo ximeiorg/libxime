@@ -86,6 +86,7 @@ impl Session {
             max_homophones,
             &rules,
             &delimiters,
+            false,
         )
     }
 
@@ -215,11 +216,7 @@ impl Session {
         // `Predictor::OnContextUpdate`：`prediction` 开关关闭时不预测。
         // `Context::get_option` 未声明时默认 false；预测必须由 schema/客户端
         // 显式打开。
-        let prediction_enabled = self
-            .option_state
-            .get("prediction")
-            .copied()
-            .unwrap_or(false);
+        let prediction_enabled = self.engine.context().get_option("prediction");
         if !prediction_enabled {
             self.clear_prediction();
             self.prediction_iteration = 0;

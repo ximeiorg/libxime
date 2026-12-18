@@ -7,18 +7,11 @@ impl Session {
         self.push_commit_history_sync(text, commit_type, true);
     }
 
-    /// 提交历史归 `Context` 所有（`HistoryAdapter` 从 Context 读）；
-    /// `sync_context` 供原生提交路径跳过双推（`commit_composition` 已推过）。
+    /// 提交历史归 `Context` 所有；`sync_context` 供原生提交路径跳过双推
+    /// （`commit_composition` 已推过），这里只负责同步 Lua 视图。
     fn push_commit_history_sync(&mut self, text: &str, commit_type: &str, sync_context: bool) {
         if text.is_empty() {
             return;
-        }
-        self.commit_history.push(CommitRecord {
-            text: text.to_string(),
-            commit_type: commit_type.to_string(),
-        });
-        if self.commit_history.len() > 20 {
-            self.commit_history.remove(0);
         }
         if sync_context {
             self.engine
@@ -30,14 +23,15 @@ impl Session {
 
     /// 清空提交历史并同步给 Lua（未处理 BackSpace/Return 时清空）。
     pub(crate) fn clear_commit_history(&mut self) {
-        self.commit_history.clear();
         self.engine.context_mut().clear_commit_history();
         self.sync_commit_history();
     }
 
     fn sync_commit_history(&self) {
         let texts: Vec<String> = self
-            .commit_history
+            .engine
+            .context()
+            .commit_history()
             .iter()
             .map(|record| record.text.clone())
             .collect();
@@ -164,7 +158,7 @@ impl Session {
         } else {
             self.max_encode_phrase_length
         };
-        let records: Vec<CommitRecord> = self.commit_history.clone();
+        let records: Vec<CommitRecord> = self.engine.context().commit_history().to_vec();
         let mut iter = records.iter().rev().peekable();
         if iter
             .peek()
@@ -266,7 +260,6 @@ impl Session {
         {
             let enabled = self.engine.context().get_option(&option);
             self.engine.context_mut().set_option(&option, !enabled);
-            self.option_state.insert(option, !enabled);
             self.page_no = 0;
             self.engine.set_input("");
             self.engine.context_mut().clear_menu();
@@ -340,12 +333,13 @@ impl Session {
         candidate_type: &str,
         before_commit_serial: u64,
     ) {
-        let mut composition_committed = false;
+        // `OnSelect` 可能在 `select`/`select_covering_input` 内已按
+        // `_auto_commit` 提交组合（`commit_composition` 已写入 Context）。
+        let mut composition_committed = self.engine.commit_serial() != before_commit_serial;
         if self.engine.commit_serial() == before_commit_serial {
             // 方案未启用自动上屏时 `OnSelect` 只补空尾段；取消空尾段后提交。
             self.engine.context_mut().composition_mut().trim();
-            self.engine.commit_composition();
-            composition_committed = true;
+            composition_committed = self.engine.commit_composition();
         }
         let committed = self.engine.committed_text().to_string();
         let text = if committed.is_empty() {
@@ -383,7 +377,7 @@ impl Session {
     }
 
     pub fn commit_history(&self) -> &[CommitRecord] {
-        &self.commit_history
+        self.engine.context().commit_history()
     }
 
     pub fn commit_text(&mut self, text: &str) {

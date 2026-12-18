@@ -194,17 +194,6 @@ impl Composition {
         result
     }
 
-    pub fn get_text_before(&self, pos: usize) -> String {
-        for segment in self.segments().iter().rev() {
-            if segment.end <= pos
-                && let Some(candidate) = segment.get_selected_candidate()
-            {
-                return candidate.text().to_string();
-            }
-        }
-        String::new()
-    }
-
     pub fn get_candidate_preview(&self, full_input: &str) -> CandidatePreview {
         let source = if full_input.is_empty() {
             self.input()

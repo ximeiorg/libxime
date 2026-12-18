@@ -34,6 +34,8 @@ sort: by_weight
 界\tjie\t60
 世界\tshijie\t80
 哈\tha\t50
+㓎\tha\t50
+㓎哈\tha ha\t60
 十\tshi\t50
 是\tshi\t80
 中\tzhong\t50
@@ -50,6 +52,17 @@ sort: by_weight
 诺\tno\t80
 把\tba\t80
 """
+
+GRAMMAR_CONFIG = (
+    "grammar:\n"
+    "  language: zh\n"
+    "  collocation_max_length: 8\n"
+    "  collocation_min_length: 2\n"
+    "  collocation_penalty: -15\n"
+    "  non_collocation_penalty: -6\n"
+    "  weak_collocation_penalty: -100\n"
+    "  rear_penalty: -20\n"
+)
 
 SCHEMA_PREFIX = """# Rime schema
 schema:
@@ -91,6 +104,41 @@ STANDARD_SEGMENTORS = """  segmentors:
 def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+MINIMAL_REVERSE_SCHEMA = (
+    SCHEMA_PREFIX.format(id="minimal_reverse", name="反查翻译器最小方案")
+    + """engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - abc_segmentor
+  translators:
+    - reverse_lookup_translator
+  filters:
+    - uniquifier
+abc_segmentor:
+  extra_tags: [reverse_lookup]
+reverse_lookup:
+  dictionary: test
+  target: translator
+  tags: [reverse_lookup]
+translator:
+  dictionary: test
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: "'"
+menu:
+  page_size: 5
+"""
+)
 
 
 def minimal_schema(schema_id: str, name: str, translator: str, extra: str = "") -> str:
@@ -173,6 +221,31 @@ def build_synthetic(out: Path) -> None:
             "最小码表无造句方案",
             "table_translator",
         ).replace("  enable_sentence: true\n", "  enable_sentence: false\n", 1),
+        # W1.7 increment 5：码表 `enable_charset_filter`——主翻译/造句过滤
+        # 扩展 CJK 词（同源 `minimal_table` 对照）。
+        "minimal_table_charset": minimal_schema(
+            "minimal_table_charset",
+            "最小码表字符集过滤方案",
+            "table_translator",
+        ).replace(
+            "  enable_sentence: true\n",
+            "  enable_sentence: true\n  enable_charset_filter: true\n",
+            1,
+        ),
+        # W1.7 increment 5：charset/single_char filter 引擎组件（词典带扩展
+        # CJK 词 㓎/㓎哈，输入 ha 时对照过滤效果）。
+        "minimal_charset": minimal_schema(
+            "minimal_charset",
+            "扩展字符集过滤方案",
+            "script_translator",
+            "    - charset_filter\n",
+        ),
+        "minimal_single_char": minimal_schema(
+            "minimal_single_char",
+            "单字优先方案",
+            "table_translator",
+            "    - single_char_filter\n",
+        ),
         # W1.8：CapsLock 模式切换。`caps` 配了 `ascii_composer/switch_key`，
         # `caps_old` 额外开 `good_old_caps_lock`（按键透传给系统）。
         "caps": minimal_schema("caps", "CapsLock 切换样式方案", "script_translator").replace(
@@ -223,7 +296,22 @@ def build_synthetic(out: Path) -> None:
             "script_translator",
         ).replace(
             "engine:\n",
-            "grammar:\n  language: zh\n  collocation_max_length: 8\n  collocation_min_length: 2\n  collocation_penalty: -15\n  non_collocation_penalty: -6\n  weak_collocation_penalty: -100\n  rear_penalty: -20\nengine:\n",
+            GRAMMAR_CONFIG + "engine:\n",
+            1,
+        ),
+        "minimal_contextual": minimal_schema(
+            "minimal_contextual",
+            "上下文建议",
+            "script_translator",
+        )
+        .replace(
+            "engine:\n",
+            GRAMMAR_CONFIG + "engine:\n",
+            1,
+        )
+        .replace(
+            "  dictionary: test\n",
+            "  dictionary: test\n  contextual_suggestions: true\n",
             1,
         ),
         "minimal_grammar_missing": minimal_schema(
@@ -278,38 +366,13 @@ translator:
             "  translators:\n    - punct_translator\n    - script_translator\n    - lua_translator@*extra\n",
             1,
         ),
-        "minimal_reverse": (
-            SCHEMA_PREFIX.format(id="minimal_reverse", name="反查翻译器最小方案")
-            + """engine:
-  processors:
-    - ascii_composer
-    - recognizer
-    - key_binder
-    - speller
-    - punctuator
-    - selector
-    - navigator
-    - express_editor
-  segmentors:
-    - abc_segmentor
-  translators:
-    - reverse_lookup_translator
-  filters:
-    - uniquifier
-abc_segmentor:
-  extra_tags: [reverse_lookup]
-reverse_lookup:
-  dictionary: test
-  target: translator
-  tags: [reverse_lookup]
-translator:
-  dictionary: test
-speller:
-  alphabet: zyxwvutsrqponmlkjihgfedcba
-  delimiter: "'"
-menu:
-  page_size: 5
-"""
+        "minimal_reverse": MINIMAL_REVERSE_SCHEMA,
+        # W1.7 increment 5：`reverse_lookup_filter` 引擎组件（同源方案加
+        # filter，反查候选补注释）。
+        "minimal_reverse_filter": MINIMAL_REVERSE_SCHEMA.replace(
+            "  filters:\n    - uniquifier\n",
+            "  filters:\n    - reverse_lookup_filter\n    - uniquifier\n",
+            1,
         ),
         "minimal_correction": (
             SCHEMA_PREFIX.format(id="minimal_correction", name="纠错插件最小方案")
@@ -412,6 +475,8 @@ key_binder:
     }
     for schema_id, text in schemas.items():
         write(out / f"{schema_id}.schema.yaml", text)
+    # 语法模型是二进制资产（Rime::Grammar/1.0），随 fixtures 一起分发。
+    (out / "zh.gram").write_bytes((Path(__file__).parent / "zh.gram").read_bytes())
     schema_list = "\n".join(f"  - schema: {sid}" for sid in schemas)
     write(
         out / "default.yaml",

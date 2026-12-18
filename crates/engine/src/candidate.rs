@@ -491,6 +491,7 @@ impl PhraseSyllabifier for StaticSpansSyllabifier {
 }
 
 /// Phrase 候选。
+#[derive(Clone)]
 pub struct PhraseCandidate {
     entry: PhraseEntry,
     candidate_type: String,

@@ -40,7 +40,6 @@ impl XimeApi {
                 translators: Vec::new(),
                 dictionaries: Vec::new(),
                 simplifiers: Vec::new(),
-                option_state: BTreeMap::new(),
                 reverse: None,
                 user_dict: None,
                 user_dict_enabled: true,
@@ -54,7 +53,6 @@ impl XimeApi {
                 predictor: None,
                 grammar: None,
                 resources: std::sync::Arc::new(dict::translator::SharedResources::new()),
-                commit_history: Vec::new(),
                 last_commit_type: None,
                 prediction_iteration: 0,
                 syllable_spans: Vec::new(),
@@ -78,15 +76,6 @@ impl XimeApi {
                 max_encode_phrase_length: 0,
             },
         );
-        // `_auto_commit` 由 `Engine::apply_schema` 按编辑器组件装配结果写入；
-        // 会话侧只同步选项缓存。
-        if let Some(session) = self.sessions.get_mut(&id)
-            && session.engine.context().get_option("_auto_commit")
-        {
-            session
-                .option_state
-                .insert("_auto_commit".to_string(), true);
-        }
         // session options 默认全关；`set_option` 只作用于已存在的 session。
         id
     }

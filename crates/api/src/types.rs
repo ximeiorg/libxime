@@ -20,11 +20,7 @@ pub struct HistoryTranslatorConfig {
     pub tag: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommitRecord {
-    pub text: String,
-    pub commit_type: String,
-}
+pub use engine::context::CommitRecord;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct XimeStatus {

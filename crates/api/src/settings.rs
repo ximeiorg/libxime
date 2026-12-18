@@ -155,7 +155,6 @@ impl XimeApi {
     pub fn set_option(&mut self, name: &str, value: bool) {
         self.options.insert(name.to_string(), value);
         for session in self.sessions.values_mut() {
-            session.option_state.insert(name.to_string(), value);
             // `Engine::OnOptionUpdate`：选项必须写入 Context，条件组件、
             // Lua `ctx:get_option` 与 ascii_mode 依赖它；选项变化清掉未确认
             // 段后由引擎收尾重组。

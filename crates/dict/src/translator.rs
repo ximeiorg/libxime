@@ -14,6 +14,9 @@ use engine::candidate::{
     CandidatePtr, GraphSyllabifier, PhraseCandidate, PhraseEntry, SentenceCandidate,
     SentenceSyllabifier, StaticSpansSyllabifier,
 };
+use engine::charset_filter::{CharsetFilterTranslation, filter_text};
+use engine::context::Context;
+use engine::contextual::ContextualTranslation;
 use engine::poet::{Grammar, Poet, WordGraph};
 use engine::segmentation::Segmentation;
 use engine::spans::Spans;
@@ -98,6 +101,10 @@ pub struct ScriptTranslator {
     enable_sentence: bool,
     /// 主翻译为补全词时，句候选插到补全前而不是替换。
     sentence_over_completion: bool,
+    /// 主翻译/造句按 charset 过滤扩展 CJK（C++ `enable_charset_filter`）。
+    enable_charset_filter: bool,
+    /// 本轮翻译的 `extended_charset` 选项快照（`translate_in` 刷新）。
+    extended_charset: bool,
     /// 词级补全开关（默认随 enable_completion）。
     enable_word_completion: bool,
     /// 创建实例的 namespace（无 `@` 时为 `translator`），仅用于自省/测试。
@@ -174,6 +181,8 @@ impl ScriptTranslator {
             resources: None,
             enable_sentence: true,
             sentence_over_completion: false,
+            enable_charset_filter: false,
+            extended_charset: false,
             enable_word_completion: true,
             name_space: "translator".to_string(),
         })
@@ -280,6 +289,9 @@ impl ScriptTranslator {
         self.enable_sentence = config.get_bool(&key("enable_sentence")).unwrap_or(true);
         self.sentence_over_completion = config
             .get_bool(&key("sentence_over_completion"))
+            .unwrap_or(false);
+        self.enable_charset_filter = config
+            .get_bool(&key("enable_charset_filter"))
             .unwrap_or(false);
         self.enable_word_completion = config
             .get_bool(&key("enable_word_completion"))
@@ -475,19 +487,28 @@ impl ScriptTranslator {
                 user_done: false,
             }))
         };
+        // C++ Query：主翻译包 charset 懒过滤，过滤后穷尽即丢弃
+        // （句回退/插队之前）。
+        let filter_by_charset = self.enable_charset_filter && !self.extended_charset;
+        if filter_by_charset && let Some(source) = translation.take() {
+            translation = Some(Box::new(CharsetFilterTranslation::new(source)));
+        }
+        if translation.as_ref().is_some_and(|link| link.exhausted()) {
+            translation = None;
+        }
         // `enable_sentence` 且主翻译为空时回退造句（带前缀词条）；
         // `sentence_over_completion` 且首候选是 completion 时句候选插到最前。
         if self.enable_sentence {
             let head = translation.as_mut().and_then(|link| link.peek());
             if head.is_none() {
-                let stream = self.make_table_sentence(input, offset, true);
+                let stream = self.make_table_sentence(input, offset, true, filter_by_charset);
                 if !stream.is_empty() {
                     translation = Some(Box::new(fifo_translation(stream)));
                 }
             } else if self.sentence_over_completion
                 && head.is_some_and(|candidate| candidate.candidate_type() == "completion")
             {
-                let mut stream = self.make_table_sentence(input, offset, false);
+                let mut stream = self.make_table_sentence(input, offset, false, filter_by_charset);
                 if let Some(sentence) = stream.drain(..).next()
                     && let Some(tail) = translation.take()
                 {
@@ -512,6 +533,7 @@ impl ScriptTranslator {
         input: &str,
         offset: usize,
         include_prefix: bool,
+        filter_charset: bool,
     ) -> Vec<CandidatePtr> {
         // 词图走 `prism CommonPrefixSearch`：只有输入内的完整匹配，没有
         // 补全边——图因此不带 completion 选项。
@@ -535,6 +557,7 @@ impl ScriptTranslator {
             self.max_homographs.max(1),
             &self.preedit_format,
             &self.delimiters,
+            filter_charset,
         ) else {
             return Vec::new();
         };
@@ -545,7 +568,7 @@ impl ScriptTranslator {
         sentence.set_syllabifier(Arc::new(SentenceSyllabifier));
         let mut out = vec![Arc::new(sentence) as CandidatePtr];
         if include_prefix {
-            out.extend(self.prefix_entry_candidates(input, offset));
+            out.extend(self.prefix_entry_candidates(input, offset, filter_charset));
         }
         out
     }
@@ -553,7 +576,12 @@ impl ScriptTranslator {
     /// 前缀词条：编码是输入的前缀，按码长降序、
     /// 同长用户词先于码表词（`PreferUserPhrase`）；质量取 `Phrase` 默认 0，
     /// preedit 是格式化后的输入前缀。
-    fn prefix_entry_candidates(&self, input: &str, offset: usize) -> Vec<CandidatePtr> {
+    fn prefix_entry_candidates(
+        &self,
+        input: &str,
+        offset: usize,
+        filter_charset: bool,
+    ) -> Vec<CandidatePtr> {
         let user_dict = self
             .resources
             .as_ref()
@@ -575,12 +603,17 @@ impl ScriptTranslator {
                 .lookup_words(key, false)
                 .into_iter()
                 .filter(|entry| !self.blacklist.contains(&entry.text))
+                .filter(|entry| !filter_charset || filter_text(&entry.text))
                 .collect();
             if !entries.is_empty() {
                 table_buckets.entry(consumed).or_default().extend(entries);
             }
             if let Some(user_dict) = &user_dict {
-                let entries = user_dict.lookup_words(key, false);
+                let entries: Vec<_> = user_dict
+                    .lookup_words(key, false)
+                    .into_iter()
+                    .filter(|entry| !filter_charset || filter_text(&entry.text))
+                    .collect();
                 if !entries.is_empty() {
                     user_buckets.entry(consumed).or_default().extend(entries);
                 }
@@ -949,6 +982,7 @@ impl Translator for ScriptTranslator {
                 self.max_homophones,
                 &self.preedit_format,
                 &self.delimiters,
+                false,
             ) {
                 // 句候选 quality 保持默认 0：`Extend` 只累加 entry weight，
                 // 不设 quality。
@@ -976,6 +1010,51 @@ impl Translator for ScriptTranslator {
             translation.append(candidate);
         }
         Some(Box::new(DistinctTranslation::new(Box::new(translation))))
+    }
+
+    /// C++ `ContextualWeighted`：`contextual_suggestions` 开启且有语法时，
+    /// 把翻译包进上下文重排；preceding 为空（C++ `GetPrecedingText`）不包。
+    fn translate_in(
+        &mut self,
+        input: &str,
+        segmentation: &Segmentation,
+        context: &Context,
+    ) -> Option<Box<dyn Translation>> {
+        self.extended_charset = context.get_option("extended_charset");
+        let translation = self.translate(input, segmentation)?;
+        if !self.contextual_suggestions {
+            return Some(translation);
+        }
+        let Some(grammar) = self
+            .resources
+            .as_ref()
+            .and_then(|resources| resources.grammar())
+        else {
+            return Some(translation);
+        };
+        let tags: Vec<&str> = self.tags.iter().map(String::as_str).collect();
+        let segment = segmentation
+            .segments()
+            .iter()
+            .find(|segment| segment.has_any_tag_in(&tags))?;
+        let preceding = if segment.start > 0 {
+            context.composition().get_text_before(segment.start)
+        } else {
+            context
+                .commit_history()
+                .last()
+                .map(|record| record.text.clone())
+                .unwrap_or_default()
+        };
+        if preceding.is_empty() {
+            return Some(translation);
+        }
+        Some(Box::new(ContextualTranslation::new(
+            translation,
+            segmentation.input().to_string(),
+            preceding,
+            grammar,
+        )))
     }
 }
 
@@ -1068,6 +1147,7 @@ pub fn sentence_preedit(
 
 /// 音节图 + 词典词条构造 WordGraph，
 /// Poet 造句；单词或空文本不出候选。
+#[allow(clippy::too_many_arguments)]
 pub fn make_sentence_candidate(
     dictionary: &Dictionary,
     input: &str,
@@ -1076,6 +1156,7 @@ pub fn make_sentence_candidate(
     max_homophones: usize,
     preedit_rules: &[(Regex, String)],
     delimiters: &str,
+    filter_charset: bool,
 ) -> Option<SentenceCandidate> {
     if input.len() < 2 {
         return None;
@@ -1098,14 +1179,19 @@ pub fn make_sentence_candidate(
                 .entry(end)
                 .or_default();
             for entry in entries.into_iter().take(max_homophones) {
+                if filter_charset && !filter_text(&entry.text) {
+                    continue;
+                }
                 let phrase_entry = PhraseEntry::from(&entry);
                 target.push(phrase_entry);
             }
         }
     }
     let poet = Poet::new();
-    // 与参考实现一致：造句时排除「一条词覆盖整句」。
-    let sentence = poet.make_sentence_with_options(&word_graph, input.len(), grammar, true)?;
+    // 与参考实现一致：造句时排除「一条词覆盖整句」；目标长度取音节图已
+    // 解释长度（C++ `interpreted_length`），未解释完的残余不参与造句。
+    let sentence =
+        poet.make_sentence_with_options(&word_graph, graph.interpreted_length, grammar, true)?;
     if sentence.word_lengths.len() <= 1 || sentence.text.is_empty() {
         return None;
     }

@@ -41,292 +41,6 @@
       "reason": "用户词库学习计数/衰减/事务写入内容待对齐参考实现"
     },
     {
-      "id": "min-nihaoshijie-9-preedit",
-      "work_item": "W2.3",
-      "case": "min-nihaoshijie",
-      "step": 9,
-      "field": "preedit",
-      "input": {
-        "schema": "minimal",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "nihao shi ji",
-      "rust": "nihaoshiji",
-      "reason": "句候选 Poet 选择、preedit 与 script translator 合并排序待对齐"
-    },
-    {
-      "id": "min-nihaoshijie-9-menu-count",
-      "work_item": "W2.3",
-      "case": "min-nihaoshijie",
-      "step": 9,
-      "field": "menu.count",
-      "input": {
-        "schema": "minimal",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "3",
-      "rust": "2",
-      "reason": "句候选 Poet 选择、preedit 与 script translator 合并排序待对齐"
-    },
-    {
-      "id": "min-nihaoshijie-9-menu-candidates-0-text",
-      "work_item": "W2.3",
-      "case": "min-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[0].text",
-      "input": {
-        "schema": "minimal",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "你好是界",
-      "rust": "你好",
-      "reason": "句候选 Poet 选择、preedit 与 script translator 合并排序待对齐"
-    },
-    {
-      "id": "min-nihaoshijie-9-menu-candidates-0-preedit",
-      "work_item": "W2.3",
-      "case": "min-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[0].preedit",
-      "input": {
-        "schema": "minimal",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "nihao shi j",
-      "rust": "nihao",
-      "reason": "句候选 Poet 选择、preedit 与 script translator 合并排序待对齐"
-    },
-    {
-      "id": "min-nihaoshijie-9-menu-candidates-0-type",
-      "work_item": "W2.3",
-      "case": "min-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[0].type",
-      "input": {
-        "schema": "minimal",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "sentence",
-      "rust": "phrase",
-      "reason": "句候选 Poet 选择、preedit 与 script translator 合并排序待对齐"
-    },
-    {
-      "id": "min-nihaoshijie-9-menu-candidates-0-end",
-      "work_item": "W2.3",
-      "case": "min-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[0].end",
-      "input": {
-        "schema": "minimal",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "9",
-      "rust": "5",
-      "reason": "句候选 Poet 选择、preedit 与 script translator 合并排序待对齐"
-    },
-    {
-      "id": "min-nihaoshijie-9-menu-candidates-0-quality",
-      "work_item": "W2.3",
-      "case": "min-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[0].quality",
-      "input": {
-        "schema": "minimal",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "0",
-      "rust": "0.5000008000000301",
-      "reason": "句候选 Poet 选择、preedit 与 script translator 合并排序待对齐"
-    },
-    {
-      "id": "min-nihaoshijie-9-menu-candidates-1-text",
-      "work_item": "W2.3",
-      "case": "min-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[1].text",
-      "input": {
-        "schema": "minimal",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "你好",
-      "rust": "你",
-      "reason": "句候选 Poet 选择、preedit 与 script translator 合并排序待对齐"
-    },
-    {
-      "id": "min-nihaoshijie-9-menu-candidates-1-preedit",
-      "work_item": "W2.3",
-      "case": "min-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[1].preedit",
-      "input": {
-        "schema": "minimal",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "nihao",
-      "rust": "ni",
-      "reason": "句候选 Poet 选择、preedit 与 script translator 合并排序待对齐"
-    },
-    {
-      "id": "min-nihaoshijie-9-menu-candidates-1-end",
-      "work_item": "W2.3",
-      "case": "min-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[1].end",
-      "input": {
-        "schema": "minimal",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "5",
-      "rust": "2",
-      "reason": "句候选 Poet 选择、preedit 与 script translator 合并排序待对齐"
-    },
-    {
-      "id": "min-nihaoshijie-9-menu-candidates-1-quality",
-      "work_item": "W2.3",
-      "case": "min-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[1].quality",
-      "input": {
-        "schema": "minimal",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "0.5000008000000301",
-      "rust": "0.20000100000006396",
-      "reason": "句候选 Poet 选择、preedit 与 script translator 合并排序待对齐"
-    },
-    {
       "id": "min-learn-commit-again-case-files",
       "work_item": "W4.7",
       "case": "min-learn-commit-again",
@@ -375,578 +89,6 @@
       "reason": "Poet/句候选与 grammar 模型接入后的 preedit/候选流待对齐"
     },
     {
-      "id": "grammar-nihaoshijie-9-preedit",
-      "work_item": "W2.3",
-      "case": "grammar-nihaoshijie",
-      "step": 9,
-      "field": "preedit",
-      "input": {
-        "schema": "minimal_grammar",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "nihao shi ji",
-      "rust": "nihaoshiji",
-      "reason": "Poet/句候选与 grammar 模型接入后的 preedit/候选流待对齐"
-    },
-    {
-      "id": "grammar-nihaoshijie-9-menu-count",
-      "work_item": "W2.3",
-      "case": "grammar-nihaoshijie",
-      "step": 9,
-      "field": "menu.count",
-      "input": {
-        "schema": "minimal_grammar",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "3",
-      "rust": "2",
-      "reason": "Poet/句候选与 grammar 模型接入后的 preedit/候选流待对齐"
-    },
-    {
-      "id": "grammar-nihaoshijie-9-menu-candidates-0-text",
-      "work_item": "W6.3",
-      "case": "grammar-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[0].text",
-      "input": {
-        "schema": "minimal_grammar",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "你好是界",
-      "rust": "你好",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
-      "id": "grammar-nihaoshijie-9-menu-candidates-0-preedit",
-      "work_item": "W2.3",
-      "case": "grammar-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[0].preedit",
-      "input": {
-        "schema": "minimal_grammar",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "nihao shi j",
-      "rust": "nihao",
-      "reason": "Poet/句候选与 grammar 模型接入后的 preedit/候选流待对齐"
-    },
-    {
-      "id": "grammar-nihaoshijie-9-menu-candidates-0-type",
-      "work_item": "W6.3",
-      "case": "grammar-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[0].type",
-      "input": {
-        "schema": "minimal_grammar",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "sentence",
-      "rust": "phrase",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
-      "id": "grammar-nihaoshijie-9-menu-candidates-0-end",
-      "work_item": "W6.3",
-      "case": "grammar-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[0].end",
-      "input": {
-        "schema": "minimal_grammar",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "9",
-      "rust": "5",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
-      "id": "grammar-nihaoshijie-9-menu-candidates-0-quality",
-      "work_item": "W6.3",
-      "case": "grammar-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[0].quality",
-      "input": {
-        "schema": "minimal_grammar",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "0",
-      "rust": "0.5000008000000301",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
-      "id": "grammar-nihaoshijie-9-menu-candidates-1-text",
-      "work_item": "W6.3",
-      "case": "grammar-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[1].text",
-      "input": {
-        "schema": "minimal_grammar",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "你好",
-      "rust": "你",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
-      "id": "grammar-nihaoshijie-9-menu-candidates-1-preedit",
-      "work_item": "W2.3",
-      "case": "grammar-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[1].preedit",
-      "input": {
-        "schema": "minimal_grammar",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "nihao",
-      "rust": "ni",
-      "reason": "Poet/句候选与 grammar 模型接入后的 preedit/候选流待对齐"
-    },
-    {
-      "id": "grammar-nihaoshijie-9-menu-candidates-1-end",
-      "work_item": "W6.3",
-      "case": "grammar-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[1].end",
-      "input": {
-        "schema": "minimal_grammar",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "5",
-      "rust": "2",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
-      "id": "grammar-nihaoshijie-9-menu-candidates-1-quality",
-      "work_item": "W6.3",
-      "case": "grammar-nihaoshijie",
-      "step": 9,
-      "field": "menu.candidates[1].quality",
-      "input": {
-        "schema": "minimal_grammar",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "0.5000008000000301",
-      "rust": "0.20000100000006396",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
-      "id": "grammar-missing-nihao-9-preedit",
-      "work_item": "W2.3",
-      "case": "grammar-missing-nihao",
-      "step": 9,
-      "field": "preedit",
-      "input": {
-        "schema": "minimal_grammar_missing",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "nihao shi ji",
-      "rust": "nihaoshiji",
-      "reason": "Poet/句候选与 grammar 模型接入后的 preedit/候选流待对齐"
-    },
-    {
-      "id": "grammar-missing-nihao-9-menu-count",
-      "work_item": "W2.3",
-      "case": "grammar-missing-nihao",
-      "step": 9,
-      "field": "menu.count",
-      "input": {
-        "schema": "minimal_grammar_missing",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "3",
-      "rust": "2",
-      "reason": "Poet/句候选与 grammar 模型接入后的 preedit/候选流待对齐"
-    },
-    {
-      "id": "grammar-missing-nihao-9-menu-candidates-0-text",
-      "work_item": "W6.3",
-      "case": "grammar-missing-nihao",
-      "step": 9,
-      "field": "menu.candidates[0].text",
-      "input": {
-        "schema": "minimal_grammar_missing",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "你好是界",
-      "rust": "你好",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
-      "id": "grammar-missing-nihao-9-menu-candidates-0-preedit",
-      "work_item": "W2.3",
-      "case": "grammar-missing-nihao",
-      "step": 9,
-      "field": "menu.candidates[0].preedit",
-      "input": {
-        "schema": "minimal_grammar_missing",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "nihao shi j",
-      "rust": "nihao",
-      "reason": "Poet/句候选与 grammar 模型接入后的 preedit/候选流待对齐"
-    },
-    {
-      "id": "grammar-missing-nihao-9-menu-candidates-0-type",
-      "work_item": "W6.3",
-      "case": "grammar-missing-nihao",
-      "step": 9,
-      "field": "menu.candidates[0].type",
-      "input": {
-        "schema": "minimal_grammar_missing",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "sentence",
-      "rust": "phrase",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
-      "id": "grammar-missing-nihao-9-menu-candidates-0-end",
-      "work_item": "W6.3",
-      "case": "grammar-missing-nihao",
-      "step": 9,
-      "field": "menu.candidates[0].end",
-      "input": {
-        "schema": "minimal_grammar_missing",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "9",
-      "rust": "5",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
-      "id": "grammar-missing-nihao-9-menu-candidates-0-quality",
-      "work_item": "W6.3",
-      "case": "grammar-missing-nihao",
-      "step": 9,
-      "field": "menu.candidates[0].quality",
-      "input": {
-        "schema": "minimal_grammar_missing",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "0",
-      "rust": "0.5000008000000301",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
-      "id": "grammar-missing-nihao-9-menu-candidates-1-text",
-      "work_item": "W6.3",
-      "case": "grammar-missing-nihao",
-      "step": 9,
-      "field": "menu.candidates[1].text",
-      "input": {
-        "schema": "minimal_grammar_missing",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "你好",
-      "rust": "你",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
-      "id": "grammar-missing-nihao-9-menu-candidates-1-preedit",
-      "work_item": "W2.3",
-      "case": "grammar-missing-nihao",
-      "step": 9,
-      "field": "menu.candidates[1].preedit",
-      "input": {
-        "schema": "minimal_grammar_missing",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "nihao",
-      "rust": "ni",
-      "reason": "Poet/句候选与 grammar 模型接入后的 preedit/候选流待对齐"
-    },
-    {
-      "id": "grammar-missing-nihao-9-menu-candidates-1-end",
-      "work_item": "W6.3",
-      "case": "grammar-missing-nihao",
-      "step": 9,
-      "field": "menu.candidates[1].end",
-      "input": {
-        "schema": "minimal_grammar_missing",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "5",
-      "rust": "2",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
-      "id": "grammar-missing-nihao-9-menu-candidates-1-quality",
-      "work_item": "W6.3",
-      "case": "grammar-missing-nihao",
-      "step": 9,
-      "field": "menu.candidates[1].quality",
-      "input": {
-        "schema": "minimal_grammar_missing",
-        "keys": [
-          "n",
-          "i",
-          "h",
-          "a",
-          "o",
-          "s",
-          "h",
-          "i",
-          "j",
-          "i",
-          "e"
-        ]
-      },
-      "cpp": "0.5000008000000301",
-      "rust": "0.20000100000006396",
-      "reason": "真实 .gram 语法 BeamSearch 与上下文权重路径待对齐参考实现"
-    },
-    {
       "id": "predict-commit-2-status-is-composing",
       "work_item": "W2.7",
       "case": "predict-commit",
@@ -980,6 +122,24 @@
       },
       "cpp": "1",
       "rust": "0",
+      "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
+    },
+    {
+      "id": "predict-commit-2-menu-count",
+      "work_item": "W2.7",
+      "case": "predict-commit",
+      "step": 2,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_predict",
+        "keys": [
+          "n",
+          "i",
+          "space"
+        ]
+      },
+      "cpp": "0",
+      "rust": "1",
       "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
     },
     {
@@ -1039,6 +199,25 @@
       "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
     },
     {
+      "id": "predict-next-2-menu-count",
+      "work_item": "W2.7",
+      "case": "predict-next",
+      "step": 2,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_predict",
+        "keys": [
+          "n",
+          "i",
+          "space",
+          "space"
+        ]
+      },
+      "cpp": "0",
+      "rust": "1",
+      "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
+    },
+    {
       "id": "predict-next-2-notifications",
       "work_item": "W2.7",
       "case": "predict-next",
@@ -1058,6 +237,25 @@
       "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
     },
     {
+      "id": "predict-next-3-commit",
+      "work_item": "W2.7",
+      "case": "predict-next",
+      "step": 3,
+      "field": "commit",
+      "input": {
+        "schema": "minimal_predict",
+        "keys": [
+          "n",
+          "i",
+          "space",
+          "space"
+        ]
+      },
+      "cpp": "",
+      "rust": "世界",
+      "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
+    },
+    {
       "id": "predict-next-3-commit-history-1-type",
       "work_item": "W2.7",
       "case": "predict-next",
@@ -1073,7 +271,7 @@
         ]
       },
       "cpp": "raw",
-      "rust": "thru",
+      "rust": "prediction",
       "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
     },
     {
@@ -1092,7 +290,7 @@
         ]
       },
       "cpp": "",
-      "rust": " ",
+      "rust": "世界",
       "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
     },
     {
@@ -1111,7 +309,7 @@
         ]
       },
       "cpp": "[\"commit\",\"update\"]",
-      "rust": "[\"unhandled_key:space\"]",
+      "rust": "[\"commit\",\"update\",\"select\"]",
       "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
     },
     {
@@ -1153,6 +351,25 @@
       "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
     },
     {
+      "id": "predict-select-2-menu-count",
+      "work_item": "W2.7",
+      "case": "predict-select",
+      "step": 2,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_predict",
+        "keys": [
+          "n",
+          "i",
+          "space",
+          "1"
+        ]
+      },
+      "cpp": "0",
+      "rust": "1",
+      "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
+    },
+    {
       "id": "predict-select-2-notifications",
       "work_item": "W2.7",
       "case": "predict-select",
@@ -1169,6 +386,25 @@
       },
       "cpp": "[\"commit\",\"update\",\"update\",\"select\"]",
       "rust": "[\"commit\",\"update\",\"select\"]",
+      "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
+    },
+    {
+      "id": "predict-select-3-commit",
+      "work_item": "W2.7",
+      "case": "predict-select",
+      "step": 3,
+      "field": "commit",
+      "input": {
+        "schema": "minimal_predict",
+        "keys": [
+          "n",
+          "i",
+          "space",
+          "1"
+        ]
+      },
+      "cpp": "",
+      "rust": "世界",
       "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
     },
     {
@@ -1244,7 +480,7 @@
         ]
       },
       "cpp": "[]",
-      "rust": "[\"unhandled_key:1\"]",
+      "rust": "[\"commit\",\"update\",\"select\"]",
       "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
     },
     {
@@ -1302,6 +538,25 @@
       },
       "cpp": "1",
       "rust": "0",
+      "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
+    },
+    {
+      "id": "predict-backspace-2-menu-count",
+      "work_item": "W2.7",
+      "case": "predict-backspace",
+      "step": 2,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_predict",
+        "keys": [
+          "n",
+          "i",
+          "space",
+          "BackSpace"
+        ]
+      },
+      "cpp": "0",
+      "rust": "1",
       "reason": "predictor 插件候选、预测链生命周期与通知待对齐参考实现"
     },
     {
@@ -2896,6 +2151,341 @@
       "cpp": "{}",
       "rust": "{\"test.userdb\":[{\"key\":\"ni \\t你\",\"value\":\"c=-1 d=0.9950124791926823 t=2\"}]}",
       "reason": "用户词库学习计数/衰减/事务写入内容待对齐参考实现"
+    },
+    {
+      "id": "reverse-ni-filter-0-menu-candidates-1-text",
+      "work_item": "W2.2",
+      "case": "reverse-ni-filter",
+      "step": 0,
+      "field": "menu.candidates[1].text",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i"
+        ]
+      },
+      "cpp": "你好",
+      "rust": "诺",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-filter-0-menu-candidates-1-comment",
+      "work_item": "W2.2",
+      "case": "reverse-ni-filter",
+      "step": 0,
+      "field": "menu.candidates[1].comment",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i"
+        ]
+      },
+      "cpp": "nihao",
+      "rust": "no",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-filter-0-menu-candidates-2-text",
+      "work_item": "W2.2",
+      "case": "reverse-ni-filter",
+      "step": 0,
+      "field": "menu.candidates[2].text",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i"
+        ]
+      },
+      "cpp": "诺",
+      "rust": "你好",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-filter-0-menu-candidates-2-comment",
+      "work_item": "W2.2",
+      "case": "reverse-ni-filter",
+      "step": 0,
+      "field": "menu.candidates[2].comment",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i"
+        ]
+      },
+      "cpp": "no",
+      "rust": "nihao",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-filter-1-menu-count",
+      "work_item": "W2.2",
+      "case": "reverse-ni-filter",
+      "step": 1,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i"
+        ]
+      },
+      "cpp": "1",
+      "rust": "2",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-nihao-filter-0-menu-candidates-1-text",
+      "work_item": "W2.2",
+      "case": "reverse-nihao-filter",
+      "step": 0,
+      "field": "menu.candidates[1].text",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "你好",
+      "rust": "诺",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-nihao-filter-0-menu-candidates-1-comment",
+      "work_item": "W2.2",
+      "case": "reverse-nihao-filter",
+      "step": 0,
+      "field": "menu.candidates[1].comment",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "nihao",
+      "rust": "no",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-nihao-filter-0-menu-candidates-2-text",
+      "work_item": "W2.2",
+      "case": "reverse-nihao-filter",
+      "step": 0,
+      "field": "menu.candidates[2].text",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "诺",
+      "rust": "你好",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-nihao-filter-0-menu-candidates-2-comment",
+      "work_item": "W2.2",
+      "case": "reverse-nihao-filter",
+      "step": 0,
+      "field": "menu.candidates[2].comment",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "no",
+      "rust": "nihao",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-nihao-filter-1-menu-count",
+      "work_item": "W2.2",
+      "case": "reverse-nihao-filter",
+      "step": 1,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "1",
+      "rust": "2",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-nihao-filter-2-menu-count",
+      "work_item": "W2.2",
+      "case": "reverse-nihao-filter",
+      "step": 2,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "0",
+      "rust": "2",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-nihao-filter-3-menu-count",
+      "work_item": "W2.2",
+      "case": "reverse-nihao-filter",
+      "step": 3,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "0",
+      "rust": "2",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-nihao-filter-4-menu-count",
+      "work_item": "W2.2",
+      "case": "reverse-nihao-filter",
+      "step": 4,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "1",
+      "rust": "2",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-select-filter-0-menu-candidates-1-text",
+      "work_item": "W2.2",
+      "case": "reverse-ni-select-filter",
+      "step": 0,
+      "field": "menu.candidates[1].text",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i",
+          "space"
+        ]
+      },
+      "cpp": "你好",
+      "rust": "诺",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-select-filter-0-menu-candidates-1-comment",
+      "work_item": "W2.2",
+      "case": "reverse-ni-select-filter",
+      "step": 0,
+      "field": "menu.candidates[1].comment",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i",
+          "space"
+        ]
+      },
+      "cpp": "nihao",
+      "rust": "no",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-select-filter-0-menu-candidates-2-text",
+      "work_item": "W2.2",
+      "case": "reverse-ni-select-filter",
+      "step": 0,
+      "field": "menu.candidates[2].text",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i",
+          "space"
+        ]
+      },
+      "cpp": "诺",
+      "rust": "你好",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-select-filter-0-menu-candidates-2-comment",
+      "work_item": "W2.2",
+      "case": "reverse-ni-select-filter",
+      "step": 0,
+      "field": "menu.candidates[2].comment",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i",
+          "space"
+        ]
+      },
+      "cpp": "no",
+      "rust": "nihao",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-select-filter-1-menu-count",
+      "work_item": "W2.2",
+      "case": "reverse-ni-select-filter",
+      "step": 1,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_reverse_filter",
+        "keys": [
+          "n",
+          "i",
+          "space"
+        ]
+      },
+      "cpp": "1",
+      "rust": "2",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
     }
   ]
 }

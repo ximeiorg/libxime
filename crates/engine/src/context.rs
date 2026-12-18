@@ -11,7 +11,7 @@ use crate::segmentation::{Segment, SegmentStatus, Segmentation};
 use crate::spans::Spans;
 use crate::translation::FifoTranslation;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommitRecord {
     pub text: String,
     pub commit_type: String,
@@ -847,6 +847,10 @@ impl Context {
 
     pub fn take_pending_commit(&mut self) -> Option<(String, String)> {
         self.pending_commit.take()
+    }
+
+    pub fn has_pending_commit(&self) -> bool {
+        self.pending_commit.is_some()
     }
 
     /// 取走本次提交的来源标记；`true` 表示应当补发 select 通知。

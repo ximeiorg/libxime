@@ -14,6 +14,9 @@ pub struct LuaFilter {
     module: String,
     tags: Vec<String>,
     tags_match: bool,
+    /// 段菜单装配门控时快照的当前段（组装时同步进 runtime，
+    /// 协程立即被消费也能看到本轮段标签）。
+    segment_snapshot: std::cell::RefCell<Option<(usize, usize, Vec<String>)>>,
 }
 
 impl LuaFilter {
@@ -30,6 +33,7 @@ impl LuaFilter {
             module,
             tags: Vec::new(),
             tags_match,
+            segment_snapshot: std::cell::RefCell::new(None),
         }
     }
 
@@ -164,7 +168,7 @@ impl LuaFilter {
                 Ok(id) => id,
                 Err(error) => {
                     eprintln!(
-                        "lua filter {} error: {}",
+                        "lua filter {} BEGIN_ERR: {}",
                         self.module,
                         runtime.error_text(&error)
                     );
@@ -176,6 +180,7 @@ impl LuaFilter {
         Box::new(LuaFilterTranslation {
             runtime: self.runtime.clone(),
             module: self.module.clone(),
+            input_text: input_text.to_string(),
             id,
             source: Some(source),
             buffer: VecDeque::new(),
@@ -206,6 +211,8 @@ fn to_candidate(item: LuaCandidate) -> CandidatePtr {
 struct LuaFilterTranslation {
     runtime: Arc<std::sync::Mutex<LuaRuntime>>,
     module: String,
+    /// 组装时的整串输入：协程被 clear 清掉后据此重挂。
+    input_text: String,
     id: i64,
     source: Option<Box<dyn Translation>>,
     buffer: VecDeque<CandidatePtr>,
@@ -244,6 +251,18 @@ impl LuaFilterTranslation {
             let trace = std::env::var_os("XIME_LUA_TRACE").is_some();
             let need = want - self.buffer.len();
             let started = std::time::Instant::now();
+            // set_input 开头的 clear 可能把组装期建的协程一并清掉（按键
+            // 路径先 compose 后 set_input）；消费时发现缺失就重挂。
+            let stale = match self.runtime.lock() {
+                Ok(runtime) => !runtime.filter_exists(self.id),
+                Err(_) => false,
+            };
+            if stale
+                && let Ok(runtime) = self.runtime.lock()
+                && let Ok(id) = runtime.filter_begin(&self.module, &self.input_text)
+            {
+                self.id = id;
+            }
             let (chunk, eof) = self.pull_source(need);
             let inputs = chunk.len();
             let step = match self.runtime.lock() {
@@ -346,5 +365,79 @@ impl Filter for LuaFilter {
         _candidates: &mut Vec<CandidatePtr>,
     ) -> Box<dyn Translation> {
         self.apply_with_input(translation, "")
+    }
+
+    fn apply_with_input(
+        &mut self,
+        translation: Box<dyn Translation>,
+        _candidates: &mut Vec<CandidatePtr>,
+        input: &str,
+    ) -> Box<dyn Translation> {
+        // 引擎链装配：段门控已在 `applies_to_segment` 完成（同参考实现的
+        // `AppliesToSegment` + `Apply` 分工），这里直接懒包装。
+        self.apply_lazy_with_segments(translation, input, &[])
+    }
+
+    fn apply_with_context(
+        &mut self,
+        translation: Box<dyn Translation>,
+        _candidates: &mut Vec<CandidatePtr>,
+        input: &str,
+        context: &engine::context::Context,
+    ) -> Box<dyn Translation> {
+        // 装配时同步 runtime 分段：引擎翻译期间建的协程可能立即被消费
+        // （菜单预取），协程读到的段标签必须是本轮分段的（同参考实现的
+        // 实时 context）。段菜单装配用门控快照（此时 context 组合可能
+        // 还未写回新分段）；整串兜底路径用 context。
+        if let Ok(runtime) = self.runtime.lock() {
+            let segments: Vec<(usize, usize, Vec<String>)> = self
+                .segment_snapshot
+                .borrow_mut()
+                .take()
+                .map(|entry| vec![entry])
+                .unwrap_or_else(|| {
+                    context
+                        .composition()
+                        .segments()
+                        .iter()
+                        .map(|segment| {
+                            (
+                                segment.start,
+                                segment.end,
+                                segment.tags.iter().cloned().collect(),
+                            )
+                        })
+                        .collect()
+                });
+            runtime.set_engine_segments(&segments);
+            runtime.update_context(input);
+        }
+        self.apply_lazy_with_segments(translation, input, &[])
+    }
+
+    fn applies_to_segment(&self, segment: &engine::segmentation::Segment) -> bool {
+        let entry = (
+            segment.start,
+            segment.end,
+            segment.tags.iter().cloned().collect::<Vec<_>>(),
+        );
+        let matched = if self.tags_match {
+            self.runtime
+                .lock()
+                .map(|runtime| {
+                    runtime
+                        .tags_match(&self.module, std::slice::from_ref(&entry))
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false)
+        } else if self.tags.is_empty() {
+            true
+        } else {
+            segment.has_any_tag_in(&self.tags.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        if matched {
+            *self.segment_snapshot.borrow_mut() = Some(entry);
+        }
+        matched
     }
 }

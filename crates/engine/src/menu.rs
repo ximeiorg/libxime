@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::candidate::CandidatePtr;
+use crate::context::Context;
 use crate::filter::Filter;
 use crate::translation::{MergedTranslation, Translation, UnionTranslation};
 
@@ -68,9 +69,9 @@ impl Menu {
     }
 
     /// filter 包住最外层流，候选原地写回。
-    pub fn add_filter(&mut self, filter: &mut dyn Filter, input: &str) {
+    pub fn add_filter(&mut self, filter: &mut dyn Filter, input: &str, context: &Context) {
         let current = std::mem::replace(&mut self.result, Box::new(UnionTranslation::new()));
-        self.result = filter.apply_with_input(current, &mut self.candidates, input);
+        self.result = filter.apply_with_context(current, &mut self.candidates, input, context);
     }
 
     /// 取出菜单内全部翻译流（搬运链整体转移用）。

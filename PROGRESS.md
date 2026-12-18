@@ -7,12 +7,12 @@
 
 ## 当前基线
 
-- Rust 基线：`ded4000`（W1.7 increment 4 + 注释清理；indices 过滤与 golden 重生成未提交）
-- `cargo test --workspace --offline --no-fail-fast`（macOS）：**1023 passed / 0 failed / 17 ignored**（2026-12-18；基线 1019 + W1.7 increment 4 `dict/tests/table_sentence_test.rs` 4 条）
+- Rust 基线：`394db3f`（W1.7 increment 4 已提交；increment 5 filters 迁引擎组件 + increment 6 影子提交/option_state 收口未提交）
+- `cargo test --workspace --offline --no-fail-fast`（macOS）：**1030 passed / 0 failed / 17 ignored**（2026-12-18；increment 5 新增 charset/single_char/contextual 等测试 + increment 6 新增 `w1_7_increment6_test` 2 条）
   - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 通过。
   - 修复基线的 2 个失败用例（`dict` `predictive_lookup` / `predictive_lookup_follows_prism_order`）：它们断言的是旧排序（同层按字母序），而 HEAD 已按 C++ `compare_head_entries` 改为「剩余码长度 → chunk 头权重降序 → 插入序」，同步改断言。
   - 跨平台测试补齐（W0.6）：`common` 日志的 fd/byte 用例按 `cfg(unix)` 隔离、`lua_runtime_test` 的 `package.path` 路径统一 `/`、`resource_resolver_test::resolve_path` 改用临时目录断言，Windows 全量测试不再有编译/运行失败。
-  - 合成差分：80 cases，0 未解释差异（142 条已登记，0 过期）；W1.7 increment 4 新增 `minimal_table_over`/`minimal_table_off` 方案与 6 例（`table-sentence-*`、`table-learn`、`table-user-prefix`）后 golden 重生成。
+  - 合成差分：93 cases，0 未解释差异（133 条已登记，0 过期）；increment 5 新增 charset/single_char/reverse_lookup_filter/contextual/table-charset 共 13 例并重生成 golden；increment 6 读取 Context 真实 `prediction` 选项后暴露并登记 10 条 W2.7 predictor 生命周期差异（122 → 133 条，旧 4 条过期登记消解）。
 - 官方核心用例 216/216；T9 用例 348/348；JNI 70 符号；双 ABI Android 交叉编译通过
 - C++ 参考实现：`/Users/kingzcheung/StudioProjects/Xime/app/src/main/jni`
   - `librime` @ `829c13a5`（1.18.0 fork，bundled deps：marisa/opencc/leveldb/yaml-cpp/spdlog）
@@ -25,7 +25,7 @@
 | 包 | 状态 | 备注 |
 |---|---|---|
 | W0 差分测试与 oracle | ✅ 基础设施完成 | 829c13a5 全插件 host oracle、JSONL trace（含用户库写文件快照）、分层夹具/黄金 trace、严格已知差异账本、CI 分层；已知差异 1600 条已逐条登记，行为修复留给后续包 |
-| W1 Engine/Context/Session | ⚠️ 部分 | W1.1–W1.5/W1.8 完成；W1.7 increment 1–4 完成（Session translators 迁引擎链、码表造句簇/前缀词条/uter 合并/影子路径恢复、词图普通拼写过滤）；剩余 increment 5 filters 迁引擎组件 + increment 6 影子提交/option_state 镜像 |
+| W1 Engine/Context/Session | ✅ 完成 | W1.1–W1.8 全部完成；W1.7 increment 1–6 收口（Session translators 迁引擎链、码表造句簇/前缀词条/uter 合并、filters 迁引擎组件、影子提交/option_state 收口：提交历史单一存于 Context、挂起提交统一结算、选项只读 Context） |
 | W2 Gears/Translator/Poet | ⚠️ 部分 | W2.1 Ticket 装配模型 + TranslatorOptions 按 namespace 读取完成；Script/Table/Poet 主路径在；BeamSearch 细节、各 processor 完整语义待差分 |
 | W3 Lua 兼容层 | ⚠️ 部分 | luna-core 4.0.3 纯 Rust VM（事实决策见 DECISIONS）；KeyEvent/通知器/Config/Memory 大量对象待补 |
 | W4 词典/算法/存储 | ⚠️ 部分 | 编译 checksum 已对齐 C++；Prism/Table 互读通过；Darts 零拷贝、用户词事务/恢复、LookupAll 多起点待补 |
@@ -91,12 +91,33 @@
 - [x] **注释清理**：全项目注释去 C++/librime 引用（41 个 .rs 文件 288 处 + .py/.sh/.yml 少量；保留代码标识符/路径/数据键），`ded4000`
 - [x] 全量 1023 passed / 0 failed / 17 ignored；fmt/clippy 通过
 
+### 本轮（W1.7 increment 5：filters 迁引擎组件，2026-12-18）
+
+- [x] **Filter trait `apply_with_context` 穿透**：`Engine::filter_instances` 链上组件按段/上下文生效（`contextual_suggestions` 重排、`charset_filter`、`single_char_filter`、t9 单字提权、`lua_filter` 懒挂）
+- [x] **charset_filter 引擎组件**：`crates/engine/src/charset_filter.rs`（`CharsetFilterTranslation` 懒过滤 + `CharsetEngineFilter` 组件 + 扩展 CJK 判定）；`gears::charset_filter` 复用引擎实现
+- [x] **single_char_filter / reverse_lookup_filter / t9 / lua_filter 组件化**：`reverse_lookup` 迁引擎（裸名 namespace）；`lua_filter` 引擎组件（协程延迟启动 + 快照同步 + self-heal 重挂）；t9 全数字门控 + 引擎侧主动 uniquify；Session 影子 filter 全部 `shadow_path` 门控
+- [x] **contextual_suggestions**：`crates/engine/src/contextual.rs` `ContextualTranslation`（32 批 replenish + evaluate + grammar query 重排）经 `translate_in` 注入（有 grammar 且 preceding 非空才包）
+- [x] **句候选目标长度修复**：`make_sentence_candidate` 的 Poet 目标长度由 `input.len()` 改为 `graph.interpreted_length`（同 C++ `MakeSentence`）——"shiji" 音节图 [0→3, 3→4] 时 `input.len()=5` 无路可走导致句候选丢失（是界）；修复后 `contextual-nihao-shijie` / `contextual-shijie-plain` 0 差
+- [x] **码表 Query charset wrap**（子项 7）：`ScriptTranslator::translate_in` 记录 `extended_charset` 选项；`translate_table` 主翻译包 `CharsetFilterTranslation` 并丢弃已穷尽流；`make_table_sentence` / `prefix_entry_candidates` / `make_sentence_candidate` 透传 `filter_charset` 做词条级过滤（同 C++ `TableTranslator::Query`/`MakeSentence`）
+- [x] 探针夹具：`minimal_table_charset`（`enable_charset_filter: true`）+ `table-charset-ha-plain`/`table-charset-ha-filtered`——对照 `[哈, 㓎, 好]` vs `[哈, 好]`，两侧 0 差
+- [x] 收编：`cases/synthetic.json` 追加 13 例；`build_fixtures.py` 新增 `minimal_table_charset`；全量 `run-diff` 93 cases 0 未解释（127 条已登记，0 过期，18 条 reverse-filter 差异按既有 W2.2 登记）；golden 重生成；`check_golden.sh` 通过
+- [x] 全量 1028 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git
+
+### 本轮（W1.7 increment 6：影子提交与 option_state 收口，2026-12-18）
+
+- [x] **`option_state` 镜像移除**：Session 不再维护选项缓存，`enabled_simplifiers` / `refresh_prediction` 直接读 `Context::get_option`；`settings::set_option`、`apply_schema`、部署初始化、`session/commit.rs` 的镜像写入全部删除；legacy simplifier 改为写 Context `legacy` 选项
+- [x] **提交历史单一来源**：删除 `Session.commit_history` 影子 Vec，`Session::commit_history()` / `encode_commit_history` / `sync_commit_history` 都读 `Context::commit_history()`；`api::types::CommitRecord` 改为复用 `engine::context::CommitRecord`（engine 补 `PartialEq, Eq`）；`push_commit_history_sync` 仅负责把记录写 Context 或沿用引擎已写记录并同步 Lua
+- [x] **挂起提交统一结算**：新增 `Session::discard_pending_commit` / `Session::settle_pending_commit`，`process_key` 与 `drain_synthetic_keys` 共用（静默提交、学习、commit、`notify_select` 后置、余段输入重组口径一致）；`Context::has_pending_commit` 供合成键路径决定先冲刷 fallback 缓冲
+- [x] **修复重复写历史**：`complete_full_selection` 识别 `OnSelect` 在 `select` 内已自动 `commit_composition`（`commit_serial` 变化）的情形，不再二次写 Context；消除原先被影子历史掩盖的 Context 重复记录
+- [x] 回归：新增 `crates/api/tests/w1_7_increment6_test.rs` 2 条——`option_toggled_by_key_binder_reaches_prediction`（key_binder 直接改 Context 选项即影响预测，旧镜像会落后）、`commit_history_lives_in_context_only`（Session/Context 历史同一份、未处理 BackSpace 同清）
+- [x] 差分：全量 93 cases 0 未解释 / 0 过期（133 条已登记）；`check_golden.sh` 通过；全量 1030 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git
+
 ### 下一步
 
-- [ ] W1.7 increment 5：filters 迁引擎组件（`reverse_lookup_filter`、`contextual_suggestions` 重排、charset/single_char filter、t9 单字提权、`lua_filters` 懒挂）
-- [ ] W1.7 increment 6：影子提交（`Session::set_input` 尾部 fallback 缓冲/`take_pending_commit`）+ `option_state` 镜像
+- [x] W1.7 increment 5：filters 迁引擎组件（`reverse_lookup_filter`、`contextual_suggestions` 重排、charset/single_char filter、t9 单字提权、`lua_filters` 懒挂）
+- [x] W1.7 increment 6：影子提交（挂起提交统一结算/合成键 fallback 缓冲口径对齐）+ `option_state` 镜像收口
 - [ ] 无 `engine` 段 schema 的 fill-in 分歧（C++ 空链透传 vs Rust 补标准链，D-010 延伸；probe2 nd-* 记录）
-- [ ] 合成账本剩余簇：142 条（按账本 work_item 逐条修）
+- [ ] 合成账本剩余簇：133 条（按账本 work_item 逐条修；含 increment 6 暴露的 10 条 W2.7 predictor 生命周期差异）
 - [ ] W4.7 `UserDbValue::pack` 浮点格式（C++ `std::ostringstream` 默认 6 位有效数字 vs Rust 全精度）、用户库事务式写入与回滚、剩余用户库学习链路
 - [ ] t9_flush() 挂接（`tools/oracle-diff` 每键调 `t9_flush`，引擎侧无对应入口）；T9 空格/候选路径（W7.3/W7.9）
 - [ ] CI workflow 上线后复核 scheduled 真实词典任务与 PR 缓存命中
@@ -224,3 +245,5 @@
 - 2026-12-18 续做 W1.7 increment 2：echo/history 翻译器迁入引擎组件链——`EchoAdapter`（段文本原样 `raw` 候选、quality -100，UniqueTranslation 压制改在分类侧）与 `HistoryAdapter`（`history/tag` 段门控默认 `abc`、`history/input` 匹配、提交历史倒序回填至 `history/size`、`@ns` 命名空间读 `{ns}/*`）；提交历史归 Context 所有（C++ 口径）：`push_commit_history` 同步推 Context、原生选择路径 `commit_composition` 已推不双推、`clear_commit_history` 同清；分类侧 `code()` 规则（只有带 code 的结构化候选进脚本合并组，历史 SimpleCandidate 按链序留在 collected）；`api_session_test` 2 条固化（history/echo）；74 cases 0 未解释（142 条账本不变）；全量 1019 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
 - 2026-12-18 续做 W1.7 increment 3：系统词/用户词/句候选交错与造句迁入引擎脚本翻译器——`ScriptTranslation::Evaluate` 口径（音节图系统词 + 用户词典查询 + reliable 判据 + Poet 造句 + 交错合并 + DistinctTranslation 去重）；新 `SharedResources`（user_dict `shared_clone` 共享内存、`Arc<dyn Grammar>`）经翻译器工厂注入，语法缺省时 Poet 照造句；`make_sentence_candidate`/`sentence_preedit`/`merge_script_candidates` 移入 dict crate；Session 脚本分支只剩去重 + opencc + 交错插回，分类扩为「带 code 结构化候选 + user_phrase/sentence → 脚本合并组」；影子翻译器无资源保持纯词流（lookup API 不变）；首轮差分暴露语法门误写 `Some(grammar)` 致 680 条差异，修后 74 cases 0 未解释（142 条账本）；全量 1019 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
 - 2026-12-18 W1.7 increment 3 收口：35 文件终审（dict 翻译器 Evaluate 流、Session set_input 瘦身、deploy 工厂资源注入、反查/echo/history/lua 适配壳、静默提交通道、Lua 通知链路、测试与夹具）；审查发现 `translate` 造句门未随共享资源门控——影子翻译器（`resources: None`，`lookup` API 与引擎兜底路径用）在 ≥2 音节且无整串严格匹配词时会经无语法 Poet 漏出句候选，与 D-014「影子保持纯词流」不符（既有 lookup 测试只测单音节 `ni`，未暴露）；造句门加 `resources.is_some()` 修正；PROGRESS/plan 现状账本计数 141→142 订正；复跑全量 1019/0/17、fmt/clippy、合成差分 74 cases 0 差异（142 登记 / 0 过期）后提交 git。
+- 2026-12-18 续做 W1.7 increment 5：filters 迁引擎组件（Filter trait `apply_with_context` 穿透；charset/single_char/t9/reverse_lookup/lua_filter 组件化；contextual_suggestions 重排；码表 Query charset wrap + 词条级过滤）。定位并修复句候选丢失：`make_sentence_candidate` 的 Poet 目标长度误用 `input.len()`，改为音节图 `interpreted_length` 后 `contextual-nihao-shijie`/`contextual-shijie-plain` 0 差。收编 13 例（93 cases / 127 条已登记 / 0 过期 / 0 未解释），golden 重生成；全量 1028 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
+- 2026-12-18 续做 W1.7 increment 6：移除 `option_state` 镜像与 `Session.commit_history` 影子存储（提交历史/选项均以 Context 为唯一来源，`api::CommitRecord` 复用 engine 类型）；挂起提交抽出 `discard_pending_commit`/`settle_pending_commit` 供主按键与合成键路径共用；修 `complete_full_selection` 在 `OnSelect` 已自动提交时重复写历史。新增 `w1_7_increment6_test` 2 条；读取真实 `prediction` 选项后激活 predictor，暴露并登记 10 条 W2.7 差异（账本 133 条 / 0 过期 / 0 未解释），golden 不变；全量 1030 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。

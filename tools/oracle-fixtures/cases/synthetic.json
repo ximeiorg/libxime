@@ -948,5 +948,148 @@
       "i"
     ],
     "reset_user": false
+  },
+  {
+    "name": "charset-filter-ha",
+    "schema": "minimal_charset",
+    "keys": [
+      "h",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "charset-filter-ha2",
+    "schema": "minimal_charset",
+    "keys": [
+      "h",
+      "a",
+      "h",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "single-char-filter-nihao",
+    "schema": "minimal_single_char",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "single-char-filter-ni",
+    "schema": "minimal_single_char",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "single-char-filter-shi",
+    "schema": "minimal_single_char",
+    "keys": [
+      "s",
+      "h",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "single-char-filter-niha",
+    "schema": "minimal_single_char",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "reverse-ni-filter",
+    "schema": "minimal_reverse_filter",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "reverse-nihao-filter",
+    "schema": "minimal_reverse_filter",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "reverse-ni-select-filter",
+    "schema": "minimal_reverse_filter",
+    "keys": [
+      "n",
+      "i",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "contextual-nihao-shijie",
+    "schema": "minimal_contextual",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "space",
+      "s",
+      "h",
+      "i",
+      "j",
+      "i",
+      "e"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "contextual-shijie-plain",
+    "schema": "minimal_contextual",
+    "keys": [
+      "s",
+      "h",
+      "i",
+      "j",
+      "i",
+      "e"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "table-charset-ha-plain",
+    "schema": "minimal_table",
+    "keys": [
+      "h",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "table-charset-ha-filtered",
+    "schema": "minimal_table_charset",
+    "keys": [
+      "h",
+      "a"
+    ],
+    "reset_user": true
   }
 ]

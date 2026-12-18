@@ -7,10 +7,12 @@
 //! 下一步（P5）：Context / Composition / Menu / Schema / Service / Session。
 
 pub mod candidate;
+pub mod charset_filter;
 pub mod component;
 pub mod composition;
 pub mod condition;
 pub mod context;
+pub mod contextual;
 pub mod engine;
 pub mod filter;
 pub mod key_event;

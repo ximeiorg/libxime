@@ -259,46 +259,140 @@ impl ReverseLookupFilter {
     pub fn apply(&self, candidates: Vec<CandidatePtr>) -> Vec<CandidatePtr> {
         candidates
             .into_iter()
-            .map(|candidate| {
-                let existing = candidate.comment();
-                // 已有注释且没要求覆盖/追加时保持原样。
-                if !existing.is_empty() && !(self.overwrite_comment || self.append_comment) {
-                    return candidate;
-                }
-                let Some(code) = self.reverse.lookup(candidate.text()) else {
-                    return candidate;
-                };
-                if code.is_empty() {
-                    return candidate;
-                }
-                let mut code = code;
-                for (pattern, replacement) in &self.comment_format {
-                    code = pattern
-                        .replace_all(&code, replacement.as_str())
-                        .into_owned();
-                }
-                if code.is_empty() {
-                    return candidate;
-                }
-                let comment = if self.overwrite_comment || existing.is_empty() {
-                    code
-                } else {
-                    format!("{existing} {code}")
-                };
-                let mut annotated = SimpleCandidate::new(
-                    candidate.candidate_type(),
-                    candidate.start(),
-                    candidate.end(),
-                    candidate.text(),
-                )
-                .with_comment(comment)
-                .with_quality(candidate.quality());
-                if let Some(candidate_code) = candidate.code() {
-                    annotated = annotated.with_code(candidate_code);
-                }
-                Arc::new(annotated) as CandidatePtr
-            })
+            .map(|candidate| self.process(&candidate))
             .collect()
+    }
+
+    /// 给单个候选补反查注释：genuine 是 Phrase 时保留结构（克隆后改注释），
+    /// 否则重建 SimpleCandidate。已有注释且没要求覆盖/追加时保持原样。
+    pub fn process(&self, candidate: &CandidatePtr) -> CandidatePtr {
+        let existing = candidate.comment();
+        if !existing.is_empty() && !(self.overwrite_comment || self.append_comment) {
+            return std::sync::Arc::clone(candidate);
+        }
+        let genuine = candidate
+            .genuine()
+            .unwrap_or_else(|| std::sync::Arc::clone(candidate));
+        let Some(code) = self.reverse.lookup(genuine.text()) else {
+            return std::sync::Arc::clone(candidate);
+        };
+        if code.is_empty() {
+            return std::sync::Arc::clone(candidate);
+        }
+        let mut code = code;
+        for (pattern, replacement) in &self.comment_format {
+            code = pattern
+                .replace_all(&code, replacement.as_str())
+                .into_owned();
+        }
+        if code.is_empty() {
+            return std::sync::Arc::clone(candidate);
+        }
+        let comment = if self.overwrite_comment || existing.is_empty() {
+            code
+        } else {
+            format!("{existing} {code}")
+        };
+        if let Some(phrase) = genuine
+            .as_any()
+            .downcast_ref::<engine::candidate::PhraseCandidate>()
+        {
+            let mut annotated = phrase.clone();
+            annotated.set_comment(comment);
+            return Arc::new(annotated);
+        }
+        let mut annotated = SimpleCandidate::new(
+            genuine.candidate_type(),
+            genuine.start(),
+            genuine.end(),
+            genuine.text(),
+        )
+        .with_comment(comment)
+        .with_quality(genuine.quality());
+        if let Some(candidate_code) = genuine.code() {
+            annotated = annotated.with_code(candidate_code);
+        }
+        Arc::new(annotated)
+    }
+}
+
+/// 反查注释引擎组件：懒翻译逐候选补注释（同影子路径的
+/// `ReverseLookupFilter::apply`），按 `reverse_lookup_filter/tags` 门控段。
+pub struct ReverseLookupEngineFilter {
+    inner: Option<Arc<ReverseLookupFilter>>,
+}
+
+impl ReverseLookupEngineFilter {
+    pub fn new(inner: Option<Arc<ReverseLookupFilter>>) -> Self {
+        Self { inner }
+    }
+}
+
+impl engine::filter::Filter for ReverseLookupEngineFilter {
+    fn apply(
+        &mut self,
+        translation: Box<dyn Translation>,
+        _candidates: &mut Vec<CandidatePtr>,
+    ) -> Box<dyn Translation> {
+        self.apply_inner(translation)
+    }
+
+    fn apply_with_input(
+        &mut self,
+        translation: Box<dyn Translation>,
+        _candidates: &mut Vec<CandidatePtr>,
+        _input: &str,
+    ) -> Box<dyn Translation> {
+        self.apply_inner(translation)
+    }
+
+    fn applies_to_segment(&self, segment: &engine::segmentation::Segment) -> bool {
+        let Some(filter) = &self.inner else {
+            return true;
+        };
+        if filter.tags().is_empty() {
+            return true;
+        }
+        let tags: Vec<&str> = filter.tags().iter().map(String::as_str).collect();
+        segment.has_any_tag_in(&tags)
+    }
+}
+
+impl ReverseLookupEngineFilter {
+    fn apply_inner(&mut self, translation: Box<dyn Translation>) -> Box<dyn Translation> {
+        let Some(filter) = &self.inner else {
+            return translation;
+        };
+        Box::new(ReverseLookupFilterTranslation {
+            source: translation,
+            filter: Arc::clone(filter),
+        })
+    }
+}
+
+/// 懒注释翻译：Peek 时给当前候选补反查注释，其余字段透传。
+struct ReverseLookupFilterTranslation {
+    source: Box<dyn Translation>,
+    filter: Arc<ReverseLookupFilter>,
+}
+
+impl Translation for ReverseLookupFilterTranslation {
+    fn next(&mut self) -> bool {
+        self.source.next()
+    }
+
+    fn peek(&mut self) -> Option<CandidatePtr> {
+        self.source
+            .peek()
+            .map(|candidate| self.filter.process(&candidate))
+    }
+
+    fn exhausted(&self) -> bool {
+        self.source.exhausted()
+    }
+
+    fn set_exhausted(&mut self, exhausted: bool) {
+        self.source.set_exhausted(exhausted);
     }
 }
 
