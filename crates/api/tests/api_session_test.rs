@@ -521,8 +521,12 @@ fn reverse_lookup_respects_tags() {
     assert!(api.switch_schema(id, "xime"));
     api.set_input(id, "ni");
     let types = api.candidate_types(id).unwrap();
+    // C++ `ReverseLookupTranslator::Query`：段带触发标签（`abc_segmentor`
+    // 的 `extra_tags`）时产出 `reverse_lookup` 候选。C++ oracle 实跑同一
+    // schema 确认候选为「你 / reverse_lookup」。W1.7 起反查翻译器挂进引擎
+    // 组件链，不再由 Session 手工插入（原先插入的候选会被引擎段菜单覆盖）。
     assert!(
-        !types.iter().any(|kind| kind == "reverse_lookup"),
+        types.iter().any(|kind| kind == "reverse_lookup"),
         "{types:?}"
     );
     let _ = std::fs::remove_dir_all(dir);
@@ -564,6 +568,50 @@ fn reverse_lookup_filter_annotates_existing_candidates() {
         .cloned()
         .unwrap_or_default();
     assert!(comment.contains("ni"), "{comment}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reverse_lookup_candidate_uses_input_as_preedit() {
+    // W1.7：反查翻译器挂进引擎组件链后，候选 preedit 是原输入
+    // （同 C++ `ReverseLookupTranslation::Peek` 的 `preedit(input)`），
+    // 不是候选文本。
+    let dir = std::env::temp_dir().join(format!("xime-reverse-preedit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  segmentors:\n    - abc_segmentor\n  translators:\n    - reverse_lookup_translator\nabc_segmentor:\n  extra_tags: [reverse_lookup]\nreverse_lookup:\n  dictionary: test\n  target: translator\n  tags: [reverse_lookup]\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let api = api::XimeApi::new();
+    assert!(api.compile_reverse_dictionary("test", &dir).unwrap());
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    let context = api.get_context(id).unwrap();
+    assert_eq!(context.candidates.first().map(String::as_str), Some("你"));
+    // preedit 是输入串本身，不是候选文本。
+    assert_eq!(
+        context.candidate_preedits.first().map(String::as_str),
+        Some("ni"),
+        "{:?}",
+        context.candidate_preedits
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -4267,10 +4315,26 @@ fn editor_arrow_and_backspace_respect_caret() {
 }
 
 #[test]
-fn caps_lock_toggles_ascii_mode_and_commits_ascii() {
-    let mut api = XimeApi::new();
+fn caps_lock_switch_key_switches_ascii_mode_and_commits_ascii() {
+    let dir = std::env::temp_dir().join(format!("xime-caps-ascii-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // 同 C++ `AsciiComposer::LoadConfig`：CapsLock 只有在配置了
+    // `ascii_composer/switch_key` 时才是模式切换键。
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nascii_composer:\n  switch_key:\n    Caps_Lock: clear\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    write_simple_dictionary(&dir, "test", &[("你", "ni")]);
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
     let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
     assert!(!api.get_option("ascii_mode"));
+    // 同 C++ `AsciiComposer::ProcessCapsLock`：新模式取 `!key_event.caps()`
+    // （宿主送的是切换前的 CapsLock 状态），不是简单翻转。
     assert!(api.process_key(id, 0xffe5, 0));
     assert!(api.get_option("ascii_mode"));
     // 纯西文态且无输入时放行系统；这里先给一个组合，再把字符推进输入。
@@ -4278,8 +4342,10 @@ fn caps_lock_toggles_ascii_mode_and_commits_ascii() {
     assert!(api.process_key(id, u32::from(b'n'), 0));
     assert_eq!(api.get_context(id).unwrap().composition, "an");
     assert_eq!(api.commit(id).as_deref(), Some("an"));
-    assert!(api.process_key(id, 0xffe5, 0));
+    // caps 位为 1（灯刚灭）→ 回到中文态。
+    api.process_key(id, 0xffe5, 1 << 1);
     assert!(!api.get_option("ascii_mode"));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

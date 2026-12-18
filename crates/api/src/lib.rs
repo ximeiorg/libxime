@@ -23,7 +23,7 @@ mod deploy;
 mod dict_admin;
 mod facade;
 mod rerank;
-mod session;
+pub(crate) mod session;
 mod settings;
 mod types;
 mod userdb;

@@ -425,6 +425,61 @@ fn lua_select_and_option_notifiers_fire() {
 }
 
 #[test]
+fn lua_property_and_delete_notifiers_fire() {
+    let lua = LuaRuntime::new();
+    lua.eval_text(
+        r#"
+        local env = __xime_make_env("")
+        __xime_property_log = ""
+        __xime_delete_count = 0
+        env.engine.context.property_update_notifier:connect(function(ctx, name)
+          __xime_property_log = __xime_property_log .. name .. ";"
+        end)
+        env.engine.context.delete_notifier:connect(function(ctx)
+          __xime_delete_count = __xime_delete_count + 1
+        end)
+        return true
+        "#,
+    )
+    .unwrap();
+    lua.fire_property("customer");
+    lua.fire_delete();
+    assert_eq!(
+        lua.eval_text("return tostring(__xime_property_log)")
+            .unwrap(),
+        "customer;"
+    );
+    assert_eq!(
+        lua.eval_text("return tostring(__xime_delete_count)")
+            .unwrap(),
+        "1"
+    );
+}
+
+#[test]
+fn lua_update_notifier_sees_synced_context() {
+    let lua = LuaRuntime::new();
+    lua.eval_text(
+        r#"
+        local env = __xime_make_env("ni")
+        __xime_seen_input = ""
+        env.engine.context.update_notifier:connect(function(ctx)
+          __xime_seen_input = ctx.input
+        end)
+        return true
+        "#,
+    )
+    .unwrap();
+    // 宿主在通知前同步输入：Lua 侧看到的应是新值而不是旧值。
+    lua.update_context("nihao");
+    lua.fire_update();
+    assert_eq!(
+        lua.eval_text("return tostring(__xime_seen_input)").unwrap(),
+        "nihao"
+    );
+}
+
+#[test]
 fn lua_ctx_actions_are_queued_and_drained() {
     let lua = LuaRuntime::new();
     lua.eval_text(

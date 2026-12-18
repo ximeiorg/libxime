@@ -299,3 +299,19 @@ fn cancel_composition_clears_and_allows_fresh_input() {
     assert_eq!(engine.context().input(), "ab");
     assert_eq!(candidate_texts(&mut engine, 0), vec!["ab"]);
 }
+
+#[test]
+fn pending_confirm_selection_triggers_native_on_select() {
+    use engine::key_event::KeyEvent;
+
+    let mut engine = make_engine();
+    engine.context_mut().set_option("_auto_commit", true);
+    engine.set_input("ab");
+    // 处理器请求确认当前选择（Editor ToggleSelection / Confirm 无菜单路径）。
+    engine.context_mut().request_confirm_selection();
+    assert!(!engine.process_key(&KeyEvent::new(0xfff1, 0)));
+    assert_eq!(engine.committed_text(), "ab");
+    assert_eq!(engine.commit_serial(), 1);
+    assert!(engine.context().input().is_empty());
+    assert!(engine.context().composition().is_empty());
+}

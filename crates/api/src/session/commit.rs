@@ -4,6 +4,12 @@ use crate::*;
 
 impl Session {
     pub(crate) fn push_commit_history(&mut self, text: &str, commit_type: &str) {
+        self.push_commit_history_sync(text, commit_type, true);
+    }
+
+    /// C++ 的提交历史归 `Context` 所有（`HistoryAdapter` 从 Context 读）；
+    /// `sync_context` 供原生提交路径跳过双推（`commit_composition` 已推过）。
+    fn push_commit_history_sync(&mut self, text: &str, commit_type: &str, sync_context: bool) {
         if text.is_empty() {
             return;
         }
@@ -14,12 +20,18 @@ impl Session {
         if self.commit_history.len() > 20 {
             self.commit_history.remove(0);
         }
+        if sync_context {
+            self.engine
+                .context_mut()
+                .push_commit_record(commit_type, text);
+        }
         self.sync_commit_history();
     }
 
     /// 清空提交历史并同步给 Lua（C++ `CommitHistory` 遇未处理 BackSpace/Return 时清空）。
     pub(crate) fn clear_commit_history(&mut self) {
         self.commit_history.clear();
+        self.engine.context_mut().clear_commit_history();
         self.sync_commit_history();
     }
 
@@ -119,10 +131,18 @@ impl Session {
             user_dict.update_entry(&entry, -1);
             self.persist_user_dict();
         }
-        self.engine
+        let removed = self
+            .engine
             .context_mut()
             .menu_mut()
-            .is_some_and(|menu| menu.remove_candidate(index))
+            .is_some_and(|menu| menu.remove_candidate(index));
+        if removed {
+            // 同 C++ `Context::DeleteCandidate`：删除候选发 delete 通知，
+            // Lua 侧 `ctx.delete_notifier` 监听者据此撤词。
+            self.engine.context_mut().notify_delete();
+            self.run_lua_delete();
+        }
+        removed
     }
 
     pub fn select_candidate_on_page(&mut self, index: usize) -> bool {
@@ -266,7 +286,8 @@ impl Session {
             // 原生选择已按 `OnSelect` 截断末段；会话约定已选部分立即上屏、
             // 余下输入按新串重新组合。
             self.engine.set_input("");
-            self.finish_selected_candidate(&text, candidate_code.as_deref(), &candidate_type);
+            // 部分选择路径没有 `commit_composition` 预推，Context 同步照推。
+            self.finish_selected_candidate(&text, candidate_code.as_deref(), &candidate_type, true);
             if let Some(remainder) = remainder.filter(|remainder| !remainder.is_empty()) {
                 self.set_input(&remainder);
             } else {
@@ -319,10 +340,12 @@ impl Session {
         candidate_type: &str,
         before_commit_serial: u64,
     ) {
+        let mut composition_committed = false;
         if self.engine.commit_serial() == before_commit_serial {
             // 方案未启用自动上屏时 `OnSelect` 只补空尾段；取消空尾段后提交。
             self.engine.context_mut().composition_mut().trim();
             self.engine.commit_composition();
+            composition_committed = true;
         }
         let committed = self.engine.committed_text().to_string();
         let text = if committed.is_empty() {
@@ -331,7 +354,13 @@ impl Session {
             committed
         };
         self.engine.context_mut().clear_menu();
-        self.finish_selected_candidate(&text, candidate_code, candidate_type);
+        // `commit_composition` 已把记录推进 Context 时不再双推。
+        self.finish_selected_candidate(
+            &text,
+            candidate_code,
+            candidate_type,
+            !composition_committed,
+        );
         self.encode_commit_history();
         self.refresh_prediction();
     }
@@ -342,13 +371,14 @@ impl Session {
         text: &str,
         candidate_code: Option<&str>,
         candidate_type: &str,
+        sync_context: bool,
     ) {
         self.learn_selected_entry(text, candidate_code, candidate_type);
         self.run_lua_select();
         self.last_committed = Some(text.to_string());
         self.last_commit_type = Some(candidate_type.to_string());
         self.commit_serial = self.commit_serial.wrapping_add(1);
-        self.push_commit_history(text, candidate_type);
+        self.push_commit_history_sync(text, candidate_type, sync_context);
         self.run_lua_memorize(text);
     }
 
@@ -358,6 +388,20 @@ impl Session {
 
     pub fn commit_text(&mut self, text: &str) {
         self.commit_text_typed(text, "phrase");
+    }
+
+    /// 同 C++ `ConcreteEngine::CommitText`：直接落历史 + sink
+    /// （`CommitRecord{"raw", text}`），不经 `Context::Commit`——不发
+    /// commit/select 通知，也不学习/编码/刷新预测。
+    pub(crate) fn commit_engine_raw(&mut self, text: &str) {
+        self.page_no = 0;
+        self.engine.set_input("");
+        // 上屏即清空组合与候选，否则旧菜单会留到下一次输入里。
+        self.engine.context_mut().clear_menu();
+        self.last_committed = Some(text.to_string());
+        self.commit_serial = self.commit_serial.wrapping_add(1);
+        self.last_commit_type = Some("raw".to_string());
+        self.push_commit_history(text, "raw");
     }
 
     /// 按 `CommitRecord.type` 记录上屏类型；预测器依赖它判断预测链。

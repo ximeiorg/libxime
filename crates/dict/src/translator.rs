@@ -3,14 +3,20 @@
 //! 脚本翻译器的查询核心；尚未实现拼写提示、用户词典、
 //! 多词典合并等完整行为。
 
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use algo::syllabifier::Syllabifier;
 use config::Config;
-use engine::candidate::{CandidatePtr, GraphSyllabifier, PhraseCandidate, PhraseEntry};
+use engine::candidate::{
+    CandidatePtr, GraphSyllabifier, PhraseCandidate, PhraseEntry, SentenceCandidate,
+    StaticSpansSyllabifier,
+};
+use engine::poet::{Grammar, Poet, WordGraph};
 use engine::segmentation::Segmentation;
+use engine::spans::Spans;
 use engine::syllable::SyllableGraph;
 use engine::translation::{DistinctTranslation, FifoTranslation, Translation};
 use engine::translator::Translator;
@@ -18,6 +24,44 @@ use regex::Regex;
 use storage::prism::Prism;
 
 use crate::dictionary::Dictionary;
+use crate::user_dictionary::{UserDictionary, UserPhraseMatch};
+
+/// W1.7：引擎脚本翻译器与 Session 的共享资源——用户词典（`clone` 共享同一
+/// 份 userdb 内存状态）与语法（造句用）；部署期创建、attach 回写、翻译器
+/// 工厂捕获。
+#[derive(Default)]
+pub struct SharedResources {
+    user_dict: Mutex<Option<UserDictionary>>,
+    grammar: Mutex<Option<Arc<dyn Grammar + Send + Sync>>>,
+}
+
+impl SharedResources {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_user_dict(&self, user_dict: &UserDictionary) {
+        *self.user_dict.lock().unwrap_or_else(|e| e.into_inner()) = Some(user_dict.clone());
+    }
+
+    pub fn set_grammar(&self, grammar: Arc<dyn Grammar + Send + Sync>) {
+        *self.grammar.lock().unwrap_or_else(|e| e.into_inner()) = Some(grammar);
+    }
+
+    pub fn user_dict(&self) -> Option<UserDictionary> {
+        self.user_dict
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn grammar(&self) -> Option<Arc<dyn Grammar + Send + Sync>> {
+        self.grammar
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
 
 /// 同时承载 `script_translator` 与 `table_translator` 两种查询语义：
 /// `table_mode` 时走编码精确/前缀补全，否则走音节图查询。
@@ -48,6 +92,12 @@ pub struct ScriptTranslator {
     max_sentences: i64,
     /// C++ `TranslatorOptions::sentence_cutoff_threshold_`。
     sentence_cutoff_threshold: f64,
+    /// W1.7：用户词典/语法共享资源（部署期工厂注入）。
+    resources: Option<Arc<SharedResources>>,
+    /// C++ `TranslatorCommons::enable_sentence_`。
+    enable_sentence: bool,
+    /// C++ `TranslatorOptions::enable_word_completion_`（默认随 enable_completion）。
+    enable_word_completion: bool,
     /// 创建实例的 namespace（无 `@` 时为 `translator`），仅用于自省/测试。
     name_space: String,
 }
@@ -119,6 +169,9 @@ impl ScriptTranslator {
             contextual_suggestions: false,
             max_sentences: 1,
             sentence_cutoff_threshold: 0.1,
+            resources: None,
+            enable_sentence: true,
+            enable_word_completion: true,
             name_space: "translator".to_string(),
         })
     }
@@ -221,6 +274,10 @@ impl ScriptTranslator {
         self.sentence_cutoff_threshold = config
             .get_double(&key("sentence_cutoff_threshold"))
             .unwrap_or(0.1);
+        self.enable_sentence = config.get_bool(&key("enable_sentence")).unwrap_or(true);
+        self.enable_word_completion = config
+            .get_bool(&key("enable_word_completion"))
+            .unwrap_or(self.enable_completion);
         self.blacklist.clear();
         if let Some(list) = config.get_list(&key("dictionary_exclude")) {
             for item in list.iter() {
@@ -260,6 +317,97 @@ impl ScriptTranslator {
         self.disable_user_dict_patterns
             .iter()
             .any(|pattern| pattern.is_match(input))
+    }
+
+    /// 部署期工厂注入共享资源（用户词典/语法）。
+    pub fn set_resources(&mut self, resources: Arc<SharedResources>) {
+        self.resources = Some(resources);
+    }
+    /// C++ `dict->Lookup(syllable_graph, 0, &blacklist, predict_word)`：
+    /// 系统词条候选（同一音节内按权重、跨码表主表在前，与参考实现一致）。
+    fn translate_script_phrases(
+        &self,
+        input: &str,
+        graph: &Arc<SyllableGraph>,
+        offset: usize,
+    ) -> Vec<CandidatePtr> {
+        let Some(result) = self.dictionary.lookup(graph, 0, None) else {
+            return Vec::new();
+        };
+        let mut groups: Vec<_> = result.into_iter().collect();
+        groups.sort_by_key(|(end, _)| std::cmp::Reverse(*end));
+        // preedit 注释：同 C++ `ScriptSyllabifier::GetPreeditString`，按候选
+        // 自身的 code 路径反推音节边界（逐音节走图）。
+        let delimiter = self.delimiters.chars().next().unwrap_or(' ');
+        // C++ `full_code_length = end_of_input_ - start_`：段字符数。
+        let full_code_length = input.chars().count().max(1) as f64;
+        let phrase_syllabifier: Arc<dyn engine::candidate::PhraseSyllabifier> =
+            Arc::new(GraphSyllabifier::new(Arc::clone(graph), offset));
+        let mut candidates = Vec::new();
+        for (end, entries) in groups {
+            for entry in entries {
+                // C++ `Lookup(..., &blacklist)`：dictionary_exclude 的词被排除。
+                if self.blacklist.contains(&entry.text) {
+                    continue;
+                }
+                // 脚本翻译器：
+                //   quality = exp(weight) + initial_quality + quality_len / full_code_length
+                let quality = entry.weight.exp()
+                    + self.initial_quality
+                    + entry.quality_len / full_code_length;
+                let decoded = self.dictionary.decode(&entry.code);
+                let code = decoded.join(" ");
+                // preedit：沿候选 code 路径走图，音节切片用分隔符连接（同 C++
+                // `GetPreeditString`）；comment：仅 `spelling_hints`/`always_show_comments`
+                // 开启时给原始拼写（默认 hints=0 时为空）。
+                let mut preedit_raw = String::new();
+                let complete = syllabify_path(
+                    graph,
+                    &entry.code,
+                    end.max(0) as usize,
+                    input,
+                    delimiter,
+                    &mut preedit_raw,
+                );
+                let preedit = if complete {
+                    apply_format(&self.preedit_format, &preedit_raw)
+                } else {
+                    String::new()
+                };
+                let comment = if decoded.len() <= self.spelling_hints {
+                    let spelling = code.clone();
+                    if !spelling.is_empty() && (self.always_show_comments || spelling != preedit) {
+                        spelling
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
+                let comment = apply_format(&self.comment_format, &comment);
+                let candidate_type = if entry.remaining_code_length > 0 {
+                    "completion"
+                } else {
+                    "phrase"
+                };
+                let phrase_entry = PhraseEntry::from(&entry);
+                let candidate: CandidatePtr = Arc::new(
+                    PhraseCandidate::new(
+                        candidate_type,
+                        offset,
+                        offset + end as usize,
+                        phrase_entry,
+                    )
+                    .with_quality(quality)
+                    .with_code_string(code.clone())
+                    .with_preedit(preedit)
+                    .with_comment(comment)
+                    .with_syllabifier(Arc::clone(&phrase_syllabifier)),
+                );
+                candidates.push(candidate);
+            }
+        }
+        candidates
     }
 
     pub fn enable_user_dict(&self) -> bool {
@@ -441,92 +589,83 @@ impl Translator for ScriptTranslator {
             None,
         );
         let mut graph = SyllableGraph::default();
-        let built = syllabifier.build_syllable_graph(&effective_input, &self.prism, &mut graph);
-        if built == 0 {
+        let consumed = syllabifier.build_syllable_graph(input, &self.prism, &mut graph);
+        if consumed == 0 {
             return None;
         }
         let graph = std::sync::Arc::new(graph);
-        let result = self.dictionary.lookup(&graph, 0, None)?;
-        let mut groups: Vec<_> = result.into_iter().collect();
-        groups.sort_by_key(|(end, _)| std::cmp::Reverse(*end));
-        // preedit 注释：同 C++ `ScriptSyllabifier::GetPreeditString`，按候选
-        // 自身的 code 路径反推音节边界（逐音节走图）。
-        let delimiter = self.delimiters.chars().next().unwrap_or(' ');
-        // C++ `full_code_length = end_of_input_ - start_`：段字符数。
-        let full_code_length = input.chars().count().max(1) as f64;
-        let phrase_syllabifier: std::sync::Arc<dyn engine::candidate::PhraseSyllabifier> =
-            std::sync::Arc::new(GraphSyllabifier::new(std::sync::Arc::clone(&graph), offset));
-        let mut translation = FifoTranslation::new();
-        for (end, entries) in groups {
-            // 不再按权重重排：顺序就是词典迭代顺序（同一音节内已按权重排好，
-            // 跨码表时主表在前、扩展包在后），与参考实现一致。
-            for entry in entries {
-                // C++ `Lookup(..., &blacklist)`：dictionary_exclude 的词被排除。
-                if self.blacklist.contains(&entry.text) {
-                    continue;
-                }
-                // 脚本翻译器：
-                //   quality = exp(weight) + initial_quality + quality_len / full_code_length
-                let quality = entry.weight.exp()
-                    + self.initial_quality
-                    + entry.quality_len / full_code_length;
-                let decoded = self.dictionary.decode(&entry.code);
-                let code = decoded.join(" ");
-                // preedit：沿候选 code 路径走图，音节切片用分隔符连接（同 C++
-                // `GetPreeditString`）；comment：仅 `spelling_hints`/`always_show_comments`
-                // 开启时给原始拼写（默认 hints=0 时为空）。
-                let mut preedit_raw = String::new();
-                let complete = syllabify_path(
-                    &graph,
-                    &entry.code,
-                    end.max(0) as usize,
-                    input,
-                    delimiter,
-                    &mut preedit_raw,
-                );
-                let preedit = if complete {
-                    apply_format(&self.preedit_format, &preedit_raw)
-                } else {
-                    String::new()
-                };
-                let comment = if decoded.len() <= self.spelling_hints {
-                    let spelling = code.clone();
-                    if !spelling.is_empty() && (self.always_show_comments || spelling != preedit) {
-                        spelling
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    String::new()
-                };
-                let comment = apply_format(&self.comment_format, &comment);
-                let candidate_type = if entry.remaining_code_length > 0 {
-                    "completion"
-                } else {
-                    "phrase"
-                };
-                let phrase_entry = PhraseEntry::from(&entry);
-                let candidate: CandidatePtr = Arc::new(
-                    PhraseCandidate::new(
-                        candidate_type,
-                        offset,
-                        offset + end as usize,
-                        phrase_entry,
-                    )
-                    .with_quality(quality)
-                    .with_code_string(code.clone())
-                    .with_preedit(preedit)
-                    .with_comment(comment)
-                    .with_syllabifier(std::sync::Arc::clone(&phrase_syllabifier)),
-                );
-                translation.append(candidate);
+        // C++ `ScriptTranslation::Evaluate`：系统词条候选。
+        let system = self.translate_script_phrases(input, &graph, offset);
+        // 用户词典音节图查询：`predict_word` 整串补全预测取深度 4。
+        let predict_word = self.enable_word_completion && consumed == input.len();
+        let predict_from_depth = if predict_word { 4 } else { 0 };
+        let user_matches: BTreeMap<usize, Vec<UserPhraseMatch>> = if self.enable_user_dict
+            && !self.user_dict_disabled_for(input)
+            && let Some(user_dict) = self
+                .resources
+                .as_ref()
+                .and_then(|resources| resources.user_dict())
+        {
+            user_dict.lookup_phrases(&graph, input, 0, 0, predict_from_depth, &self.delimiters)
+        } else {
+            BTreeMap::new()
+        };
+        let has_reliable_phrase = system.iter().any(|candidate| {
+            candidate.candidate_type() == "phrase"
+                && candidate.start() == 0
+                && candidate.end() == offset + input.len()
+        });
+        let has_reliable_user_phrase =
+            user_matches.iter().next_back().is_some_and(|(&end, list)| {
+                end == consumed && list.first().is_some_and(|entry| !entry.predictive)
+            });
+        // C++ `Evaluate`：无严格匹配词且至少两个音节时造句；语法缺省时
+        // Poet 照造句（只是无上下文加权）。仅注入了共享资源的实例造句：
+        // 引擎组件链都有，Session 影子翻译器（lookup API/引擎兜底）无资源、
+        // 保持纯词流。
+        let mut sentences: Vec<CandidatePtr> = Vec::new();
+        if self.resources.is_some()
+            && self.enable_sentence
+            && graph.edges.len() >= 2
+            && !has_reliable_phrase
+            && !has_reliable_user_phrase
+        {
+            let grammar = self.resources.as_ref().and_then(|r| r.grammar());
+            if let Some(sentence) = make_sentence_candidate(
+                &self.dictionary,
+                input,
+                &graph,
+                grammar.as_ref().map(|g| &**g as &dyn Grammar),
+                self.max_homophones,
+                &self.preedit_format,
+                &self.delimiters,
+            ) {
+                // C++ `Sentence` 的 quality_ 保持默认 0：`Extend` 只累加
+                // entry weight，不设 quality。
+                sentences.push(Arc::new(sentence));
             }
         }
-        if translation.size() == 0 {
-            None
-        } else {
-            Some(Box::new(DistinctTranslation::new(Box::new(translation))))
+        let delimiter = self.delimiters.chars().next().unwrap_or(' ');
+        let merged = merge_script_candidates(
+            system,
+            user_matches,
+            sentences,
+            input.len(),
+            self.initial_quality,
+            &self.preedit_format,
+            &self.comment_format,
+            self.spelling_hints,
+            self.always_show_comments,
+            delimiter,
+        );
+        if merged.is_empty() {
+            return None;
         }
+        let mut translation = FifoTranslation::new();
+        for candidate in merged {
+            translation.append(candidate);
+        }
+        Some(Box::new(DistinctTranslation::new(Box::new(translation))))
     }
 }
 
@@ -578,4 +717,271 @@ fn syllabify_path(
         delimiter,
     };
     dfs(&path, 0, 0, out)
+}
+
+/// 同 C++ `ScriptSyllabifier::GetPreeditString`：沿图路径切音节切片，音节间
+/// 补分隔符，再过 preedit_format 规则。
+pub fn sentence_preedit(
+    input: &str,
+    graph: &SyllableGraph,
+    lengths: &[usize],
+    rules: &[(Regex, String)],
+    delimiters: &str,
+) -> String {
+    let delimiter = delimiters.chars().next().unwrap_or(' ');
+    let mut out = String::new();
+    let mut pos = 0usize;
+    for &len in lengths {
+        let span_end = (pos + len).min(input.len());
+        while pos < span_end {
+            let Some(edges) = graph.edges.get(&pos) else {
+                break;
+            };
+            let Some((next, _)) = edges.iter().rev().find(|&(end, _)| *end <= span_end) else {
+                break;
+            };
+            if !out.is_empty()
+                && !out
+                    .chars()
+                    .last()
+                    .is_some_and(|last| delimiters.contains(last))
+            {
+                out.push(delimiter);
+            }
+            out.push_str(&input[pos..*next]);
+            pos = *next;
+        }
+        pos = span_end;
+    }
+    apply_format(rules, &out)
+}
+
+/// C++ `ScriptTranslation::MakeSentence`：音节图 + 词典词条构造 WordGraph，
+/// Poet 造句；单词或空文本不出候选。
+pub fn make_sentence_candidate(
+    dictionary: &Dictionary,
+    input: &str,
+    graph: &Arc<SyllableGraph>,
+    grammar: Option<&dyn Grammar>,
+    max_homophones: usize,
+    preedit_rules: &[(Regex, String)],
+    delimiters: &str,
+) -> Option<SentenceCandidate> {
+    if input.len() < 2 {
+        return None;
+    }
+    let mut word_graph = WordGraph::new();
+    for start in 0..input.len() {
+        if !graph.vertices.contains_key(&start) {
+            continue;
+        }
+        let Some(buckets) = dictionary.lookup(graph, start, None) else {
+            continue;
+        };
+        for (end, entries) in buckets {
+            if end <= start as i32 {
+                continue;
+            }
+            let target = word_graph
+                .entry(start as i32)
+                .or_default()
+                .entry(end)
+                .or_default();
+            for entry in entries.into_iter().take(max_homophones) {
+                let phrase_entry = PhraseEntry::from(&entry);
+                target.push(phrase_entry);
+            }
+        }
+    }
+    let poet = Poet::new();
+    // 与参考实现一致：造句时排除「一条词覆盖整句」。
+    let sentence = poet.make_sentence_with_options(&word_graph, input.len(), grammar, true)?;
+    if sentence.word_lengths.len() <= 1 || sentence.text.is_empty() {
+        return None;
+    }
+    let preedit = sentence_preedit(
+        input,
+        graph,
+        &sentence.word_lengths,
+        preedit_rules,
+        delimiters,
+    );
+    let mut candidate = SentenceCandidate::new();
+    let mut end = 0usize;
+    for (component, length) in sentence.components.iter().zip(&sentence.word_lengths) {
+        end += *length;
+        candidate.extend(component.clone(), end, sentence.weight);
+    }
+    candidate.set_quality(0.0);
+    candidate.set_preedit(preedit);
+    candidate.set_syllabifier(Arc::new(GraphSyllabifier::new(Arc::clone(graph), 0)));
+    Some(candidate)
+}
+
+/// C++ `ScriptTranslation::PrepareCandidate` 的并集近似：系统词按终点分组、
+/// 用户词按终点倒序、句候选置顶，按「长者优先、同长用户词优先（严格匹配
+/// 例外）」交错合并。
+#[allow(clippy::too_many_arguments)]
+pub fn merge_script_candidates(
+    system: Vec<CandidatePtr>,
+    user_matches: BTreeMap<usize, Vec<UserPhraseMatch>>,
+    sentences: Vec<CandidatePtr>,
+    input_len: usize,
+    initial_quality: f64,
+    preedit_format: &[(Regex, String)],
+    comment_format: &[(Regex, String)],
+    spelling_hints: usize,
+    always_show_comments: bool,
+    delimiter: char,
+) -> Vec<CandidatePtr> {
+    struct SysGroup {
+        key: usize,
+        entries: Vec<CandidatePtr>,
+        cursor: usize,
+    }
+    struct UserGroup {
+        key: usize,
+        entries: Vec<UserPhraseMatch>,
+        cursor: usize,
+    }
+    let base = system.first().map_or(0, |candidate| candidate.start());
+    let mut sys_groups: Vec<SysGroup> = Vec::new();
+    for candidate in system {
+        let key = candidate.end().saturating_sub(base);
+        match sys_groups.last_mut() {
+            Some(group) if group.key == key => group.entries.push(candidate),
+            _ => sys_groups.push(SysGroup {
+                key,
+                entries: vec![candidate],
+                cursor: 0,
+            }),
+        }
+    }
+    let mut user_groups: Vec<UserGroup> = user_matches
+        .into_iter()
+        .rev()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(key, entries)| UserGroup {
+            key,
+            entries,
+            cursor: 0,
+        })
+        .collect();
+    let full_code_length = input_len.max(1) as f64;
+    let mut out = Vec::new();
+    let mut emitted = 0usize;
+    let mut sentence_iter = sentences.into_iter();
+    let mut sys_idx = 0usize;
+    let mut user_idx = 0usize;
+    loop {
+        if let Some(sentence) = sentence_iter.next() {
+            out.push(sentence);
+            emitted += 1;
+            continue;
+        }
+        while sys_idx < sys_groups.len()
+            && sys_groups[sys_idx].cursor >= sys_groups[sys_idx].entries.len()
+        {
+            sys_idx += 1;
+        }
+        while user_idx < user_groups.len()
+            && user_groups[user_idx].cursor >= user_groups[user_idx].entries.len()
+        {
+            user_idx += 1;
+        }
+        let sys_len = sys_groups.get(sys_idx).map_or(0, |group| group.key);
+        let user_len = user_groups.get(user_idx).map_or(0, |group| group.key);
+        if user_len == 0 && sys_len == 0 {
+            break;
+        }
+        let choose_user = if user_len > 0 {
+            if user_len > sys_len {
+                true
+            } else if user_len == sys_len {
+                if emitted >= 1 {
+                    true
+                } else {
+                    let user_exact = user_groups.get(user_idx).is_some_and(|group| {
+                        group.key == input_len
+                            && group
+                                .entries
+                                .get(group.cursor)
+                                .is_some_and(|entry| !entry.predictive)
+                    });
+                    let sys_exact = sys_groups.get(sys_idx).is_some_and(|group| {
+                        group.key == input_len
+                            && group
+                                .entries
+                                .get(group.cursor)
+                                .is_some_and(|candidate| candidate.candidate_type() != "completion")
+                    });
+                    // C++ `prefer_user_phrase(bool, bool)`：仅当系统为严格匹配、
+                    // 用户词不是时才让系统先出，其余情况用户词优先。
+                    user_exact || !sys_exact
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if choose_user {
+            let group = &mut user_groups[user_idx];
+            let entry = &group.entries[group.cursor];
+            let quality =
+                entry.weight.exp() + initial_quality + entry.quality_len / full_code_length;
+            let preedit = apply_format(preedit_format, &entry.preedit_raw);
+            let tokens: Vec<&str> = entry.code.split_whitespace().collect();
+            let spelling = tokens.join(&delimiter.to_string());
+            let comment = if tokens.len() <= spelling_hints
+                && !spelling.is_empty()
+                && (always_show_comments || spelling != preedit)
+            {
+                apply_format(comment_format, &spelling)
+            } else {
+                String::new()
+            };
+            let phrase_entry = PhraseEntry {
+                text: entry.text.clone(),
+                code: entry.code_ids.clone(),
+                custom_code: entry.code.trim_end().to_string(),
+                weight: entry.weight,
+                quality_len: entry.quality_len,
+                matching_code_size: if entry.predictive {
+                    entry.code_ids.len()
+                } else {
+                    0
+                },
+                ..Default::default()
+            };
+            let mut candidate = PhraseCandidate::new(
+                if entry.predictive {
+                    "completion"
+                } else {
+                    "user_phrase"
+                },
+                base,
+                base + entry.end_pos,
+                phrase_entry,
+            )
+            .with_quality(quality)
+            .with_code_string(entry.code.clone())
+            .with_preedit(preedit);
+            candidate.set_comment(comment);
+            if !entry.vertices.is_empty() {
+                candidate.set_syllabifier(Arc::new(StaticSpansSyllabifier::new(
+                    Spans::from_vertices(entry.vertices.clone()),
+                )));
+            }
+            let candidate: CandidatePtr = Arc::new(candidate);
+            out.push(candidate);
+            group.cursor += 1;
+        } else {
+            let group = &mut sys_groups[sys_idx];
+            out.push(group.entries[group.cursor].clone());
+            group.cursor += 1;
+        }
+        emitted += 1;
+    }
+    out
 }

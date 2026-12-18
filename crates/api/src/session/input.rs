@@ -18,6 +18,27 @@ impl Session {
         {
             predictor.clear();
         }
+        let lookup_input = input.split_once('`').map_or(input, |(prefix, _)| prefix);
+        let translator_input: String = if lookup_input.chars().any(|ch| ('1'..='5').contains(&ch)) {
+            lookup_input
+                .chars()
+                .filter(|ch| !('1'..='5').contains(ch))
+                .collect()
+        } else {
+            lookup_input.to_string()
+        };
+        // W1.7：纠错本体挂在引擎组件链上，taps 与用户词开关在翻译前注入
+        // （引擎链实例经 Arc 借用同一本体）。
+        if let Some(correction) = &self.correction {
+            let user_dict_disabled = self
+                .translators
+                .iter()
+                .any(|translator| translator.user_dict_disabled_for(input));
+            if let Ok(mut correction) = correction.lock() {
+                correction.set_user_dict_disabled(user_dict_disabled);
+                correction.set_taps(self.correction_taps.clone());
+            }
+        }
         self.engine.set_input(input);
         self.syllable_spans = self.syllable_spans_for(input);
         self.engine
@@ -38,15 +59,6 @@ impl Session {
                 runtime.set_engine_spans(&self.syllable_spans);
             }
         }
-        let lookup_input = input.split_once('`').map_or(input, |(prefix, _)| prefix);
-        let translator_input: String = if lookup_input.chars().any(|ch| ('1'..='5').contains(&ch)) {
-            lookup_input
-                .chars()
-                .filter(|ch| !('1'..='5').contains(ch))
-                .collect()
-        } else {
-            lookup_input.to_string()
-        };
         let mut collected: Vec<engine::candidate::CandidatePtr> = Vec::new();
         let segmentation = self.segmentation_snapshot(input);
         let enabled_simplifiers: Vec<usize> = self
@@ -66,87 +78,6 @@ impl Session {
             })
             .map(|(index, _)| index)
             .collect();
-        if self.schema_list_translator && input.is_empty() && !self.schema_list.is_empty() {
-            let mut schemas: Vec<engine::candidate::CandidatePtr> = Vec::new();
-            for (id, name) in &self.schema_list {
-                schemas.push(std::sync::Arc::new(
-                    engine::candidate::SimpleCandidate::new("schema", 0, 0, name.clone())
-                        .with_code(id.clone())
-                        .with_comment(if *id == self.schema_id {
-                            "✓".to_string()
-                        } else {
-                            String::new()
-                        }),
-                ));
-            }
-            schemas.append(&mut collected);
-            collected = schemas;
-        }
-        if self.switch_translator {
-            let config = self.engine.schema().config().clone();
-            let mut switches: Vec<engine::candidate::CandidatePtr> = Vec::new();
-            if let Some(list) = config.get_list("switches") {
-                for item in list.iter() {
-                    let Some(map) = item.as_map() else {
-                        continue;
-                    };
-                    let Some(name) = map.get_value("name").map(|value| value.to_string_value())
-                    else {
-                        let options = map.get("options").and_then(config::ConfigItem::as_list);
-                        if let Some(options) = options {
-                            for option in options.iter() {
-                                let Some(option) =
-                                    option.as_value().map(|value| value.to_string_value())
-                                else {
-                                    continue;
-                                };
-                                let enabled = self.engine.context().get_option(&option);
-                                switches.push(std::sync::Arc::new(
-                                    engine::candidate::SimpleCandidate::new(
-                                        "switch",
-                                        0,
-                                        0,
-                                        option.clone(),
-                                    )
-                                    .with_code(option)
-                                    .with_comment(if enabled { "✓" } else { "" }),
-                                ));
-                            }
-                        }
-                        continue;
-                    };
-                    let states = map
-                        .get("states")
-                        .and_then(config::ConfigItem::as_list)
-                        .map(|states| {
-                            states
-                                .iter()
-                                .filter_map(|item| {
-                                    item.as_value().map(|value| value.to_string_value())
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    let current = self.engine.context().get_option(&name);
-                    let index = usize::from(current).min(states.len().saturating_sub(1));
-                    let text = states.get(index).cloned().unwrap_or_else(|| name.clone());
-                    let next = states.get(1 - index).cloned().unwrap_or_default();
-                    switches.push(std::sync::Arc::new(
-                        engine::candidate::SimpleCandidate::new("switch", 0, 0, text)
-                            .with_code(name)
-                            .with_comment(if next.is_empty() {
-                                String::new()
-                            } else {
-                                format!("→ {next}")
-                            }),
-                    ));
-                }
-            }
-            if !switches.is_empty() {
-                switches.append(&mut collected);
-                collected = switches;
-            }
-        }
         let translator_start = collected.len();
         // 脚本翻译器走 `ScriptTranslation` 语义：系统词流延后，按终点与用户词、
         // 句候选交错合并（见下方 merge_script_candidates）。
@@ -165,24 +96,18 @@ impl Session {
                 });
         let mut script_system: Vec<engine::candidate::CandidatePtr> = Vec::new();
         let mut script_insert_at: Option<usize> = None;
+        // C++ `EchoTranslation`（UniqueTranslation）：有其他候选即压制；
+        // 分类侧收集 `raw` 候选，链接搬运完后按此规则决定去留。
+        let mut echo_pending: Vec<engine::candidate::CandidatePtr> = Vec::new();
         // 码表翻译器只有在主翻译器完全没有候选时才回退造句（同 C++
         // `TableTranslator::Query`：enable_sentence && !translation）。
         let mut has_translation_candidates = false;
-        // 引擎逐段翻译已产出段菜单时直接采用，不再走 Session 侧翻译器。
-        if let Some(mut translation) = Self::take_last_segment_translation(&self.engine) {
-            let mut moved = Vec::new();
-            while let Some(candidate) = translation.peek() {
-                moved.push(candidate);
-                translation.next();
-            }
-            if script_mode {
-                script_insert_at = Some(collected.len());
-                script_system = moved;
-            } else {
-                has_translation_candidates |= self.table_translator && !moved.is_empty();
-                collected.extend(moved);
-            }
-        } else {
+        // W1.7：引擎组件链产出候选——末段段菜单优先（逐段翻译的并集流），
+        // 没有时取整串兜底菜单（`install_context_menu_fallback` 产物）；
+        // 脚本类候选延后与用户词、句候选交错，其余按链序保留。
+        let engine_links = self.take_engine_translations();
+        if engine_links.is_empty() {
+            // 引擎链没有产出：回退 Session 侧影子翻译器。
             for translator in &mut self.translators {
                 let is_script = !translator.is_table();
                 if is_script && script_mode && script_insert_at.is_none() {
@@ -213,6 +138,46 @@ impl Session {
                     }
                 }
             }
+        } else {
+            for mut link in engine_links {
+                let mut scripts: Vec<engine::candidate::CandidatePtr> = Vec::new();
+                let mut others: Vec<engine::candidate::CandidatePtr> = Vec::new();
+                while let Some(candidate) = link.peek() {
+                    // t9 过滤器给类型加 `'t9` 后缀，分类时剥掉。
+                    let kind = candidate.genuine_type();
+                    let kind = kind.strip_suffix("'t9").unwrap_or(kind);
+                    // 脚本类候选才进合并组：带 code 的结构化候选；历史回填
+                    // 的 SimpleCandidate 无 code，按链序留在 collected。
+                    if script_mode
+                        && (matches!(kind, "user_phrase" | "sentence")
+                            || (candidate.code().is_some()
+                                && matches!(kind, "phrase" | "completion")))
+                    {
+                        scripts.push(candidate);
+                    } else if kind == "raw" {
+                        echo_pending.push(candidate);
+                    } else {
+                        others.push(candidate);
+                    }
+                    link.next();
+                }
+                if script_mode {
+                    if script_insert_at.is_none() && !scripts.is_empty() {
+                        script_insert_at = Some(collected.len());
+                    }
+                    script_system.extend(scripts);
+                } else {
+                    has_translation_candidates |= self.table_translator && !others.is_empty();
+                }
+                collected.extend(others);
+            }
+        }
+        if !echo_pending.is_empty()
+            && collected.is_empty()
+            && script_system.is_empty()
+            && !lookup_input.is_empty()
+        {
+            collected.extend(echo_pending);
         }
         // 与 `ScriptTranslation::Evaluate` 一致：已有整段严格匹配码表词时不造句。
         let has_reliable_phrase = if script_mode {
@@ -228,152 +193,20 @@ impl Session {
                     && candidate.end() == lookup_input.len()
             })
         };
-        let mut history_prefix = 0usize;
-        if let Some(history) = &self.history_translator
-            && !history.input.is_empty()
-            && history.input == lookup_input
-        {
-            let mut history_candidates: Vec<engine::candidate::CandidatePtr> = Vec::new();
-            for record in self.commit_history.iter().rev() {
-                if record.commit_type == "thru" {
-                    continue;
-                }
-                history_candidates.push(std::sync::Arc::new(
-                    engine::candidate::SimpleCandidate::new(
-                        &record.commit_type,
-                        0,
-                        lookup_input.chars().count(),
-                        record.text.clone(),
-                    )
-                    .with_quality(history.quality),
-                ));
-                if history_candidates.len() >= history.size {
-                    break;
-                }
-            }
-            history_prefix = history_candidates.len();
-            history_candidates.append(&mut collected);
-            collected = history_candidates;
-        }
-        if let Some(at) = &mut script_insert_at {
-            *at += history_prefix;
-        }
-        // 音节图查询用户词（同 C++ `ScriptTranslation::Evaluate` 里的
-        // `user_dict->Lookup(syllable_graph, ...)`）：只认图上的路径与音节
-        // 边界，不再按编码前缀平铺匹配（否则会在不合法的断点给出用户词）。
-        let mut user_phrase_matches: std::collections::BTreeMap<
-            usize,
-            Vec<dict::user_dictionary::UserPhraseMatch>,
-        > = std::collections::BTreeMap::new();
-        let mut user_consumed = 0usize;
-        let mut user_preedit_rules: Vec<(regex::Regex, String)> = Vec::new();
-        let mut user_comment_rules: Vec<(regex::Regex, String)> = Vec::new();
-        let mut user_initial_quality = 0.0f64;
-        let mut user_spelling_hints = 0usize;
-        let mut user_always_show_comments = false;
-        let mut delimiter = ' ';
-        let mut graph_edges = 0usize;
         let user_dict_allowed = self
             .translators
             .iter()
             .all(|translator| !translator.user_dict_disabled_for(lookup_input));
-        if script_mode
-            && !lookup_input.is_empty()
-            && let Some(dictionary) = self.dictionaries.first()
-        {
-            let config = self.engine.schema().config();
-            let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
-            let enable_completion = config
-                .get_bool("translator/enable_completion")
-                .unwrap_or(true);
-            let strict_spelling = config
-                .get_bool("translator/strict_spelling")
-                .unwrap_or(false);
-            let enable_word_completion = config
-                .get_bool("translator/enable_word_completion")
-                .unwrap_or(enable_completion);
-            user_preedit_rules =
-                dict::translator::parse_format_list(config, "translator/preedit_format");
-            user_comment_rules =
-                dict::translator::parse_format_list(config, "translator/comment_format");
-            user_initial_quality = config
-                .get_double("translator/initial_quality")
-                .unwrap_or(0.0);
-            user_spelling_hints = config
-                .get_int("translator/spelling_hints")
-                .unwrap_or(0)
-                .max(0) as usize;
-            user_always_show_comments = config
-                .get_bool("translator/always_show_comments")
-                .unwrap_or(false);
-            delimiter = delimiters.chars().next().unwrap_or(' ');
-            let mut syllabifier = algo::syllabifier::Syllabifier::with_options(
-                &delimiters,
-                enable_completion,
-                strict_spelling,
-                None,
-            );
-            let mut graph = engine::syllable::SyllableGraph::default();
-            user_consumed =
-                syllabifier.build_syllable_graph(lookup_input, dictionary.prism(), &mut graph);
-            graph_edges = graph.edges.len();
-            if user_consumed > 0
-                && self.user_dict_enabled
-                && user_dict_allowed
-                && let Some(user_dict) = self.user_dict.as_ref()
-            {
-                let predict_word = enable_word_completion && user_consumed == lookup_input.len();
-                let predict_from_depth = if predict_word { 4 } else { 0 };
-                user_phrase_matches = user_dict.lookup_phrases(
-                    &graph,
-                    lookup_input,
-                    0,
-                    0,
-                    predict_from_depth,
-                    &delimiters,
-                );
-            }
-        }
-        // 与 `ScriptTranslation::Evaluate` 一致：整段严格匹配系统词或用户词时
-        // 不生成句候选；句候选属于脚本翻译器，必须排在其前缀词条之前。
-        let has_reliable_user_phrase =
-            user_phrase_matches
-                .iter()
-                .next_back()
-                .is_some_and(|(&end, list)| {
-                    end == user_consumed && list.first().is_some_and(|entry| !entry.predictive)
-                });
         let mut fallback_user_candidates: Vec<engine::candidate::CandidatePtr> = Vec::new();
         let mut fallback_user_completions: Vec<engine::candidate::CandidatePtr> = Vec::new();
         if script_mode {
-            let mut sentences: Vec<engine::candidate::CandidatePtr> = Vec::new();
-            // C++ `Evaluate`：`has_at_least_two_syllables` 看音节图边起顶点数。
-            if graph_edges >= 2
-                && !has_reliable_phrase
-                && !has_reliable_user_phrase
-                && let Some(sentence) = self.sentence_candidate(lookup_input)
-            {
-                // C++ `Sentence` 的 quality_ 保持默认 0：`Extend` 只累加
-                // entry weight，不设 quality。
-                sentences.push(std::sync::Arc::new(sentence));
-            }
-            let mut merged = merge_script_candidates(
-                script_system,
-                user_phrase_matches,
-                sentences,
-                lookup_input.len(),
-                user_initial_quality,
-                &user_preedit_rules,
-                &user_comment_rules,
-                user_spelling_hints,
-                user_always_show_comments,
-                delimiter,
-            );
+            // W1.7：引擎组件链已产出合并流（系统词+用户词+句候选），这里只
+            // 去重并做 opencc 转换。
             // 同 C++ `DistinctTranslation`：同一文本只保留先出现的候选。
             let mut seen = std::collections::BTreeSet::new();
-            merged.retain(|candidate| seen.insert(candidate.text().to_string()));
+            script_system.retain(|candidate| seen.insert(candidate.text().to_string()));
             let mut forms = Vec::new();
-            for candidate in merged {
+            for candidate in script_system {
                 if enabled_simplifiers.is_empty() {
                     forms.push(candidate);
                 } else {
@@ -432,7 +265,15 @@ impl Session {
             let has_reliable_user_phrase_old = fallback_user_candidates
                 .iter()
                 .any(|candidate| candidate.end() == lookup_input.len());
-            let raw_sentence = if has_translation_candidates
+            // 同 C++：只有码表翻译器（`TableTranslator::Query` 的
+            // `enable_sentence`）与脚本翻译器（Poet）会造句。方案里只有
+            // `reverse_lookup_translator` 之类的其它翻译器时不造句。
+            // 判据取引擎实际装配的翻译器：方案未声明 `engine` 段时引擎会补
+            // 默认 `script_translator`（见 `Engine::apply_schema`）。
+            let has_sentence_translator =
+                self.table_translator || self.engine.has_translator_class("script_translator");
+            let raw_sentence = if !has_sentence_translator
+                || has_translation_candidates
                 || has_reliable_phrase
                 || has_reliable_user_phrase_old
             {
@@ -442,10 +283,7 @@ impl Session {
             };
             if let Some(sentence) = raw_sentence {
                 let sentence: engine::candidate::CandidatePtr = std::sync::Arc::new(sentence);
-                collected.insert(
-                    (translator_start + history_prefix).min(collected.len()),
-                    sentence,
-                );
+                collected.insert(translator_start.min(collected.len()), sentence);
                 // 参考实现的句式翻译还带出「比输入短的前缀词条」，只在没有码表候选时才有。
                 if !has_translation_candidates {
                     collected.extend(self.prefix_entries(lookup_input));
@@ -468,62 +306,10 @@ impl Session {
             let sentence = collected.remove(index);
             collected.insert(0, sentence);
         }
-        for translator in &mut self.lua_translators {
-            let segmentation = engine::segmentation::Segmentation::default();
-            if let Some(mut translation) = translator.translate(input, &segmentation) {
-                while let Some(candidate) = translation.peek() {
-                    collected.push(candidate);
-                    translation.next();
-                }
-            }
-        }
-        if let Some(correction) = &mut self.correction {
-            let user_dict_disabled = self
-                .translators
-                .iter()
-                .any(|translator| translator.user_dict_disabled_for(input));
-            correction.set_user_dict_disabled(user_dict_disabled);
-            correction.set_taps(self.correction_taps.clone());
-            if let Some(mut translation) = correction.translate(input, &segmentation) {
-                while let Some(candidate) = translation.peek() {
-                    collected.push(candidate);
-                    translation.next();
-                }
-            }
-        }
-        if let Some(config) = &self.t9_date
-            && let Some(candidates) = plugin_t9::date_translator::query_now(config, input)
-        {
-            let insert_at = config.idx.saturating_sub(1).min(collected.len());
-            for (offset, candidate) in candidates.into_iter().enumerate() {
-                let cand = engine::candidate::SimpleCandidate::new(
-                    candidate.kind,
-                    0,
-                    input.len(),
-                    candidate.text,
-                )
-                .with_preedit(candidate.preedit);
-                collected.insert(insert_at + offset, std::sync::Arc::new(cand));
-            }
-        }
         if !lookup_input.is_empty() {
-            // 只有分段带反查标签时才反查：方案用 `abc_segmentor: extra_tags`
-            // 决定哪些输入参与反查（五笔拼音方案靠它做五笔/拼音混输）。
-            for reverse in &self.reverse_lookups {
-                if !reverse.matches(segmentation.segments()) {
-                    continue;
-                }
-                let reverse_candidates =
-                    reverse.translate(lookup_input, 0, lookup_input.chars().count());
-                // 反查候选排在系统精确候选之后、补全候选之前。
-                let insert_at = collected
-                    .iter()
-                    .position(|candidate| {
-                        matches!(candidate.candidate_type(), "completion" | "sentence")
-                    })
-                    .unwrap_or(collected.len());
-                collected.splice(insert_at..insert_at, reverse_candidates);
-            }
+            // 反查候选由引擎级 `reverse_lookup_translator` 产出（同 C++
+            // `ReverseLookupTranslator` 是 Translator），不再由 Session 手工
+            // 插入——手工插入的候选会被引擎段菜单覆盖，且顺序与参考实现不符。
             // 用户词：精确词跟码表精确候选并列，码表已有精确命中时排在其后
             // （`PreferUserPhrase`）；补全词排在反查之后、码表补全之前。
             if !script_mode {
@@ -571,24 +357,13 @@ impl Session {
             && let Some(grammar) = &self.grammar
         {
             let preceding = self.last_committed.clone().unwrap_or_default();
-            collected = rerank_contextual(collected, grammar, &preceding);
+            collected = rerank_contextual(collected, grammar.as_ref(), &preceding);
         }
         if self.charset_filter && !self.engine.context().get_option("extended_charset") {
             collected = gears::charset_filter::filter_candidates(collected);
         }
         if self.single_char_filter {
             collected = gears::single_char_filter::reorder(collected);
-        }
-        if self.echo_translator && collected.is_empty() && !lookup_input.is_empty() {
-            collected.push(std::sync::Arc::new(
-                engine::candidate::SimpleCandidate::new(
-                    "raw",
-                    0,
-                    lookup_input.chars().count(),
-                    lookup_input.to_string(),
-                )
-                .with_quality(-100.0),
-            ));
         }
         if self.t9_filter {
             collected = collected
@@ -709,6 +484,9 @@ impl Session {
                 self.engine.context_mut().clear_menu();
             }
         }
+        // 同 C++ `Context::update_notifier`：上下文更新后通知 Lua，
+        // 让 `ctx.update_notifier` 监听者看到本轮最新组合与候选。
+        self.run_lua_update();
     }
 
     /// 标准按键管线：Lua processor 先行，随后交给 `Engine` 的 schema
@@ -732,6 +510,7 @@ impl Session {
             let _ = self.engine.context_mut().take_pending_commit_input();
             let _ = self.engine.context_mut().take_pending_commit_code();
             let _ = self.engine.context_mut().take_pending_commit_select();
+            let _ = self.engine.context_mut().take_pending_commit_silent();
             if self.select_candidate_from_key(index) {
                 return true;
             }
@@ -741,14 +520,21 @@ impl Session {
             let remainder = self.engine.context_mut().take_pending_commit_input();
             let code = self.engine.context_mut().take_pending_commit_code();
             let selected = self.engine.context_mut().take_pending_commit_select();
-            self.learn_selected_entry(&text, code.as_deref(), &commit_type);
-            self.commit_text_typed(&text, &commit_type);
-            // 只有候选确认/选择（C++ `Context::ConfirmCurrentSelection`）才发
-            // select；原始上屏（Return / 标点直出）只有 commit + update。
-            if selected {
-                // C++：select 信号嵌套 engine OnSelect → Commit(commit)+Clear(update)，
-                // select 通知最后才到 oracle。
-                self.engine.context_mut().notify_select();
+            let silent = self.engine.context_mut().take_pending_commit_silent();
+            if silent {
+                // C++ `Engine::CommitText`（AsciiComposer 上屏等）：直接落历史
+                // + sink，无 commit/select 通知，无学习/编码/预测刷新。
+                self.commit_engine_raw(&text);
+            } else {
+                self.learn_selected_entry(&text, code.as_deref(), &commit_type);
+                self.commit_text_typed(&text, &commit_type);
+                // 只有候选确认/选择（C++ `Context::ConfirmCurrentSelection`）才发
+                // select；原始上屏（Return / 标点直出）只有 commit + update。
+                if selected {
+                    // C++：select 信号嵌套 engine OnSelect → Commit(commit)+Clear(update)，
+                    // select 通知最后才到 oracle。
+                    self.engine.context_mut().notify_select();
+                }
             }
             if let Some(remainder) = remainder.filter(|input| !input.is_empty()) {
                 self.set_input(&remainder);
@@ -817,6 +603,64 @@ impl Session {
         menu.prepare(self.page_size);
     }
 
+    /// W1.7：引擎组件链的翻译流——末段段菜单优先（逐段翻译的并集流），
+    /// 没有时取整串兜底菜单（`install_context_menu_fallback` 产物）。
+    fn take_engine_translations(&mut self) -> Vec<Box<dyn Translation>> {
+        if let Some(links) = Self::take_last_segment_translations(&self.engine) {
+            return links;
+        }
+        if let Some(menu) = self.engine.context_mut().menu_mut() {
+            return Self::drain_menu_translations(menu);
+        }
+        Vec::new()
+    }
+
+    /// 把末段的段菜单整条搬运为逐链接翻译流；没有段菜单时返回 `None`。
+    fn take_last_segment_translations(engine: &Engine) -> Option<Vec<Box<dyn Translation>>> {
+        engine
+            .context()
+            .composition()
+            .segments()
+            .last()
+            .and_then(|segment| segment.menu.as_ref())
+            .and_then(|cell| {
+                let mut borrowed = cell.borrow_mut();
+                let links = Self::drain_menu_translations(&mut borrowed);
+                if links.is_empty() { None } else { Some(links) }
+            })
+    }
+
+    /// 搬运菜单：已备候选在前，其余翻译流链接按序在后；空链接不搬运
+    /// （兜底路径接管）。
+    fn drain_menu_translations(menu: &mut engine::menu::Menu) -> Vec<Box<dyn Translation>> {
+        let mut links: Vec<Box<dyn Translation>> = Vec::new();
+        // 同 C++ `Composition` 段菜单持久保留候选：只克隆已备候选，
+        // 不掏空段菜单，非末段的 preedit 才能取到已选词（如 `ni.` 的 `你`）。
+        let mut prepared = engine::translation::FifoTranslation::new();
+        for index in 0..menu.candidate_count() {
+            if let Some(candidate) = menu.candidate_at(index) {
+                prepared.append(candidate);
+            }
+        }
+        if prepared.size() > 0 {
+            links.push(Box::new(prepared));
+        }
+        let mut chain = menu.take_translations();
+        // 同 C++ 懒分页口径：合并补丁只在菜单真拉到深处才写回，
+        // 搬运流取引擎级 uniquifier 之下的源流，由消费菜单懒去重。
+        for link in chain.iter_mut() {
+            if let Some(source) = link.take_uniquified_source() {
+                *link = source;
+            }
+        }
+        for mut link in chain {
+            if link.peek().is_some() {
+                links.push(link);
+            }
+        }
+        links
+    }
+
     /// 把末段的段菜单整条搬运为 Fifo 翻译流；没有段菜单时返回 `None`。
     fn take_last_segment_translation(engine: &Engine) -> Option<Box<dyn Translation>> {
         engine
@@ -875,6 +719,7 @@ impl Session {
                     let _ = self.engine.context_mut().take_pending_commit_input();
                     let _ = self.engine.context_mut().take_pending_commit_code();
                     let _ = self.engine.context_mut().take_pending_commit_select();
+                    let _ = self.engine.context_mut().take_pending_commit_silent();
                     if !fallback.is_empty() {
                         self.commit_text_typed(&fallback, "raw");
                         fallback.clear();
@@ -885,6 +730,7 @@ impl Session {
                 if let Some((text, commit_type)) = self.engine.context_mut().take_pending_commit() {
                     let code = self.engine.context_mut().take_pending_commit_code();
                     let selected = self.engine.context_mut().take_pending_commit_select();
+                    let _ = self.engine.context_mut().take_pending_commit_silent();
                     if !fallback.is_empty() {
                         self.commit_text_typed(&fallback, "raw");
                         fallback.clear();
@@ -1040,173 +886,4 @@ impl Session {
         self.schema_id = schema_id.to_string();
         self.schema_name = schema_id.to_string();
     }
-}
-
-/// 同 C++ `ScriptTranslation::PrepareCandidate`：句候选、用户词、系统词三路
-/// 按编码长度交替供给（编码长度相同用户词优先，但首个候选让系统严格匹配先出）。
-#[allow(clippy::too_many_arguments)]
-fn merge_script_candidates(
-    system: Vec<engine::candidate::CandidatePtr>,
-    user_matches: std::collections::BTreeMap<usize, Vec<dict::user_dictionary::UserPhraseMatch>>,
-    sentences: Vec<engine::candidate::CandidatePtr>,
-    input_len: usize,
-    initial_quality: f64,
-    preedit_format: &[(regex::Regex, String)],
-    comment_format: &[(regex::Regex, String)],
-    spelling_hints: usize,
-    always_show_comments: bool,
-    delimiter: char,
-) -> Vec<engine::candidate::CandidatePtr> {
-    struct SysGroup {
-        key: usize,
-        entries: Vec<engine::candidate::CandidatePtr>,
-        cursor: usize,
-    }
-    struct UserGroup {
-        key: usize,
-        entries: Vec<dict::user_dictionary::UserPhraseMatch>,
-        cursor: usize,
-    }
-    let base = system.first().map_or(0, |candidate| candidate.start());
-    let mut sys_groups: Vec<SysGroup> = Vec::new();
-    for candidate in system {
-        let key = candidate.end().saturating_sub(base);
-        match sys_groups.last_mut() {
-            Some(group) if group.key == key => group.entries.push(candidate),
-            _ => sys_groups.push(SysGroup {
-                key,
-                entries: vec![candidate],
-                cursor: 0,
-            }),
-        }
-    }
-    let mut user_groups: Vec<UserGroup> = user_matches
-        .into_iter()
-        .rev()
-        .filter(|(_, list)| !list.is_empty())
-        .map(|(key, entries)| UserGroup {
-            key,
-            entries,
-            cursor: 0,
-        })
-        .collect();
-    let full_code_length = input_len.max(1) as f64;
-    let mut out = Vec::new();
-    let mut emitted = 0usize;
-    let mut sentence_iter = sentences.into_iter();
-    let mut sys_idx = 0usize;
-    let mut user_idx = 0usize;
-    loop {
-        if let Some(sentence) = sentence_iter.next() {
-            out.push(sentence);
-            emitted += 1;
-            continue;
-        }
-        while sys_idx < sys_groups.len()
-            && sys_groups[sys_idx].cursor >= sys_groups[sys_idx].entries.len()
-        {
-            sys_idx += 1;
-        }
-        while user_idx < user_groups.len()
-            && user_groups[user_idx].cursor >= user_groups[user_idx].entries.len()
-        {
-            user_idx += 1;
-        }
-        let sys_len = sys_groups.get(sys_idx).map_or(0, |group| group.key);
-        let user_len = user_groups.get(user_idx).map_or(0, |group| group.key);
-        if user_len == 0 && sys_len == 0 {
-            break;
-        }
-        let choose_user = if user_len > 0 {
-            if user_len > sys_len {
-                true
-            } else if user_len == sys_len {
-                if emitted >= 1 {
-                    true
-                } else {
-                    let user_exact = user_groups.get(user_idx).is_some_and(|group| {
-                        group.key == input_len
-                            && group
-                                .entries
-                                .get(group.cursor)
-                                .is_some_and(|entry| !entry.predictive)
-                    });
-                    let sys_exact = sys_groups.get(sys_idx).is_some_and(|group| {
-                        group.key == input_len
-                            && group
-                                .entries
-                                .get(group.cursor)
-                                .is_some_and(|candidate| candidate.candidate_type() != "completion")
-                    });
-                    // C++ `prefer_user_phrase(bool, bool)`：仅当系统为严格匹配、
-                    // 用户词不是时才让系统先出，其余情况用户词优先。
-                    user_exact || !sys_exact
-                }
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if choose_user {
-            let group = &mut user_groups[user_idx];
-            let entry = &group.entries[group.cursor];
-            let quality =
-                entry.weight.exp() + initial_quality + entry.quality_len / full_code_length;
-            let preedit = dict::translator::apply_format(preedit_format, &entry.preedit_raw);
-            let tokens: Vec<&str> = entry.code.split_whitespace().collect();
-            let spelling = tokens.join(&delimiter.to_string());
-            let comment = if tokens.len() <= spelling_hints
-                && !spelling.is_empty()
-                && (always_show_comments || spelling != preedit)
-            {
-                dict::translator::apply_format(comment_format, &spelling)
-            } else {
-                String::new()
-            };
-            let phrase_entry = engine::candidate::PhraseEntry {
-                text: entry.text.clone(),
-                code: entry.code_ids.clone(),
-                custom_code: entry.code.trim_end().to_string(),
-                weight: entry.weight,
-                quality_len: entry.quality_len,
-                matching_code_size: if entry.predictive {
-                    entry.code_ids.len()
-                } else {
-                    0
-                },
-                ..Default::default()
-            };
-            let mut candidate = engine::candidate::PhraseCandidate::new(
-                if entry.predictive {
-                    "completion"
-                } else {
-                    "user_phrase"
-                },
-                base,
-                base + entry.end_pos,
-                phrase_entry,
-            )
-            .with_quality(quality)
-            .with_code_string(entry.code.clone())
-            .with_preedit(preedit);
-            candidate.set_comment(comment);
-            if !entry.vertices.is_empty() {
-                candidate.set_syllabifier(std::sync::Arc::new(
-                    engine::candidate::StaticSpansSyllabifier::new(
-                        engine::spans::Spans::from_vertices(entry.vertices.clone()),
-                    ),
-                ));
-            }
-            let candidate: engine::candidate::CandidatePtr = std::sync::Arc::new(candidate);
-            out.push(candidate);
-            group.cursor += 1;
-        } else {
-            let group = &mut sys_groups[sys_idx];
-            out.push(group.entries[group.cursor].clone());
-            group.cursor += 1;
-        }
-        emitted += 1;
-    }
-    out
 }

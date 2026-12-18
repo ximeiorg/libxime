@@ -675,5 +675,197 @@
       "Delete"
     ],
     "reset_user": true
+  },
+  {
+    "name": "reverse-ni",
+    "schema": "minimal_reverse",
+    "keys": [
+      "n",
+      "i"
+    ]
+  },
+  {
+    "name": "reverse-ni-partial",
+    "schema": "minimal_reverse",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o"
+    ]
+  },
+  {
+    "name": "reverse-ni-select",
+    "schema": "minimal_reverse",
+    "keys": [
+      "n",
+      "i",
+      "space"
+    ]
+  },
+  {
+    "name": "idle-backspace",
+    "schema": "minimal",
+    "keys": [
+      "BackSpace"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "idle-backspace-after-space",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "BackSpace"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "capslock-no-switch-key",
+    "schema": "minimal",
+    "keys": [
+      "Caps_Lock"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "caps-clear",
+    "schema": "caps",
+    "keys": [
+      "Caps_Lock"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "caps-clear-twice",
+    "schema": "caps",
+    "keys": [
+      "Caps_Lock",
+      "Caps_Lock"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "caps-clear-then-n",
+    "schema": "caps",
+    "keys": [
+      "Caps_Lock",
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "caps-old",
+    "schema": "caps_old",
+    "keys": [
+      "Caps_Lock"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "caps-old-then-n",
+    "schema": "caps_old",
+    "keys": [
+      "Caps_Lock",
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "shift-no-switch-key",
+    "schema": "caps",
+    "keys": [
+      "Shift_L",
+      "Release+Shift_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "select-schema",
+    "schema": "minimal_select",
+    "keys": [
+      "n",
+      "i",
+      "Control+o"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "select-schema-idle",
+    "schema": "minimal_select",
+    "keys": [
+      "Control+o"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "bind-commit-raw",
+    "schema": "bind",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "Control+slash"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "bind-commit-raw-space",
+    "schema": "bind",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "Alt+g"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "bind-idle-fallthrough",
+    "schema": "bind",
+    "keys": [
+      "Control+slash"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "bind-after-commit",
+    "schema": "bind",
+    "keys": [
+      "n",
+      "i",
+      " ",
+      "h",
+      "a",
+      "o",
+      "Control+slash"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "bind-noop-unbind-idle",
+    "schema": "bind_noop",
+    "keys": [
+      "Control+slash"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "bind-noop-unbind-input",
+    "schema": "bind_noop",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "Control+slash"
+    ],
+    "reset_user": true
   }
 ]

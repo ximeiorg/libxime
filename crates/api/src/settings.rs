@@ -180,6 +180,24 @@ impl XimeApi {
         self.options.get(name).copied().unwrap_or(false)
     }
 
+    /// 同 C++ `RimeSetProperty`：属性写入指定会话的 `Context`，
+    /// 由 `Context::set_property` 发 property 通知（含 Lua 同步）。
+    pub fn set_property(&mut self, session_id: u64, name: &str, value: &str) -> bool {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return false;
+        };
+        session.engine.context_mut().set_property(name, value);
+        session.run_lua_property(name);
+        true
+    }
+
+    /// 同 C++ `RimeGetProperty`：从指定会话的 `Context` 读属性。
+    pub fn get_property(&self, session_id: u64, name: &str) -> Option<String> {
+        let session = self.sessions.get(&session_id)?;
+        let value = session.engine.context().get_property(name);
+        if value.is_empty() { None } else { Some(value) }
+    }
+
     pub fn schema_string(&mut self, session_id: u64, key: &str) -> Option<String> {
         self.session(session_id)
             .and_then(|session| session.engine.schema().config().get_string(key))

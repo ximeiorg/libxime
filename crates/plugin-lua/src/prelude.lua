@@ -1153,11 +1153,13 @@ function __xime_make_env(input_text)
   seg.menu = __xime_make_menu()
   function engine:get_switcher() return Switcher(engine) end
   local env = { engine = engine }
+  __xime_last_env = env
   return env, seg
 end
 
 function __xime_update_context(env, input_text)
   local ctx = env.engine.context
+  __xime_last_env = env
   ctx.input = input_text
   local comp = ctx.composition
   comp.input = input_text
@@ -1304,9 +1306,19 @@ function __xime_drain_actions()
   return table.concat(out, ";")
 end
 
+-- 同 C++ `Context::update_notifier`：上下文更新后通知 Lua，
+-- 让 `ctx.update_notifier` 监听者看到本轮最新组合与候选。
 function __xime_fire_update()
   local ctx = __xime_last_ctx
   if ctx and ctx.update_notifier then ctx.update_notifier:fire(ctx) end
+end
+
+-- 通知前把最新输入同步进已建 env 的 context（env 是组件级缓存，
+-- 只有组件跑过时才有 ctx；没有就直接跳过）。
+function __xime_update_last_context(input_text)
+  local env = __xime_last_env
+  if not env then return end
+  __xime_update_context(env, input_text or "")
 end
 
 function __xime_fire_select()
@@ -1335,6 +1347,22 @@ function __xime_fire_unhandled_key(keycode, modifier)
   if not notifier then return end
   for _, callback in ipairs(notifier.callbacks) do
     if callback then pcall(callback, ctx, key) end
+  end
+end
+
+-- 同 C++ `Context::property_update_notifier`：属性变更时以 (ctx, name) 触发。
+function __xime_fire_property(name)
+  local ctx = __xime_last_ctx
+  if ctx and __xime_property_notifier then __xime_property_notifier:fire(ctx, name) end
+end
+
+-- 同 C++ `Context::delete_notifier`：删除候选时以 (ctx) 触发；
+-- 通知器是 Context 成员，故按已建 ctx 逐个触发。
+function __xime_fire_delete()
+  local ctx = __xime_last_ctx
+  if not ctx or not ctx.delete_notifier then return end
+  for _, entry in ipairs(ctx.delete_notifier._callbacks or {}) do
+    if entry.connected then pcall(entry.callback, ctx) end
   end
 end
 

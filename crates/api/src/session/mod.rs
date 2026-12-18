@@ -3,6 +3,7 @@
 mod commit;
 mod input;
 mod translate;
+pub(crate) mod translators;
 
 use crate::userdb::UserDbWriter;
 use crate::*;
@@ -36,13 +37,14 @@ pub struct Session {
     pub(super) user_db: Option<UserDbWriter>,
     /// 用户词典用文本后端（`db_class: tabledb`）而不是 LevelDB。
     pub(super) user_db_tabledb: bool,
-    pub(super) lua_translators: Vec<plugin_lua::LuaTranslator>,
     pub(super) lua_filters: Vec<plugin_lua::LuaFilter>,
     pub(super) lua_runtimes: Vec<std::sync::Arc<std::sync::Mutex<plugin_lua::LuaRuntime>>>,
-    pub(super) correction: Option<CorrectionTranslator>,
+    pub(super) correction: Option<std::sync::Arc<std::sync::Mutex<CorrectionTranslator>>>,
     pub(super) correction_taps: Vec<TapInfo>,
     pub(super) predictor: Option<PredictEngine>,
-    pub(super) grammar: Option<Octagram>,
+    pub(super) grammar: Option<std::sync::Arc<Octagram>>,
+    /// W1.7：引擎脚本翻译器共享资源（用户词典/语法）。
+    pub(super) resources: std::sync::Arc<dict::translator::SharedResources>,
     pub(super) commit_history: Vec<CommitRecord>,
     pub(super) last_commit_type: Option<String>,
     pub(super) prediction_iteration: i32,
@@ -58,18 +60,16 @@ pub struct Session {
     /// `engine/filters` 声明 `t9_filter` 时转换候选 preedit。
     pub(super) t9_filter: bool,
     pub(super) t9_display_original_preedit: bool,
-    /// 反查翻译器；`reverse_lookup_translator@ns` 可以有多个实例。
-    pub(super) reverse_lookups: Vec<gears::reverse_lookup::ReverseLookup>,
     pub(super) reverse_lookup_filter: Option<gears::reverse_lookup::ReverseLookupFilter>,
     pub(super) charset_filter: bool,
     pub(super) single_char_filter: bool,
     /// `engine/filters` 声明 `uniquifier` 时合并同文本候选。
     pub(super) uniquifier: bool,
-    pub(super) history_translator: Option<HistoryTranslatorConfig>,
-    pub(super) echo_translator: bool,
     pub(super) switch_translator: bool,
     pub(super) schema_list_translator: bool,
     pub(super) schema_list: Vec<(String, String)>,
+    /// `schema_list_translator` 组件读当前方案 id 的共享槽（切方案时回写）。
+    pub(super) schema_list_current: std::sync::Arc<std::sync::Mutex<String>>,
     pub(super) enable_encoder: bool,
     pub(super) encode_commit_history: bool,
     pub(super) max_encode_phrase_length: usize,

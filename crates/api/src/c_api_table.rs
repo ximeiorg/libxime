@@ -335,7 +335,6 @@ struct RuntimeState {
     notification: Option<(NotificationHandler, usize)>,
     input_cache: HashMap<usize, CString>,
     last_commit: HashMap<usize, String>,
-    properties: HashMap<String, String>,
     label: CString,
     dir: CString,
 }
@@ -753,18 +752,15 @@ unsafe extern "C" fn get_option(_session_id: usize, option: *const c_char) -> c_
     with_api(|api| api.get_option(name)) as c_int
 }
 
-unsafe extern "C" fn set_property(_session_id: usize, prop: *const c_char, value: *const c_char) {
+unsafe extern "C" fn set_property(session_id: usize, prop: *const c_char, value: *const c_char) {
     if let (Some(prop), Some(value)) = (unsafe { text(prop) }, unsafe { text(value) }) {
-        runtime()
-            .lock()
-            .expect("runtime")
-            .properties
-            .insert(prop.to_string(), value.to_string());
+        // 同 C++ `RimeSetProperty`：写会话 Context 并发 property 通知。
+        with_api(|api| api.set_property(session_id as u64, prop, value));
     }
 }
 
 unsafe extern "C" fn get_property(
-    _session_id: usize,
+    session_id: usize,
     prop: *const c_char,
     value: *mut c_char,
     buffer_size: usize,
@@ -772,11 +768,11 @@ unsafe extern "C" fn get_property(
     let Some(prop) = (unsafe { text(prop) }) else {
         return 0;
     };
-    let state = runtime().lock().expect("runtime");
-    let Some(found) = state.properties.get(prop) else {
+    let found = with_api(|api| api.get_property(session_id as u64, prop));
+    let Some(found) = found else {
         return 0;
     };
-    unsafe { write_buffer(value, buffer_size, found) };
+    unsafe { write_buffer(value, buffer_size, &found) };
     1
 }
 

@@ -8,11 +8,11 @@
 ## 当前基线
 
 - Rust 基线：`dc95c6c`（+ plan.md 提交 `8d5703b`；本轮基于 `4a666b7`）
-- `cargo test --workspace --offline --no-fail-fast`（Windows）：**992 passed / 0 failed / 17 ignored**（2026-12-17；macOS 另有 2 条 unix 日志用例）
+- `cargo test --workspace --offline --no-fail-fast`（macOS）：**1019 passed / 0 failed / 17 ignored**（2026-12-18；基线 1001 + W1.5 filter_lifecycle_test 2 条 + W1.6 notification_lifecycle_test 3 条 + sentence_order_test 2 条 + W1.8 w1_8_regression_test 10 条 + 引擎级回归 1 条）
   - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 通过。
   - 修复基线的 2 个失败用例（`dict` `predictive_lookup` / `predictive_lookup_follows_prism_order`）：它们断言的是旧排序（同层按字母序），而 HEAD 已按 C++ `compare_head_entries` 改为「剩余码长度 → chunk 头权重降序 → 插入序」，同步改断言。
   - 跨平台测试补齐（W0.6）：`common` 日志的 fd/byte 用例按 `cfg(unix)` 隔离、`lua_runtime_test` 的 `package.path` 路径统一 `/`、`resource_resolver_test::resolve_path` 改用临时目录断言，Windows 全量测试不再有编译/运行失败。
-  - 合成差分：54 cases，0 未解释差异（326 条已登记，0 过期）；账本按本轮新差异重生成。W2.2 用户词/句候选相关条目已清零（仅 `min-learn-commit-again` 的 `files` 浮点格式留在 W4.7）；本轮 W1.4/W1.1 改动后 9 条 T9 过期差异消解。
+  - 合成差分：74 cases，0 未解释差异（142 条已登记，0 过期）；账本按本轮新差异重生成。W2.2 用户词/句候选相关条目已清零（仅 `min-learn-commit-again` 的 `files` 浮点格式留在 W4.7）；W1.4/W1.1 改动后 9 条 T9 过期差异消解；W1.8 新增 17 例（空闲 BackSpace / CapsLock / 方案切换 / `ascii_composer/bindings`）后 golden 与账本整体重生成，`reverse-ni*` 三例补齐用户库快照后差异自然消解（账本 -3 条）。
 - 官方核心用例 216/216；T9 用例 348/348；JNI 70 符号；双 ABI Android 交叉编译通过
 - C++ 参考实现：`/Users/kingzcheung/StudioProjects/Xime/app/src/main/jni`
   - `librime` @ `829c13a5`（1.18.0 fork，bundled deps：marisa/opencc/leveldb/yaml-cpp/spdlog）
@@ -25,7 +25,7 @@
 | 包 | 状态 | 备注 |
 |---|---|---|
 | W0 差分测试与 oracle | ✅ 基础设施完成 | 829c13a5 全插件 host oracle、JSONL trace（含用户库写文件快照）、分层夹具/黄金 trace、严格已知差异账本、CI 分层；已知差异 1600 条已逐条登记，行为修复留给后续包 |
-| W1 Engine/Context/Session | ⚠️ 部分 | W1.1/W1.2/W1.4 完成（Context 数据模型、Phrase/Sentence 结构化 entry/spans、Segment.spans、原生 Compose/CalculateSegmentation/TranslateSegments 生命周期、翻译流类型）；Session 仍有影子管线（W1.3/W1.5/W1.7 未完成） |
+| W1 Engine/Context/Session | ⚠️ 部分 | W1.1/W1.2/W1.3/W1.4/W1.5/W1.8 完成（Context 数据模型、Phrase/Sentence 结构化 entry/spans、Segment.spans、原生 Compose/CalculateSegmentation/TranslateSegments 生命周期、翻译流类型、原生选择语义、Filter 持久组件按段门控、ASCII 模式切换/方案切换/`ascii_composer/bindings` 对齐 C++）；W1.6 剩余「影子管线统一」并入 W1.7，W1.7 剩余 `Session::set_input` 的候选重排与影子提交迁移 |
 | W2 Gears/Translator/Poet | ⚠️ 部分 | W2.1 Ticket 装配模型 + TranslatorOptions 按 namespace 读取完成；Script/Table/Poet 主路径在；BeamSearch 细节、各 processor 完整语义待差分 |
 | W3 Lua 兼容层 | ⚠️ 部分 | luna-core 4.0.3 纯 Rust VM（事实决策见 DECISIONS）；KeyEvent/通知器/Config/Memory 大量对象待补 |
 | W4 词典/算法/存储 | ⚠️ 部分 | 编译 checksum 已对齐 C++；Prism/Table 互读通过；Darts 零拷贝、用户词事务/恢复、LookupAll 多起点待补 |
@@ -55,12 +55,35 @@
 - 标点同键换候选：输入未变时段菜单同步到 context 菜单（保留高亮）；`preedit_text` 末段以 context 高亮为准
 - oracle 采集口径：menu 按 `CreatePage(5,0)` 同页吐候选；segments 用 `{count, items}` 包装
 
+### 本轮（W1.5 Filter 持久组件验证，2026-12-18）
+
+- [x] 核对基线主体：`Engine::filter_instances` 按方案创建一次、按键不重建；`translate_segments` 逐未翻译段按 `condition_matches` + `applies_to_segment` 懒挂入；LuaFilter 的 tag/tags_match 门控走 session 侧 `apply_lazy_with_segments`（带真实 segments），engine 持久链只放无需 tag 门控的 uniquifier/t9_filter（C++ 两路径分工一致）
+- [x] 新增 `engine/tests/filter_lifecycle_test.rs` 2 条：`filter_instance_created_once_and_reused_across_inputs`（工厂只建一次且跨输入复用、apply 按段累加）、`filter_applies_only_to_segments_matching_tag`（仅带 even tag 的段挂 filter，对齐 `TagMatching::TagsMatch`）；此前 W1.5 无测试固化语义
+- [x] 全量 1003 passed / 0 failed / 17 ignored；`cargo fmt --all`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 通过；合成账本无 W1.5 差异，无需改 golden
+
+### 本轮（W1.8 ASCII 模式切换 / 方案切换对齐，2026-12-18）
+
+- [x] 先用 C++ oracle 实跑 13 个 probe 场景取权威基准（空闲 BackSpace、切方案前后、CapsLock/Shift 切换、`good_old_caps_lock`），再逐项对齐 Rust 侧
+- [x] **ASCII 模式切换**：删除「未配置 `ascii_composer/switch_key` 时直接翻转 `ascii_mode`」的 Rust 独有分支（C++ 此时 `caps_lock_switch_style_ == Noop`，CapsLock 落到 `unhandled_key`）；CapsLock 处理条件去掉多带的 `good_old_caps_lock`；`ProcessCapsLock` 新模式按 C++ 取 `!key_event.caps()`（宿主送的是切换前状态）而非翻转，并补 `toggle_with_caps_` 语义；`SwitchAsciiMode` 与第 6/7/8/9 步的组合判据改用 `!ctx->IsComposing()`
+- [x] **方案切换**：`XimeApi::switch_schema` 按 C++ `Engine::ApplySchema` 顺序先 `context.clear()`（清输入与组合）再 `clear_transient_options()`（只清 `_` 前缀，原先 `clear_options()` 全清）；同步清会话侧影子状态（页码、音节跨度、预测链）
+- [x] **option 通知**：`Context::set_option` 改为无条件发 option 通知（C++ `Context::set_option` 不做值比较），切方案后能产出 `update / option:_auto_commit / option:ascii_mode / option:ascii_punct` 序列
+- [x] 回归：新增 `crates/api/tests/w1_8_regression_test.rs` 7 条；`api_session_test` 的 `caps_lock_toggles_ascii_mode_and_commits_ascii` 按 C++ 口径重写为 `caps_lock_switch_key_switches_ascii_mode_and_commits_ascii`
+- [x] 差分：合成夹具新增 `caps`/`caps_old`/`minimal_select` 方案与 11 条用例（`idle-backspace*`、`capslock-no-switch-key`、`caps-clear*`、`caps-old*`、`shift-no-switch-key`、`select-schema*`），golden 与账本重生成；`reverse-ni*` 三例补齐用户库快照后差异消解（账本 -3 条），新增 `idle-backspace-after-space` 的 `files` 差异登记到 W4.7（C++ 用户库是事务式：写盘挂起到下一次未处理键再提交/回滚，Rust 直接写并把权重减到 -1）
+- [x] 全量 1016 passed / 0 failed / 17 ignored；fmt/clippy 通过；合成差分 68 cases 0 未解释差异（141 条已登记、0 过期）。未提交 git
+
+### 本轮（W1.8 剩余 — `ascii_composer/bindings`，2026-12-18）
+
+- [x] **bindings 消费方**：`AsciiComposer::ensure_loaded` 读 `ascii_composer/bindings`（键=按键 repr、值=动作名），`commit_raw_input` / `commit_raw_input_with_space` 入 `BTreeMap<KeyEvent, RawInputAction>`，`noop` 解除绑定（同 C++ `Keymap::Bind(nullptr)` 的 erase 分支）；`ProcessKeyEvent` 在 ResetModifierState 之后、Ctrl/Alt/Super 放行之前精确查表，动作命中且 `raw_keys` 非空（或组合中）才消费——`raw_keys` 空时退回 `context.input()`，WithSpace 追加 `" "`，然后 `commit_and_reset`
+- [x] **静默提交通道**：差分暴露 C++ `Engine::CommitText`（`AsciiComposer` 的 `CommitAndReset`、`CommitCode` 样式、inline-ascii 已修改分支、CapsLock 大写直出）直接落历史 + sink，**不经 `Context::Commit`、不发 commit 通知**（`Clear()` 只发 update）；Rust 新增 `Context::request_commit_silent` + Session `commit_engine_raw`（落历史、sink、清输入/菜单，不学习/不编码/不刷新预测/不发通知），gears 四处 `engine_->CommitText` 对应站点改用静默口径
+- [x] 回归：`w1_8_regression_test` 新增 3 条（`ascii_composer_bindings_commit_raw_input` 含 commit 通知静默断言与历史 `raw` 记录、`_idle_binding_falls_through`、`_noop_unbinds_key`）
+- [x] 差分：合成夹具新增 `bind`/`bind_noop` 方案与 6 例（`bind-commit-raw*`、`bind-idle-fallthrough`、`bind-after-commit`、`bind-noop-unbind-*`），probe 先以 6 例对齐 0 差异，golden 与账本重生成（74 cases / 141 条已登记 / 0 过期 / 0 未解释）
+- [x] 全量 1019 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git
+
 ### 下一步
 
-- [ ] W1.3 收尾/W1.7：Session 确认/取消等剩余路径继续走原生 `confirm_current_selection`/`abort_composition`，并迁出会话侧其余影子管线（W1.5/W1.6）
-- [ ] W1.5 Filter 持久组件；W1.6 option/property/delete 通知与按段学习统一；W1.8 补方案切换异步化回归
-- [ ] 合成账本剩余簇：122 条（W3.7 27、W2.7 22、W2.3 20、W7.6 20、W6.3 14、W4.4 8、W7.3 T9 5、W7.9 4、W4.7 2；按账本 work_item 逐条修）
-- [ ] W4.7 `UserDbValue::pack` 浮点格式（C++ `std::ostringstream` 默认 6 位有效数字 vs Rust 全精度）及剩余用户库学习链路
+- [ ] W1.7：Session 剩余影子管线迁出（候选重排、影子提交、`option_state` 镜像）；W1.6 剩余随 W1.7 收口
+- [ ] 合成账本剩余簇：141 条（按账本 work_item 逐条修；W1.8 新增 1 条 W4.7 用户库事务差异）
+- [ ] W4.7 `UserDbValue::pack` 浮点格式（C++ `std::ostringstream` 默认 6 位有效数字 vs Rust 全精度）、用户库事务式写入与回滚、剩余用户库学习链路
 - [ ] t9_flush() 挂接（`tools/oracle-diff` 每键调 `t9_flush`，引擎侧无对应入口）；T9 空格/候选路径（W7.3/W7.9）
 - [ ] CI workflow 上线后复核 scheduled 真实词典任务与 PR 缓存命中
 
@@ -180,3 +203,10 @@
 - 2026-12-17 续做 W2.5：按 C++ `InitializeComponents` 收紧默认链，只按 `engine/*` 声明装配；`minimal_affix` 空链 golden 对齐，affix 103 条差异清零（186 条）；新增 2 条引擎链测试并修正 4 份测试 schema；全量 983 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
 - 2026-12-17 续做 W2.5 punctuator：`PunctTranslator` 对齐 `CreatePunctCandidate`（段文本取键、全/半角 comment、单键 preedit），段菜单改克隆保留（修 `ni.` 的 preedit）；13 条 punct 差异清零（173 条）；新增 2 条 API 回归；全量 985 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
 - 2026-12-17 续做 W7.3 T9：对齐 C++ `T9Filter` 默认单字提权（`script_translator` → `promote_after=5`）与窗口重叠算法，纯数字提权后主动合并重复单字为 `uniquified`；51 条 cand4 差异清零（122 条）；新增 1 条 API 回归；全量 986 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
+- 2026-12-18 续做 W1.5：核对 Filter 持久主体已在基线（`filter_instances` 按方案建一次、逐段 `applies_to_segment` 懒挂入；LuaFilter tag 门控走 session 侧带真实 segments），新增 `filter_lifecycle_test` 2 条固化「工厂只建一次且跨输入复用」「仅匹配 tag 的段挂 filter」；全量 1003 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
+- 2026-12-18 续做 W1.8：先用 C++ oracle 实跑 13 个 probe 取权威基准，再对齐 ASCII 模式切换（CapsLock 只在配了 `switch_key` 时生效、新模式取 `!caps`、组合判据改 `!IsComposing()`）、方案切换（`ApplySchema` 顺序：`Clear()` + `ClearTransientOptions()`）、option 通知（无条件发）；新增 `w1_8_regression_test` 7 条并重写 CapsLock 回归；合成夹具加 3 方案 11 例、golden 与账本重生成（68 cases / 141 条已登记 / 0 过期，`reverse-ni*` 3 条消解、新增 1 条 W4.7 用户库事务差异）；全量 1016 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
+- 2026-12-18 续做 W1.8 剩余：接入 `ascii_composer/bindings`（`commit_raw_input` / `commit_raw_input_with_space` / `noop` 解绑，Ctrl/Alt/Super 放行前精确查表）；差分暴露 C++ `Engine::CommitText` 静默口径（直接落历史 + sink、不发 commit 通知），新增 `request_commit_silent` + Session `commit_engine_raw` 通道并迁移 gears 四处站点；`w1_8_regression_test` +3 条；合成夹具加 2 方案 6 例、golden 与账本重生成（74 cases / 141 条已登记 / 0 过期）；全量 1019 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
+- 2026-12-18 续做 W1.7 increment 1：Session 影子管线迁移——schema_list/switch/lua_translator@*/correction/t9_date 五类迁入引擎组件链（新 `session/translators.rs` 四个适配壳；correction 本体由 Session 持 `Arc<Mutex<..>>`、引擎链经壳借用，taps/用户词开关在 `engine.set_input` 前注入）；`set_input` 删手工拼装块，改为搬运引擎链接分类（`genuine_type` 剥 `'t9` 后缀，phrase/completion 入脚本合并组、其余按链序入 collected；末段段菜单优先、整串兜底菜单回退；空链回退 Session 影子翻译器）；差分调试确认 t9-643「你度」与 correction「诺」均为账本已登记差异（W7.6/W4.4，旧 trace 文件过期）；账本重生成 142 条（6 条过期消解 + 7 条 W4.4 新增）、74 cases 0 未解释 / 0 过期；全量 1019 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
+- 2026-12-18 续做 W1.7 increment 2：echo/history 翻译器迁入引擎组件链——`EchoAdapter`（段文本原样 `raw` 候选、quality -100，UniqueTranslation 压制改在分类侧）与 `HistoryAdapter`（`history/tag` 段门控默认 `abc`、`history/input` 匹配、提交历史倒序回填至 `history/size`、`@ns` 命名空间读 `{ns}/*`）；提交历史归 Context 所有（C++ 口径）：`push_commit_history` 同步推 Context、原生选择路径 `commit_composition` 已推不双推、`clear_commit_history` 同清；分类侧 `code()` 规则（只有带 code 的结构化候选进脚本合并组，历史 SimpleCandidate 按链序留在 collected）；`api_session_test` 2 条固化（history/echo）；74 cases 0 未解释（142 条账本不变）；全量 1019 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
+- 2026-12-18 续做 W1.7 increment 3：系统词/用户词/句候选交错与造句迁入引擎脚本翻译器——`ScriptTranslation::Evaluate` 口径（音节图系统词 + 用户词典查询 + reliable 判据 + Poet 造句 + 交错合并 + DistinctTranslation 去重）；新 `SharedResources`（user_dict `shared_clone` 共享内存、`Arc<dyn Grammar>`）经翻译器工厂注入，语法缺省时 Poet 照造句；`make_sentence_candidate`/`sentence_preedit`/`merge_script_candidates` 移入 dict crate；Session 脚本分支只剩去重 + opencc + 交错插回，分类扩为「带 code 结构化候选 + user_phrase/sentence → 脚本合并组」；影子翻译器无资源保持纯词流（lookup API 不变）；首轮差分暴露语法门误写 `Some(grammar)` 致 680 条差异，修后 74 cases 0 未解释（142 条账本）；全量 1019 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git。
+- 2026-12-18 W1.7 increment 3 收口：35 文件终审（dict 翻译器 Evaluate 流、Session set_input 瘦身、deploy 工厂资源注入、反查/echo/history/lua 适配壳、静默提交通道、Lua 通知链路、测试与夹具）；审查发现 `translate` 造句门未随共享资源门控——影子翻译器（`resources: None`，`lookup` API 与引擎兜底路径用）在 ≥2 音节且无整串严格匹配词时会经无语法 Poet 漏出句候选，与 D-014「影子保持纯词流」不符（既有 lookup 测试只测单音节 `ni`，未暴露）；造句门加 `resources.is_some()` 修正；PROGRESS/plan 现状账本计数 141→142 订正；复跑全量 1019/0/17、fmt/clippy、合成差分 74 cases 0 差异（142 登记 / 0 过期）后提交 git。

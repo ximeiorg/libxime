@@ -267,9 +267,32 @@ fn speller_use_space_appends_space() {
 
 #[test]
 fn editor_ctrl_arrows_jump_between_syllables() {
+    use engine::candidate::{PhraseCandidate, PhraseEntry, StaticSpansSyllabifier};
+    use engine::menu::Menu;
+    use engine::segmentation::Segment;
+    use engine::spans::Spans;
+
     let mut context = Context::new();
     context.set_input("nihao");
-    context.set_syllable_spans(vec![(0, 2), (2, 5)]);
+    let phrase = Arc::new(
+        PhraseCandidate::new(
+            "phrase",
+            0,
+            5,
+            PhraseEntry {
+                text: "你好".to_string(),
+                ..Default::default()
+            },
+        )
+        .with_syllabifier(Arc::new(StaticSpansSyllabifier::new(Spans::from_vertices(
+            vec![0, 2, 5],
+        )))),
+    );
+    let mut menu = Menu::new();
+    menu.add_candidate(phrase);
+    let mut segment = Segment::new(0, 5);
+    segment.menu = Some(std::cell::RefCell::new(menu));
+    context.composition_mut().segments_mut().push(segment);
     context.set_caret_pos(5);
     let config = Config::default();
     let mut editor = ExpressEditor::default();
@@ -291,6 +314,87 @@ fn editor_ctrl_arrows_jump_between_syllables() {
         engine::processor::ProcessResult::Accepted
     );
     assert_eq!(context.input(), "hao");
+}
+
+#[test]
+fn editor_escape_clears_previous_segment() {
+    use engine::segmentation::{Segment, SegmentStatus};
+
+    let mut context = Context::new();
+    context.set_input("nihao");
+    let mut first = Segment::new(0, 2);
+    first.status = SegmentStatus::Selected;
+    let mut rest = Segment::new(2, 5);
+    rest.status = SegmentStatus::Guess;
+    context.composition_mut().segments_mut().push(first);
+    context.composition_mut().segments_mut().push(rest);
+    let config = Config::default();
+    let mut editor = ExpressEditor::default();
+    assert_eq!(
+        editor.process_key(&KeyEvent::new(0xff1b, 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+    // `ClearPreviousSegment` 截到末段起点（选中段保留），不是整串清空；
+    // 段结构交给下一次 Compose 重建。
+    assert_eq!(context.input(), "ni");
+}
+
+#[test]
+fn editor_toggle_selection_reopens_trailing_empty_segment() {
+    use engine::segmentation::{Segment, SegmentStatus};
+
+    let mut context = Context::new();
+    context.set_input("ni");
+    let mut selected = Segment::new(0, 2);
+    selected.status = SegmentStatus::Confirmed;
+    let mut trailing = Segment::new(2, 2);
+    trailing.status = SegmentStatus::Void;
+    context.composition_mut().segments_mut().push(selected);
+    context.composition_mut().segments_mut().push(trailing);
+    context.set_caret_pos(2);
+    let mut config = Config::default();
+    config.set_string("editor/bindings/Tab", "toggle_selection");
+    let mut editor = ExpressEditor::default();
+    assert_eq!(
+        editor.process_key(&KeyEvent::new(0xff09, 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.composition().len(), 1);
+    assert_eq!(
+        context.composition().segments()[0].status,
+        SegmentStatus::Guess
+    );
+}
+
+#[test]
+fn editor_delete_candidate_emits_delete_notification() {
+    use engine::segmentation::Segment;
+
+    let mut context = Context::new();
+    context.set_input("ni");
+    let mut segment = Segment::new(0, 2);
+    let candidate = Arc::new(SimpleCandidate::new("phrase", 0, 2, "甲"));
+    let mut seg_menu = engine::menu::Menu::new();
+    seg_menu.add_candidate(candidate);
+    segment.menu = Some(std::cell::RefCell::new(seg_menu));
+    segment.status = engine::segmentation::SegmentStatus::Selected;
+    context.composition_mut().segments_mut().push(segment);
+    let deletes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&deletes);
+    context.connect_delete(move |_| {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    let config = Config::default();
+    let mut editor = ExpressEditor::default();
+    assert_eq!(
+        editor.process_key(
+            &KeyEvent::new(0xff9f, engine::key_table::CONTROL_MASK),
+            &mut context,
+            &config
+        ),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(deletes.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -353,4 +457,28 @@ fn navigator_uses_segment_spans_for_syllable_jump() {
         engine::processor::ProcessResult::Accepted
     );
     assert_eq!(context.caret_pos(), 2);
+}
+
+#[test]
+fn speller_marks_selected_segment_before_editing() {
+    use engine::segmentation::{Segment, SegmentStatus};
+
+    let mut context = Context::new();
+    context.set_input("ni");
+    let mut segment = Segment::new(0, 2);
+    segment.status = SegmentStatus::Selected;
+    context.composition_mut().segments_mut().push(segment);
+    let config = Config::default();
+    let mut speller = Speller;
+    assert_eq!(
+        speller.process_key(&KeyEvent::new(u32::from(b'h'), 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.input(), "nih");
+    assert!(
+        context.composition().segments()[0].has_tag("selected_before_editing"),
+        "Speller 编辑输入前应标记选中段"
+    );
+    // 被标记后 `ReopenPreviousSelection` 不再重开该选择。
+    assert!(!context.reopen_previous_selection());
 }

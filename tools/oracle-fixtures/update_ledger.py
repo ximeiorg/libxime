@@ -55,6 +55,14 @@ def classify(case, field):
         return "W2.2", "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
     if schema == "minimal_table":
         return "W2.4", "TableTranslator 码表补全、展开与权重排序待对齐参考实现"
+    if schema == "minimal_reverse":
+        if field == "files":
+            return "W4.7", "用户词库学习写入内容待对齐参考实现"
+        return (
+            "W4.6",
+            "反查查询的前缀扩展命中范围与候选排序待对齐参考实现"
+            "（C++ 反查默认走音节图路径只取完整覆盖词，Rust 合并了平铺前缀与音节切分两条路）",
+        )
     if schema == "wubi86":
         return "W2.4", "五笔码表补全/排序、用户词与标点交互待对齐参考实现"
     if schema == "t9_pinyin":

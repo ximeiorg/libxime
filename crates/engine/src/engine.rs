@@ -109,6 +109,18 @@ impl Engine {
         &mut self.context
     }
 
+    /// 引擎实际装配的翻译器里是否有指定 klass（`script_translator@ns` 视为
+    /// `script_translator`）。
+    ///
+    /// 方案未声明 `engine` 段时引擎会补默认 `script_translator`（见
+    /// `apply_schema`），宿主必须以引擎的实际装配为准，不能自己解析配置。
+    pub fn has_translator_class(&self, klass: &str) -> bool {
+        self.translators.iter().any(|spec| {
+            let (name, _) = crate::ticket::prescription_parts(&spec.name, "translator");
+            name == klass
+        })
+    }
+
     pub fn register_processor(&mut self, name: impl Into<String>, factory: ProcessorFactory) {
         self.processor_factories.insert(name.into(), factory);
     }
@@ -615,6 +627,10 @@ impl Engine {
         self.context.set_synthetic_key(synthetic);
         let result = self.process_key_inner(key);
         self.context.set_synthetic_key(false);
+        // Processor 请求的确认选择走原生 `ConfirmCurrentSelection → OnSelect`。
+        if self.context.take_pending_confirm_selection() {
+            self.confirm_current_selection();
+        }
         // 同 C++ `OnContextUpdate`：处理器改过输入/组合或选项后收尾重组。
         self.sync_composition();
         result

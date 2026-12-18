@@ -17,6 +17,7 @@ pub struct HistoryTranslatorConfig {
     pub input: String,
     pub size: usize,
     pub quality: f64,
+    pub tag: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

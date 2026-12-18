@@ -156,6 +156,50 @@ def build_synthetic(out: Path) -> None:
             "最小码表方案",
             "table_translator",
         ),
+        # W1.8：CapsLock 模式切换。`caps` 配了 `ascii_composer/switch_key`，
+        # `caps_old` 额外开 `good_old_caps_lock`（按键透传给系统）。
+        "caps": minimal_schema("caps", "CapsLock 切换样式方案", "script_translator").replace(
+            "switches:\n",
+            "ascii_composer:\n  switch_key:\n    Caps_Lock: clear\nswitches:\n",
+            1,
+        ),
+        "caps_old": minimal_schema(
+            "caps_old", "CapsLock 旧式大写方案", "script_translator"
+        ).replace(
+            "switches:\n",
+            "ascii_composer:\n  good_old_caps_lock: true\n  switch_key:\n    Caps_Lock: clear\nswitches:\n",
+            1,
+        ),
+        # W1.8：方案切换（`key_binder` 的 `select:` 绑定）。
+        "minimal_select": minimal_schema(
+            "minimal_select", "方案切换方案", "script_translator"
+        ).replace(
+            "    - {when: has_menu, accept: minus, send: Page_Up}\n",
+            "    - {when: always, accept: Control+o, select: minimal_table}\n"
+            "    - {when: has_menu, accept: minus, send: Page_Up}\n",
+            1,
+        ),
+        # W1.8：`ascii_composer/bindings` 自定义上屏绑定；`bind_noop` 用
+        # `noop` 解除绑定（C++ `Keymap::Bind` 的 erase 分支）。
+        "bind": minimal_schema("bind", "绑定上屏方案", "script_translator").replace(
+            "switches:\n",
+            "ascii_composer:\n"
+            "  switch_key:\n"
+            "    Shift_L: inline_ascii\n"
+            "  bindings:\n"
+            "    Control+slash: commit_raw_input\n"
+            "    Alt+g: commit_raw_input_with_space\n"
+            "switches:\n",
+            1,
+        ),
+        "bind_noop": minimal_schema("bind_noop", "绑定解除方案", "script_translator").replace(
+            "switches:\n",
+            "ascii_composer:\n"
+            "  bindings:\n"
+            "    Control+slash: noop\n"
+            "switches:\n",
+            1,
+        ),
         "minimal_grammar": minimal_schema(
             "minimal_grammar",
             "带语法模型",
@@ -216,6 +260,39 @@ translator:
             "  translators:\n    - punct_translator\n    - lua_translator@*extra\n",
             "  translators:\n    - punct_translator\n    - script_translator\n    - lua_translator@*extra\n",
             1,
+        ),
+        "minimal_reverse": (
+            SCHEMA_PREFIX.format(id="minimal_reverse", name="反查翻译器最小方案")
+            + """engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - abc_segmentor
+  translators:
+    - reverse_lookup_translator
+  filters:
+    - uniquifier
+abc_segmentor:
+  extra_tags: [reverse_lookup]
+reverse_lookup:
+  dictionary: test
+  target: translator
+  tags: [reverse_lookup]
+translator:
+  dictionary: test
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: "'"
+menu:
+  page_size: 5
+"""
         ),
         "minimal_correction": (
             SCHEMA_PREFIX.format(id="minimal_correction", name="纠错插件最小方案")

@@ -129,8 +129,14 @@ pub struct Context {
     /// 本次提交是否来自「确认/选择候选」；只有它才会触发 select 通知，
     /// 原始上屏（Return / 标点直出等）对应参考实现的 `Context::Commit` 路径，不发 select。
     pending_commit_select: bool,
+    /// 本次提交是否走 C++ `Engine::CommitText` 口径：直接落历史 + sink，
+    /// 不经 `Context::Commit`，不发 commit/select 通知，也不学习/编码/刷新预测。
+    pending_commit_silent: bool,
     /// Processor 请求走 Engine 原生选择的候选下标；由 `select_menu_candidate` 写入。
     pending_select_index: Option<usize>,
+    /// Processor 请求确认当前选择（同 C++ `Context::ConfirmCurrentSelection` 的
+    /// select 通知效果）；由 Engine 在按键收尾时执行 `OnSelect`。
+    pending_confirm_selection: bool,
     /// Processor 请求的翻页动作：-1 上一页，1 下一页。
     pending_page: Option<i32>,
     pending_schema_select: Option<String>,
@@ -298,20 +304,19 @@ impl Context {
 
     pub fn set_option(&mut self, option: &str, value: bool) {
         self.bump_composition_epoch();
-        let previous = self.options.contains(option);
         if value {
             self.options.insert(option.to_string());
         } else {
             self.options.remove(option);
         }
-        if previous != value {
-            // 同 C++ `Engine::OnOptionUpdate`：选项变化时若在组合中，先清掉
-            // 未确认段（清掉会发 update 通知，由 Engine 收尾重组）。
-            if self.is_composing() {
-                self.refresh_non_confirmed_composition();
-            }
-            self.notify_option(option);
+        // 同 C++ `Context::set_option`：不做值比较，每次写入都发 option 通知
+        // （`Engine::OnOptionUpdate` 也无条件刷新未确认段）。切方案时
+        // `InitializeOptions` 按 `switches[].reset` 回写选项，即使值没变也要
+        // 让宿主/Lua 看到通知序列。
+        if self.is_composing() {
+            self.refresh_non_confirmed_composition();
         }
+        self.notify_option(option);
     }
 
     pub fn get_option(&self, option: &str) -> bool {
@@ -548,7 +553,12 @@ impl Context {
         self.input.clear();
         self.caret_pos = 0;
         self.composition = Segmentation::default();
+        // 同 C++ `Context::Clear`：组合清空后段与其菜单一并消失，会话级
+        // 候选菜单（末段菜单的镜像）也要清掉，否则切方案后仍留着旧候选。
+        self.menu = None;
+        self.pending_select_index = None;
         self.highlighted_index = 0;
+        self.pending_confirm_selection = false;
         self.bump_composition_epoch();
         self.notify_update();
     }
@@ -811,6 +821,7 @@ impl Context {
         self.pending_commit = Some((text.into(), commit_type.to_string()));
         self.pending_commit_code = None;
         self.pending_commit_select = false;
+        self.pending_commit_silent = false;
     }
 
     pub fn request_commit_with_input(
@@ -823,6 +834,16 @@ impl Context {
         self.pending_commit_input = Some(input.into());
         self.pending_commit_code = None;
         self.pending_commit_select = false;
+        self.pending_commit_silent = false;
+    }
+
+    /// C++ `Engine::CommitText` 口径的提交请求（`AsciiComposer` 上屏等）。
+    pub fn request_commit_silent(&mut self, text: impl Into<String>) {
+        self.pending_commit = Some((text.into(), "raw".to_string()));
+        self.pending_commit_input = None;
+        self.pending_commit_code = None;
+        self.pending_commit_select = false;
+        self.pending_commit_silent = true;
     }
 
     pub fn take_pending_commit(&mut self) -> Option<(String, String)> {
@@ -832,6 +853,11 @@ impl Context {
     /// 取走本次提交的来源标记；`true` 表示应当补发 select 通知。
     pub fn take_pending_commit_select(&mut self) -> bool {
         std::mem::take(&mut self.pending_commit_select)
+    }
+
+    /// 取走本次提交是否 `Engine::CommitText` 静默口径的标记。
+    pub fn take_pending_commit_silent(&mut self) -> bool {
+        std::mem::take(&mut self.pending_commit_silent)
     }
 
     pub fn take_pending_commit_input(&mut self) -> Option<String> {
@@ -891,6 +917,16 @@ impl Context {
         self.pending_select_index.take()
     }
 
+    /// Processor 请求确认当前选择（同 C++ `ConfirmCurrentSelection` 的语义）。
+    pub fn request_confirm_selection(&mut self) {
+        self.pending_confirm_selection = true;
+    }
+
+    /// 取走确认请求；由 Engine 在按键处理收尾时执行原生 `OnSelect`。
+    pub fn take_pending_confirm_selection(&mut self) -> bool {
+        std::mem::take(&mut self.pending_confirm_selection)
+    }
+
     pub fn first_menu_candidate_text(&mut self) -> Option<String> {
         self.menu
             .as_mut()
@@ -911,6 +947,11 @@ impl Context {
         if self.commit_history.len() > 20 {
             self.commit_history.remove(0);
         }
+    }
+
+    /// 同 C++ `CommitHistory::clear`：未处理 BackSpace/Return 时清空。
+    pub fn clear_commit_history(&mut self) {
+        self.commit_history.clear();
     }
 
     pub fn commit(&mut self, text: impl Into<String>) {

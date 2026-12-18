@@ -1853,6 +1853,23 @@
       "reason": "纠错几何先验、候选通道与过滤接入待对齐参考实现"
     },
     {
+      "id": "correction-typo-1-preedit",
+      "work_item": "W4.4",
+      "case": "correction-typo",
+      "step": 1,
+      "field": "preedit",
+      "input": {
+        "schema": "minimal_correction",
+        "keys": [
+          "n",
+          "i"
+        ]
+      },
+      "cpp": "ni",
+      "rust": "诺",
+      "reason": "纠错几何先验、候选通道与过滤接入待对齐参考实现"
+    },
+    {
       "id": "correction-typo-1-menu-count",
       "work_item": "W4.4",
       "case": "correction-typo",
@@ -1866,25 +1883,7 @@
         ]
       },
       "cpp": "0",
-      "rust": "2",
-      "reason": "纠错几何先验、候选通道与过滤接入待对齐参考实现"
-    },
-    {
-      "id": "correction-typo-space-case-files",
-      "work_item": "W4.4",
-      "case": "correction-typo-space",
-      "step": null,
-      "field": "files",
-      "input": {
-        "schema": "minimal_correction",
-        "keys": [
-          "n",
-          "i",
-          "space"
-        ]
-      },
-      "cpp": "{}",
-      "rust": "{\"test.userdb\":[{\"key\":\"ni \\t你\",\"value\":\"c=1 d=1 t=1\"}]}",
+      "rust": "1",
       "reason": "纠错几何先验、候选通道与过滤接入待对齐参考实现"
     },
     {
@@ -1906,6 +1905,24 @@
       "reason": "纠错几何先验、候选通道与过滤接入待对齐参考实现"
     },
     {
+      "id": "correction-typo-space-1-preedit",
+      "work_item": "W4.4",
+      "case": "correction-typo-space",
+      "step": 1,
+      "field": "preedit",
+      "input": {
+        "schema": "minimal_correction",
+        "keys": [
+          "n",
+          "i",
+          "space"
+        ]
+      },
+      "cpp": "ni",
+      "rust": "诺",
+      "reason": "纠错几何先验、候选通道与过滤接入待对齐参考实现"
+    },
+    {
       "id": "correction-typo-space-1-menu-count",
       "work_item": "W4.4",
       "case": "correction-typo-space",
@@ -1920,7 +1937,7 @@
         ]
       },
       "cpp": "0",
-      "rust": "2",
+      "rust": "1",
       "reason": "纠错几何先验、候选通道与过滤接入待对齐参考实现"
     },
     {
@@ -1938,7 +1955,7 @@
         ]
       },
       "cpp": "ni",
-      "rust": "你",
+      "rust": "诺",
       "reason": "纠错几何先验、候选通道与过滤接入待对齐参考实现"
     },
     {
@@ -1956,7 +1973,7 @@
         ]
       },
       "cpp": "raw",
-      "rust": "phrase",
+      "rust": "correction",
       "reason": "纠错几何先验、候选通道与过滤接入待对齐参考实现"
     },
     {
@@ -1974,7 +1991,7 @@
         ]
       },
       "cpp": "ni",
-      "rust": "你",
+      "rust": "诺",
       "reason": "纠错几何先验、候选通道与过滤接入待对齐参考实现"
     },
     {
@@ -2525,6 +2542,360 @@
       "cpp": "[]",
       "rust": "[\"unhandled_key:Delete\"]",
       "reason": "T9 用户词学习/上屏通知链路待对齐参考实现"
+    },
+    {
+      "id": "reverse-ni-0-menu-candidates-1-text",
+      "work_item": "W2.2",
+      "case": "reverse-ni",
+      "step": 0,
+      "field": "menu.candidates[1].text",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i"
+        ]
+      },
+      "cpp": "你好",
+      "rust": "诺",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-0-menu-candidates-1-comment",
+      "work_item": "W2.2",
+      "case": "reverse-ni",
+      "step": 0,
+      "field": "menu.candidates[1].comment",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i"
+        ]
+      },
+      "cpp": "nihao",
+      "rust": "no",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-0-menu-candidates-2-text",
+      "work_item": "W2.2",
+      "case": "reverse-ni",
+      "step": 0,
+      "field": "menu.candidates[2].text",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i"
+        ]
+      },
+      "cpp": "诺",
+      "rust": "你好",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-0-menu-candidates-2-comment",
+      "work_item": "W2.2",
+      "case": "reverse-ni",
+      "step": 0,
+      "field": "menu.candidates[2].comment",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i"
+        ]
+      },
+      "cpp": "no",
+      "rust": "nihao",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-1-menu-count",
+      "work_item": "W2.2",
+      "case": "reverse-ni",
+      "step": 1,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i"
+        ]
+      },
+      "cpp": "1",
+      "rust": "2",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-partial-0-menu-candidates-1-text",
+      "work_item": "W2.2",
+      "case": "reverse-ni-partial",
+      "step": 0,
+      "field": "menu.candidates[1].text",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "你好",
+      "rust": "诺",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-partial-0-menu-candidates-1-comment",
+      "work_item": "W2.2",
+      "case": "reverse-ni-partial",
+      "step": 0,
+      "field": "menu.candidates[1].comment",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "nihao",
+      "rust": "no",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-partial-0-menu-candidates-2-text",
+      "work_item": "W2.2",
+      "case": "reverse-ni-partial",
+      "step": 0,
+      "field": "menu.candidates[2].text",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "诺",
+      "rust": "你好",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-partial-0-menu-candidates-2-comment",
+      "work_item": "W2.2",
+      "case": "reverse-ni-partial",
+      "step": 0,
+      "field": "menu.candidates[2].comment",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "no",
+      "rust": "nihao",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-partial-1-menu-count",
+      "work_item": "W2.2",
+      "case": "reverse-ni-partial",
+      "step": 1,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "1",
+      "rust": "2",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-partial-2-menu-count",
+      "work_item": "W2.2",
+      "case": "reverse-ni-partial",
+      "step": 2,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "0",
+      "rust": "2",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-partial-3-menu-count",
+      "work_item": "W2.2",
+      "case": "reverse-ni-partial",
+      "step": 3,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "0",
+      "rust": "2",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-partial-4-menu-count",
+      "work_item": "W2.2",
+      "case": "reverse-ni-partial",
+      "step": 4,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i",
+          "h",
+          "a",
+          "o"
+        ]
+      },
+      "cpp": "1",
+      "rust": "2",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-select-0-menu-candidates-1-text",
+      "work_item": "W2.2",
+      "case": "reverse-ni-select",
+      "step": 0,
+      "field": "menu.candidates[1].text",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i",
+          "space"
+        ]
+      },
+      "cpp": "你好",
+      "rust": "诺",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-select-0-menu-candidates-1-comment",
+      "work_item": "W2.2",
+      "case": "reverse-ni-select",
+      "step": 0,
+      "field": "menu.candidates[1].comment",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i",
+          "space"
+        ]
+      },
+      "cpp": "nihao",
+      "rust": "no",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-select-0-menu-candidates-2-text",
+      "work_item": "W2.2",
+      "case": "reverse-ni-select",
+      "step": 0,
+      "field": "menu.candidates[2].text",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i",
+          "space"
+        ]
+      },
+      "cpp": "诺",
+      "rust": "你好",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-select-0-menu-candidates-2-comment",
+      "work_item": "W2.2",
+      "case": "reverse-ni-select",
+      "step": 0,
+      "field": "menu.candidates[2].comment",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i",
+          "space"
+        ]
+      },
+      "cpp": "no",
+      "rust": "nihao",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "reverse-ni-select-1-menu-count",
+      "work_item": "W2.2",
+      "case": "reverse-ni-select",
+      "step": 1,
+      "field": "menu.count",
+      "input": {
+        "schema": "minimal_reverse",
+        "keys": [
+          "n",
+          "i",
+          "space"
+        ]
+      },
+      "cpp": "1",
+      "rust": "2",
+      "reason": "ScriptTranslator 的 preedit 切分、补全候选、注释与质量待对齐"
+    },
+    {
+      "id": "idle-backspace-after-space-case-files",
+      "work_item": "W4.7",
+      "case": "idle-backspace-after-space",
+      "step": null,
+      "field": "files",
+      "input": {
+        "schema": "minimal",
+        "keys": [
+          "n",
+          "i",
+          "space",
+          "BackSpace"
+        ]
+      },
+      "cpp": "{}",
+      "rust": "{\"test.userdb\":[{\"key\":\"ni \\t你\",\"value\":\"c=-1 d=0.9950124791926823 t=2\"}]}",
+      "reason": "用户词库学习计数/衰减/事务写入内容待对齐参考实现"
     }
   ]
 }

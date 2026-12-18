@@ -103,10 +103,19 @@ fn parse_switch_style(value: &ConfigItem) -> AsciiSwitchStyle {
     }
 }
 
+/// `ascii_composer/bindings` 的上屏动作（同 C++ `AsciiComposer::CommitRawInput*`）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum RawInputAction {
+    CommitRawInput,
+    CommitRawInputWithSpace,
+}
+
 /// `ascii_composer`：CapsLock / switch_key / 临时西文态。
 pub struct AsciiComposer {
     loaded: bool,
     switch_key: BTreeMap<u32, AsciiSwitchStyle>,
+    /// `ascii_composer/bindings` 键位表（同 C++ `KeyBindingProcessor` 的 keymap）。
+    bindings: BTreeMap<KeyEvent, RawInputAction>,
     caps_lock_style: AsciiSwitchStyle,
     good_old_caps_lock: bool,
     inline_uppercase: bool,
@@ -117,6 +126,11 @@ pub struct AsciiComposer {
     cached_input: String,
     cached_raw_keys: String,
     is_inline_ascii: bool,
+    /// 上一次 ASCII 模式切换是不是 CapsLock 干的（同 C++ `toggle_with_caps_`）。
+    ///
+    /// `good_old_caps_lock` 下，如果用户是用 Shift 之类别的键切到西文的，
+    /// CapsLock 不应该再把它切回去。
+    toggle_with_caps: bool,
 }
 
 impl Default for AsciiComposer {
@@ -124,6 +138,7 @@ impl Default for AsciiComposer {
         Self {
             loaded: false,
             switch_key: BTreeMap::new(),
+            bindings: BTreeMap::new(),
             caps_lock_style: AsciiSwitchStyle::Noop,
             good_old_caps_lock: false,
             inline_uppercase: false,
@@ -134,6 +149,7 @@ impl Default for AsciiComposer {
             cached_input: String::new(),
             cached_raw_keys: String::new(),
             is_inline_ascii: false,
+            toggle_with_caps: false,
         }
     }
 }
@@ -173,6 +189,32 @@ impl AsciiComposer {
                 style => style,
             };
         }
+        // 同 C++ `AsciiComposer::LoadConfig`：`ascii_composer/bindings` 定义
+        // 上屏动作绑定；`noop` 解除既有绑定（C++ `Keymap::Bind` 的 erase 分支），
+        // 非法动作/按键跳过。方案配置已由预设回落合并，无需再查预设。
+        if let Some(map) = config.get_map("ascii_composer/bindings") {
+            for (name, value) in map.iter() {
+                let action = match value.as_value().map(|value| value.to_string_value()) {
+                    Some(style) => match style.as_str() {
+                        "commit_raw_input" => Some(RawInputAction::CommitRawInput),
+                        "commit_raw_input_with_space" => {
+                            Some(RawInputAction::CommitRawInputWithSpace)
+                        }
+                        "noop" => None,
+                        _ => continue,
+                    },
+                    None => continue,
+                };
+                let mut key = KeyEvent::default();
+                if !key.parse(name) {
+                    continue;
+                }
+                match action {
+                    Some(action) => self.bindings.insert(key, action),
+                    None => self.bindings.remove(&key),
+                };
+            }
+        }
     }
 
     fn toggle_with_key(&mut self, context: &mut Context, keycode: u32) -> bool {
@@ -192,6 +234,8 @@ impl AsciiComposer {
             return false;
         }
         self.switch_ascii_mode(context, new_mode, style);
+        // 同 C++ `ToggleAsciiModeWithKey`：记录这次切换是不是 CapsLock 干的。
+        self.toggle_with_caps = keycode == XK_CAPS_LOCK;
         true
     }
 
@@ -201,7 +245,10 @@ impl AsciiComposer {
         ascii_mode: bool,
         style: AsciiSwitchStyle,
     ) {
-        if context.input().is_empty() {
+        // 同 C++ `AsciiComposer::SwitchAsciiMode`：不在组合中时只切换选项，
+        // 不走清空/上屏那套（判据是 `!IsComposing()`，不是「输入串为空」——
+        // 已确认段还在时组合同样算存在）。
+        if !context.is_composing() {
             if !ascii_mode {
                 self.is_inline_ascii = false;
                 self.cached_input.clear();
@@ -226,12 +273,13 @@ impl AsciiComposer {
                 } else {
                     self.raw_keys.clone()
                 };
-                context.request_commit(text, "raw");
+                // 同 C++ `SwitchAsciiMode` 的 `engine_->CommitText`：静默口径。
+                context.request_commit_silent(text);
                 self.raw_keys.clear();
             }
             AsciiSwitchStyle::Clear | AsciiSwitchStyle::Set | AsciiSwitchStyle::Unset => {
-                context.set_input("");
-                context.clear_menu();
+                // 同 C++ `SwitchAsciiMode` 的 `ctx->Clear()`：输入与组合一起清。
+                context.clear();
                 self.raw_keys.clear();
             }
             AsciiSwitchStyle::Noop => {}
@@ -255,7 +303,8 @@ impl AsciiComposer {
             context.set_input(&cached);
         } else {
             let input = context.input().to_string();
-            context.request_commit(input, "raw");
+            // 同 C++ `TransitInlineAscii` 已修改分支的 `engine_->CommitText`。
+            context.request_commit_silent(input);
             context.set_input("");
             self.raw_keys.clear();
         }
@@ -278,7 +327,9 @@ impl AsciiComposer {
 
     fn commit_and_reset(&mut self, context: &mut Context, text: String) {
         self.is_inline_ascii = false;
-        context.request_commit(text, "raw");
+        // 同 C++ `CommitAndReset` 的 `engine_->CommitText`：静默口径，
+        // 随后的 `set_input("")`（`ctx->Clear()`）只发 update。
+        context.request_commit_silent(text);
         context.set_input("");
         self.raw_keys.clear();
         self.cached_input.clear();
@@ -295,13 +346,20 @@ impl AsciiComposer {
             if key.release() {
                 return ProcessResult::Rejected;
             }
+            // 同 C++ `AsciiComposer::ProcessCapsLock`：按下时清掉修饰键待判定。
             self.modifier_pressed = None;
-            if self.good_old_caps_lock && context.get_option("ascii_mode") {
+            // 暂时禁用「CapsLock 当大写键」的行为：用户可能已经用别的键
+            // （如 Shift）切到西文，此时 CapsLock 不该把它切回去。
+            if self.good_old_caps_lock && !self.toggle_with_caps && context.get_option("ascii_mode")
+            {
                 return ProcessResult::Rejected;
             }
-            let ascii_mode = context.get_option("ascii_mode");
+            // librime 约定收到的是切换**前**的 CapsLock 状态（宿主会先把
+            // 锁定位异或掉再送进来），因此新模式取 `!caps` 而不是翻转。
+            self.toggle_with_caps = !key.caps();
             let style = self.caps_lock_style;
-            self.switch_ascii_mode(context, !ascii_mode, style);
+            self.switch_ascii_mode(context, !key.caps(), style);
+            // `good_old_caps_lock` 时让按键透传，系统照常切 CapsLock 灯。
             return if self.good_old_caps_lock {
                 ProcessResult::Rejected
             } else {
@@ -322,7 +380,8 @@ impl AsciiComposer {
                 } else {
                     ch.to_ascii_lowercase()
                 };
-                context.request_commit(ch.to_string(), "raw");
+                // 同 C++ `ProcessCapsLock` 大写键直出的 `engine_->CommitText`。
+                context.request_commit_silent(ch.to_string());
                 return ProcessResult::Accepted;
             }
             return ProcessResult::Rejected;
@@ -369,16 +428,15 @@ impl Processor for AsciiComposer {
         }
 
         // 3. CapsLock。
-        if self.caps_lock_style != AsciiSwitchStyle::Noop || self.good_old_caps_lock {
+        //    同 C++ `AsciiComposer::ProcessKeyEvent` 第 3 步：只有配置了
+        //    `Caps_Lock` 切换样式（`caps_lock_switch_style_ != Noop`）才处理
+        //    CapsLock。没有配置时 CapsLock 不被消费，落到 `unhandled_key`，
+        //    由系统自己切换 CapsLock 状态。
+        if self.caps_lock_style != AsciiSwitchStyle::Noop {
             let result = self.process_caps_lock(key, context);
             if result != ProcessResult::Noop {
                 return result;
             }
-        } else if ch == XK_CAPS_LOCK {
-            // 未配置 switch_key 时保持旧行为：CapsLock 直接翻转 ascii_mode。
-            let ascii_mode = context.get_option("ascii_mode");
-            context.set_option("ascii_mode", !ascii_mode);
-            return ProcessResult::Accepted;
         }
 
         // 4. 独立修饰键按下：记录待判定状态。
@@ -399,7 +457,27 @@ impl Processor for AsciiComposer {
         self.modifier_pressed = None;
         self.toggle_deadline = None;
 
-        // 5. Ctrl/Alt/Super 快捷组合放行。
+        // 5. 自定义按键绑定（同 C++ `KeyBindingProcessor::ProcessKeyEvent`，
+        //    无 fallback）：精确匹配 keycode+modifier；动作无东西可上屏时
+        //    （账本空且不在组合中）返回 false，按键继续下落。
+        if let Some(action) = self.bindings.get(key).copied()
+            && !(self.raw_keys.is_empty() && !context.is_composing())
+        {
+            let text = if self.raw_keys.is_empty() {
+                context.input().to_string()
+            } else {
+                self.raw_keys.clone()
+            };
+            let text = if action == RawInputAction::CommitRawInputWithSpace {
+                format!("{text} ")
+            } else {
+                text
+            };
+            self.commit_and_reset(context, text);
+            return ProcessResult::Accepted;
+        }
+
+        // 未被 bindings 截留的常规快捷键（Ctrl / Alt / Super）放行给操作系统。
         if key.ctrl() || key.alt() || key.super_key() {
             return ProcessResult::Noop;
         }
@@ -407,7 +485,7 @@ impl Processor for AsciiComposer {
         let ascii_mode = context.get_option("ascii_mode");
 
         // 6. 小键盘数字：临时西文态直接回显。
-        if self.inline_keypad && !context.input().is_empty() && is_keypad_digit(ch) {
+        if self.inline_keypad && context.is_composing() && is_keypad_digit(ch) {
             let digit = keypad_char(ch);
             if !ascii_mode {
                 self.enter_inline_ascii_with_char(context, digit);
@@ -419,7 +497,7 @@ impl Processor for AsciiComposer {
         }
 
         // 7. 临时西文态结算：空格/回车上屏并回到中文。
-        if ascii_mode && !context.input().is_empty() {
+        if ascii_mode && context.is_composing() {
             if ch == 0x20 && key.modifier() == 0 {
                 let text = format!("{} ", context.input());
                 self.commit_and_reset(context, text);
@@ -436,7 +514,7 @@ impl Processor for AsciiComposer {
         // 账本清理：不在输入中（刚上过屏）且末位不是字母（例如刚落过一个空格），
         // 说明上一次输入已经结算，账本要清空——否则每次上屏前的编码都会攒下来，
         // 下次 Shift 上屏时一起带出来。
-        if context.input().is_empty()
+        if !context.is_composing()
             && !self.raw_keys.is_empty()
             && self
                 .raw_keys
@@ -464,7 +542,7 @@ impl Processor for AsciiComposer {
         }
 
         // 9. 纯西文态且无输入：交还系统。
-        if ascii_mode && context.input().is_empty() {
+        if ascii_mode && !context.is_composing() {
             return ProcessResult::Rejected;
         }
 
@@ -546,6 +624,8 @@ impl Processor for Speller {
             return ProcessResult::Noop;
         }
         context.push_input(&ch.to_string());
+        // 同 C++ `Speller::AddToInput`：编辑输入前标记之前的选中段。
+        context.begin_editing();
         ProcessResult::Accepted
     }
 }
@@ -621,14 +701,16 @@ impl Processor for Navigator {
         let vertical = context.get_option("_vertical");
         let code = key.keycode();
         if key.ctrl() {
-            // Navigator: Ctrl+Left/Right 按音节移动光标。
+            // Navigator: Ctrl+Left/Right 按音节移动光标（同 C++ `BeginMove` 先标记编辑）。
             if code == XK_LEFT {
+                context.begin_editing();
                 let caret = context.caret_pos();
                 let target = previous_syllable_start(context, caret);
                 context.set_caret_pos(target);
                 return ProcessResult::Accepted;
             }
             if code == XK_RIGHT {
+                context.begin_editing();
                 let caret = context.caret_pos();
                 let target = next_syllable_end(context, caret);
                 context.set_caret_pos(target);
@@ -661,10 +743,12 @@ impl Processor for Navigator {
                 ProcessResult::Accepted
             }
             XK_HOME => {
+                context.begin_editing();
                 context.set_caret_pos(0);
                 ProcessResult::Accepted
             }
             XK_END => {
+                context.begin_editing();
                 let end = context.input().len();
                 context.set_caret_pos(end);
                 ProcessResult::Accepted
@@ -690,6 +774,27 @@ fn next_syllable_end(context: &Context, caret: usize) -> usize {
     } else {
         spans.next_stop(caret)
     }
+}
+
+/// 同 C++ `pop_input_by_syllable`：当前选中候选是真实 Phrase 时，
+/// 按它的音节 spans 回删到上一个切分点。
+fn pop_input_by_syllable(context: &mut Context) -> bool {
+    let caret = context.caret_pos();
+    if caret == 0 {
+        return false;
+    }
+    let Some(candidate) = context.get_selected_candidate() else {
+        return false;
+    };
+    let Some(spans) = engine::candidate::phrase_spans(Some(&candidate)) else {
+        return false;
+    };
+    let stop = spans.previous_stop(caret);
+    if stop != caret {
+        context.pop_input(caret - stop);
+        return true;
+    }
+    false
 }
 
 /// `editor` 的动作（express_editor / fluid_editor 共用）。
@@ -885,21 +990,36 @@ impl ExpressEditor {
                 context.request_commit(input, "raw");
                 ProcessResult::Accepted
             }
-            EditorAction::RevertLastEdit | EditorAction::BackToPreviousInput => {
-                if context.pop_input(1) {
+            EditorAction::RevertLastEdit => {
+                // 同 C++ `Editor::RevertLastEdit`：优先重开上一次选择；
+                // 否则回删一个字符并重开上一段。
+                if context.reopen_previous_selection() {
+                    ProcessResult::Accepted
+                } else if context.pop_input(1) {
+                    context.reopen_previous_segment();
+                    ProcessResult::Accepted
+                } else {
+                    ProcessResult::Noop
+                }
+            }
+            EditorAction::BackToPreviousInput => {
+                // 同 C++ `Editor::BackToPreviousInput`。
+                if context.reopen_previous_segment()
+                    || context.reopen_previous_selection()
+                    || context.pop_input(1)
+                {
                     ProcessResult::Accepted
                 } else {
                     ProcessResult::Noop
                 }
             }
             EditorAction::BackToPreviousSyllable => {
-                let caret = context.caret_pos();
-                let start = previous_syllable_start(context, caret);
-                if start == caret {
-                    return ProcessResult::Noop;
+                if context.reopen_previous_selection() {
+                    return ProcessResult::Accepted;
                 }
-                context.set_caret_pos(start);
-                if context.delete_input(caret - start) {
+                let popped = pop_input_by_syllable(context) || context.pop_input(1);
+                if popped {
+                    context.reopen_previous_segment();
                     ProcessResult::Accepted
                 } else {
                     ProcessResult::Noop
@@ -912,14 +1032,33 @@ impl ExpressEditor {
                     ProcessResult::Noop
                 }
             }
-            EditorAction::DeleteCandidate | EditorAction::ToggleSelection | EditorAction::Noop => {
-                ProcessResult::Noop
+            EditorAction::DeleteCandidate => {
+                if context.delete_current_selection() {
+                    ProcessResult::Accepted
+                } else {
+                    ProcessResult::Noop
+                }
             }
+            EditorAction::ToggleSelection => {
+                if !context.reopen_previous_segment() {
+                    if context.menu().is_some() {
+                        let index = context.highlighted_index();
+                        let _ = context.select_menu_candidate(index);
+                    } else {
+                        context.request_confirm_selection();
+                    }
+                }
+                ProcessResult::Accepted
+            }
+            EditorAction::Noop => ProcessResult::Noop,
             EditorAction::CancelComposition => {
-                if context.input().is_empty() && context.menu().is_none() {
+                if !context.is_composing() && context.menu().is_none() {
                     return ProcessResult::Noop;
                 }
-                context.set_input("");
+                // 同 C++ `Editor::CancelComposition`：有旧段先退回到旧段起点，否则清空。
+                if !context.clear_previous_segment() {
+                    context.clear();
+                }
                 context.clear_menu();
                 ProcessResult::Accepted
             }

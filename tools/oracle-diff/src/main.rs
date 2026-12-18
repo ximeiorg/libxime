@@ -556,11 +556,13 @@ fn capture_step(session: &mut api::Session, status: &api::XimeStatus, commit: &s
     if std::env::var_os("XIME_DIFF_DEBUG").is_some() {
         let ctx = session.engine().context();
         eprintln!(
-            "[capture] input={:?} segments={} has_menu={} menu_candidates={}",
+            "[capture] input={:?} segments={} has_menu={} menu_candidates={} session_history={} ctx_history={}",
             ctx.input(),
             ctx.composition().segments().len(),
             ctx.has_menu(),
             ctx.menu().map(|m| m.candidate_count()).unwrap_or(0),
+            session.commit_history().len(),
+            ctx.commit_history().len(),
         );
     }
     let xctx = session.get_context();

@@ -97,6 +97,15 @@ impl LuaRuntime {
         let _ = self.eval(&format!("__xime_engine_spans = {{{list}}}"));
     }
 
+    /// 把最新输入同步进已建 Lua env 的 context（同 `__xime_update_context`）。
+    ///
+    /// 通知（update/select/delete 等）之前必须先同步，否则 Lua 侧看到的
+    /// `ctx.input` 与组合仍是上一轮的状态。
+    pub fn update_context(&self, input: &str) {
+        let script = format!("return __xime_update_last_context({})", lua_string(input));
+        let _ = self.eval(&script);
+    }
+
     pub fn set_user_db_path(&self, path: impl Into<std::path::PathBuf>) {
         let id = self.dictionary_id.load(Ordering::Relaxed);
         if id != 0
@@ -227,6 +236,19 @@ impl LuaRuntime {
             "return __xime_fire_option({})",
             lua_string(option)
         ));
+    }
+
+    /// 同 C++ `Context::property_update_notifier`：属性变更通知。
+    pub fn fire_property(&self, name: &str) {
+        let _ = self.eval(&format!(
+            "return __xime_fire_property({})",
+            lua_string(name)
+        ));
+    }
+
+    /// 同 C++ `Context::delete_notifier`：删除候选通知。
+    pub fn fire_delete(&self) {
+        let _ = self.eval("return __xime_fire_delete()");
     }
 
     /// Run a `lua_filter` module: call `func(translation, env)` in a

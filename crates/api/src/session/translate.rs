@@ -76,106 +76,18 @@ impl Session {
             .min()
             .unwrap_or(1)
             .max(1);
-        let mut word_graph = engine::poet::WordGraph::new();
-        for start in 0..input.len() {
-            if !graph.vertices.contains_key(&start) {
-                continue;
-            }
-            for dictionary in &self.dictionaries {
-                let Some(buckets) = dictionary.lookup(&graph, start, None) else {
-                    continue;
-                };
-                for (end, entries) in buckets {
-                    if end <= start as i32 {
-                        continue;
-                    }
-                    let target = word_graph
-                        .entry(start as i32)
-                        .or_default()
-                        .entry(end)
-                        .or_default();
-                    for entry in entries.into_iter().take(max_homophones) {
-                        let phrase_entry = engine::candidate::PhraseEntry::from(&entry);
-                        target.push(phrase_entry);
-                    }
-                }
-            }
-        }
-        let poet = engine::poet::Poet::new();
-        // 与参考实现一致：造句时排除「一条词覆盖整句」。
-        let sentence = poet.make_sentence_with_options(
-            &word_graph,
-            input.len(),
+        let rules = dict::translator::parse_format_list(config, "translator/preedit_format");
+        dict::translator::make_sentence_candidate(
+            self.dictionaries.first()?,
+            input,
+            &graph,
             self.grammar
                 .as_ref()
-                .map(|grammar| grammar as &dyn engine::poet::Grammar),
-            true,
-        )?;
-        // `Poet::MakeSentence` 默认 `exclude_single_word`：单字不生成句候选。
-        if sentence.word_lengths.len() <= 1 {
-            return None;
-        }
-        if sentence.text.is_empty() {
-            return None;
-        }
-        let preedit = self.sentence_preedit(input, &graph, &sentence.word_lengths);
-        let mut candidate = engine::candidate::SentenceCandidate::new();
-        let mut end = 0usize;
-        for (component, length) in sentence.components.iter().zip(&sentence.word_lengths) {
-            end += *length;
-            candidate.extend(component.clone(), end, sentence.weight);
-        }
-        candidate.set_quality(0.0);
-        candidate.set_preedit(preedit);
-        candidate.set_syllabifier(std::sync::Arc::new(
-            engine::candidate::GraphSyllabifier::new(graph, 0),
-        ));
-        Some(candidate)
-    }
-
-    /// 同 C++ `GetPreeditString`：沿图路径切音节切片，音节间补分隔符。
-    fn sentence_preedit(
-        &self,
-        input: &str,
-        graph: &engine::syllable::SyllableGraph,
-        lengths: &[usize],
-    ) -> String {
-        let delimiters = self
-            .engine
-            .schema()
-            .config()
-            .get_string("speller/delimiter")
-            .unwrap_or_default();
-        let delimiter = delimiters.chars().next().unwrap_or(' ');
-        let rules = dict::translator::parse_format_list(
-            self.engine.schema().config(),
-            "translator/preedit_format",
-        );
-        let mut out = String::new();
-        let mut pos = 0usize;
-        for &len in lengths {
-            let span_end = (pos + len).min(input.len());
-            while pos < span_end {
-                let Some(edges) = graph.edges.get(&pos) else {
-                    break;
-                };
-                let Some((next, _)) = edges.iter().rev().find(|&(end, _)| *end <= span_end) else {
-                    break;
-                };
-                if !out.is_empty()
-                    && !out
-                        .chars()
-                        .last()
-                        .is_some_and(|last| delimiters.contains(last))
-                {
-                    out.push(delimiter);
-                }
-                out.push_str(&input[pos..*next]);
-                pos = *next;
-            }
-            pos = span_end;
-        }
-        dict::translator::apply_format(&rules, &out)
+                .map(|grammar| &**grammar as &dyn engine::poet::Grammar),
+            max_homophones,
+            &rules,
+            &delimiters,
+        )
     }
 
     /// 造句时附带的前缀词条：编码是输入的真前缀，按从长到短排列。
@@ -254,6 +166,36 @@ impl Session {
         for runtime in &self.lua_runtimes {
             if let Ok(runtime) = runtime.lock() {
                 runtime.fire_select();
+            }
+        }
+    }
+
+    /// 同 C++ `Context::update_notifier`：上下文更新时通知 Lua。
+    pub(crate) fn run_lua_update(&mut self) {
+        let input = self.engine.context().input().to_string();
+        for runtime in &self.lua_runtimes {
+            if let Ok(runtime) = runtime.lock() {
+                // 通知前先同步 ctx，否则 Lua 看到的仍是上一轮输入。
+                runtime.update_context(&input);
+                runtime.fire_update();
+            }
+        }
+    }
+
+    /// 同 C++ `Context::delete_notifier`：删除候选时通知 Lua。
+    pub(crate) fn run_lua_delete(&mut self) {
+        for runtime in &self.lua_runtimes {
+            if let Ok(runtime) = runtime.lock() {
+                runtime.fire_delete();
+            }
+        }
+    }
+
+    /// 同 C++ `Context::property_update_notifier`：属性变更时通知 Lua。
+    pub(crate) fn run_lua_property(&mut self, name: &str) {
+        for runtime in &self.lua_runtimes {
+            if let Ok(runtime) = runtime.lock() {
+                runtime.fire_property(name);
             }
         }
     }
@@ -551,6 +493,8 @@ impl Session {
     }
 
     pub fn attach_user_dict(&mut self, user_dict: dict::user_dictionary::UserDictionary) {
+        // 引擎脚本翻译器经共享资源读同一份用户库（clone 共享内存状态）。
+        self.resources.set_user_dict(&user_dict);
         self.user_dict = Some(user_dict);
         self.user_db_path = None;
         self.user_db = None;
@@ -561,6 +505,7 @@ impl Session {
         user_dict: dict::user_dictionary::UserDictionary,
         path: std::path::PathBuf,
     ) {
+        self.resources.set_user_dict(&user_dict);
         self.user_dict = Some(user_dict);
         self.user_db_path = Some(path);
     }
@@ -570,13 +515,17 @@ impl Session {
     }
 
     pub fn set_correction_enabled(&mut self, enabled: bool) {
-        if let Some(correction) = &mut self.correction {
+        if let Some(correction) = &self.correction
+            && let Ok(mut correction) = correction.lock()
+        {
             correction.set_enabled(enabled);
         }
     }
 
     pub fn set_correction_channel_params(&mut self, sigma_x: f32, sigma_y: f32) {
-        if let Some(correction) = &mut self.correction {
+        if let Some(correction) = &self.correction
+            && let Ok(mut correction) = correction.lock()
+        {
             correction.set_channel_params(sigma_x, sigma_y);
         }
     }

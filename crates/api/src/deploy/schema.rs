@@ -58,10 +58,28 @@ impl XimeApi {
             session.engine.context_mut().clear_unhandled_key_notifier();
             session.switch_schema(schema_id);
             session.schema_list = schema_list.clone();
-            // 切换 schema 会重建 Engine/Context，选项回到默认关闭；
-            // `_auto_commit` 在 `apply_schema` 按编辑器组件装配结果重新写入。
-            session.engine.context_mut().clear_options();
-            session.option_state.clear();
+            // `schema_list_translator` 组件按当前方案 id 打 ✓，切方案时回写。
+            if let Ok(mut current) = session.schema_list_current.lock() {
+                *current = schema_id.to_string();
+            }
+            // 同 C++ `ConcreteEngine::ApplySchema`：`context_->Clear()` 清空
+            // 输入与组合（并发一次 update 通知），随后 `ClearTransientOptions()`
+            // 只清 `_` 前缀的临时选项——普通选项（如 `ascii_mode`）跨方案保留，
+            // 再由 `InitializeOptions` 按 `switches[].reset` 回写并逐条发通知。
+            session.engine.context_mut().clear();
+            session.engine.context_mut().clear_transient_options();
+            session
+                .option_state
+                .retain(|name, _| !name.starts_with('_'));
+            // 会话侧影子状态同步归零：候选菜单、页码、音节跨度与预测链都属
+            // 于上一个方案（参考实现里这些由新组件实例接管）。
+            session.page_no = 0;
+            session.syllable_spans.clear();
+            session.engine.context_mut().set_syllable_spans(Vec::new());
+            session.prediction_iteration = 0;
+            if let Some(predictor) = &mut session.predictor {
+                predictor.clear();
+            }
             if let Some(config) = loaded {
                 let filters = config.get_list("engine/filters");
                 session.t9_filter = filters.is_some_and(|list| {
@@ -106,28 +124,6 @@ impl XimeApi {
                             .is_some_and(|name| name == "switch_translator")
                     })
                 });
-                session.echo_translator = translators.is_some_and(|list| {
-                    list.iter().any(|item| {
-                        item.as_value()
-                            .and_then(|value| value.as_str())
-                            .is_some_and(|name| name == "echo_translator")
-                    })
-                });
-                session.history_translator = translators
-                    .is_some_and(|list| {
-                        list.iter().any(|item| {
-                            item.as_value()
-                                .and_then(|value| value.as_str())
-                                .is_some_and(|name| name == "history_translator")
-                        })
-                    })
-                    .then(|| HistoryTranslatorConfig {
-                        input: config.get_string("history/input").unwrap_or_default(),
-                        size: config.get_int("history/size").unwrap_or(1).max(1) as usize,
-                        quality: config
-                            .get_double("history/initial_quality")
-                            .unwrap_or(1000.0),
-                    });
                 session.t9_date = translators
                     .is_some_and(|list| {
                         list.iter().any(|item| {
@@ -148,7 +144,7 @@ impl XimeApi {
                 }
                 // `reverse_lookup_translator` 与 `reverse_lookup_translator@ns`
                 // 都算，后者配置在 `ns/*` 下。
-                let reverse_namespaces: Vec<String> = session
+                let reverse_namespaces: Vec<(String, String)> = session
                     .engine
                     .schema()
                     .config()
@@ -158,10 +154,12 @@ impl XimeApi {
                             .filter_map(|item| {
                                 let name = item.as_value()?.as_str()?;
                                 if name == "reverse_lookup_translator" {
-                                    Some("reverse_lookup".to_string())
+                                    Some((name.to_string(), "reverse_lookup".to_string()))
                                 } else {
                                     name.strip_prefix("reverse_lookup_translator@")
-                                        .map(str::to_string)
+                                        .map(|namespace| {
+                                            (name.to_string(), namespace.to_string())
+                                        })
                                 }
                             })
                             .collect()
@@ -184,19 +182,43 @@ impl XimeApi {
                         })
                     });
                 // 切方案先清掉旧组件，避免上一个方案的反查器残留。
-                session.reverse_lookups.clear();
                 session.reverse_lookup_filter = None;
                 if let Some(dir) = data_dir.as_ref() {
-                    for namespace in &reverse_namespaces {
-                        if let Some(reverse) =
-                            gears::reverse_lookup::ReverseLookup::from_config_with_namespace(
-                                session.engine.schema().config(),
-                                dir,
-                                namespace,
-                            )
-                        {
-                            session.reverse_lookups.push(reverse);
+                    for (prescription, namespace) in &reverse_namespaces {
+                        // 先探测能否装配（词典/反查库缺失时不注册，避免空翻译器
+                        // 顶掉本该由其它翻译器提供的候选）。
+                        let probe = gears::reverse_lookup::ReverseLookup::from_config_with_namespace(
+                            session.engine.schema().config(),
+                            dir,
+                            namespace,
+                        );
+                        if probe.is_none() {
+                            continue;
                         }
+                        // W1.7：反查翻译器挂进引擎组件链（同 C++
+                        // `ReverseLookupTranslator` 是 Translator），逐段翻译
+                        // 时按段 tag 门控产出候选，不再由 Session 手工插入。
+                        let prescription = prescription.clone();
+                        let namespace = namespace.clone();
+                        let config = session.engine.schema().config().clone();
+                        let dir = dir.clone();
+                        session.engine.register_translator(
+                            prescription,
+                            std::sync::Arc::new(move || {
+                                let lookup =
+                                    gears::reverse_lookup::ReverseLookup::from_config_with_namespace(
+                                        &config, &dir, &namespace,
+                                    );
+                                match lookup {
+                                    Some(lookup) => Box::new(
+                                        gears::reverse_lookup::ReverseLookupTranslator::new(
+                                            lookup,
+                                        ),
+                                    ) as Box<dyn engine::translator::Translator>,
+                                    None => Box::new(engine::translator::EchoTranslator),
+                                }
+                            }),
+                        );
                     }
                     if let Some(name_space) = &reverse_filter {
                         session.reverse_lookup_filter =
@@ -273,7 +295,6 @@ impl XimeApi {
                     runtime.fini_all_components();
                 }
             }
-            session.lua_translators.clear();
             session.lua_filters.clear();
             session.lua_runtimes.clear();
             session.syllable_spans.clear();
@@ -477,6 +498,7 @@ impl XimeApi {
                         .collect();
                     let table_mode = session.table_translator;
                     let translator_config = session.engine.schema().config().clone();
+                    let resources = std::sync::Arc::clone(&session.resources);
                     let factory = std::sync::Arc::new(move || {
                         let opened = if table_mode {
                             dict::translator::ScriptTranslator::open_table_with_packs(
@@ -495,6 +517,7 @@ impl XimeApi {
                             }
                         };
                         translator.configure(&translator_config);
+                        translator.set_resources(std::sync::Arc::clone(&resources));
                         Box::new(translator) as Box<dyn engine::translator::Translator>
                     });
                     for name in translator_names {
@@ -534,6 +557,7 @@ impl XimeApi {
                     for (klass, table_mode) in ticket_klasses {
                         let namespace_config = session.engine.schema().config().clone();
                         let dir = dir.to_path_buf();
+                        let resources = std::sync::Arc::clone(&session.resources);
                         session.engine.register_translator_ticket(
                             klass,
                             std::sync::Arc::new(move |name_space: &str| {
@@ -585,10 +609,110 @@ impl XimeApi {
                                     }
                                 };
                                 translator.configure_with_namespace(&namespace_config, name_space);
+                                translator.set_resources(std::sync::Arc::clone(&resources));
                                 Box::new(translator) as Box<dyn engine::translator::Translator>
                             }),
                         );
                     }
+                }
+                // W1.7：方案列表/开关/日期快捷码翻译器挂进引擎组件链（同 C++
+                // 按 `engine/translators` 声明装配），不再由 Session 手工拼装。
+                if session.schema_list_translator {
+                    let schema_list = session.schema_list.clone();
+                    let current = std::sync::Arc::clone(&session.schema_list_current);
+                    session.engine.register_translator(
+                        "schema_list_translator",
+                        std::sync::Arc::new(move || {
+                            Box::new(
+                                super::super::session::translators::SchemaListTranslator::new(
+                                    schema_list.clone(),
+                                    std::sync::Arc::clone(&current),
+                                ),
+                            ) as Box<dyn engine::translator::Translator>
+                        }),
+                    );
+                }
+                if session.switch_translator {
+                    let schema_config = session.engine.schema().config().clone();
+                    session.engine.register_translator(
+                        "switch_translator",
+                        std::sync::Arc::new(move || {
+                            Box::new(super::super::session::translators::SwitchTranslator::new(
+                                schema_config.clone(),
+                            )) as Box<dyn engine::translator::Translator>
+                        }),
+                    );
+                }
+                if let Some(config) = session.t9_date.clone() {
+                    session.engine.register_translator(
+                        "t9_date_translator",
+                        std::sync::Arc::new(move || {
+                            Box::new(super::super::session::translators::T9DateTranslator::new(
+                                config.clone(),
+                            )) as Box<dyn engine::translator::Translator>
+                        }),
+                    );
+                }
+                // W1.7：echo/history 翻译器挂进引擎组件链（同 C++ gears 按
+                // `engine/translators` 声明装配），不再由 Session 手工拼装。
+                let translator_declarations: Vec<String> = session
+                    .engine
+                    .schema()
+                    .config()
+                    .get_list("engine/translators")
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|item| {
+                                item.as_value()
+                                    .and_then(|value| value.as_str())
+                                    .map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if translator_declarations
+                    .iter()
+                    .any(|name| name == "echo_translator")
+                {
+                    session.engine.register_translator(
+                        "echo_translator",
+                        std::sync::Arc::new(|| {
+                            Box::new(super::super::session::translators::EchoAdapter)
+                                as Box<dyn engine::translator::Translator>
+                        }),
+                    );
+                }
+                if let Some(name) = translator_declarations.iter().find_map(|name| {
+                    (name == "history_translator" || name.starts_with("history_translator@"))
+                        .then(|| name.clone())
+                }) {
+                    // C++ `Ticket`：裸名 → ticket namespace `translator` → 读
+                    // `history/*`；`history_translator@ns` → 读 `{ns}/*`。
+                    let prefix = name.rsplit_once('@').map_or("history", |(_, ns)| ns);
+                    let schema_config = session.engine.schema().config().clone();
+                    let history_config = HistoryTranslatorConfig {
+                        input: schema_config
+                            .get_string(&format!("{prefix}/input"))
+                            .unwrap_or_default(),
+                        size: schema_config
+                            .get_int(&format!("{prefix}/size"))
+                            .unwrap_or(1)
+                            .max(1) as usize,
+                        quality: schema_config
+                            .get_double(&format!("{prefix}/initial_quality"))
+                            .unwrap_or(1000.0),
+                        tag: schema_config
+                            .get_string(&format!("{prefix}/tag"))
+                            .unwrap_or_else(|| "abc".to_string()),
+                    };
+                    session.engine.register_translator(
+                        name,
+                        std::sync::Arc::new(move || {
+                            Box::new(super::super::session::translators::HistoryAdapter::new(
+                                history_config.clone(),
+                            )) as Box<dyn engine::translator::Translator>
+                        }),
+                    );
                 }
                 let lua_segmentors: Vec<String> = segmentor_names
                     .into_iter()
@@ -838,18 +962,28 @@ impl XimeApi {
                     .config()
                     .get_list("engine/translators")
                 {
-                    for item in translators.iter() {
-                        let Some(name) = item.as_value().and_then(|value| value.as_str()) else {
-                            continue;
-                        };
-                        let Some(module) = name.strip_prefix("lua_translator@") else {
-                            continue;
-                        };
+                    let lua_modules: Vec<(String, String)> = translators
+                        .iter()
+                        .filter_map(|item| {
+                            let name = item.as_value()?.as_str()?;
+                            let module = name.strip_prefix("lua_translator@")?;
+                            Some((name.to_string(), module.to_string()))
+                        })
+                        .collect();
+                    for (name, module) in lua_modules {
                         let runtime = ensure_runtime();
                         configure_runtime(&runtime);
-                        session
-                            .lua_translators
-                            .push(plugin_lua::LuaTranslator::new(runtime, module));
+                        // W1.7：`lua_translator@*module` 挂进引擎组件链（同 C++
+                        // 按 prescription 全名注册），不再由 Session 手工翻译。
+                        session.engine.register_translator(
+                            name.to_string(),
+                            std::sync::Arc::new(move || {
+                                Box::new(plugin_lua::LuaTranslator::new(
+                                    runtime.clone(),
+                                    module.clone(),
+                                )) as Box<dyn engine::translator::Translator>
+                            }),
+                        );
                     }
                 }
                 if let Some(runtime) = runtime {
@@ -873,6 +1007,12 @@ impl XimeApi {
                         .is_some_and(|name| name == "correction_translator" || name == "correction")
                 })
             {
+                // 声明的规范名（`correction_translator` 或 `correction`）即注册名。
+                let correction_name = translators
+                    .iter()
+                    .filter_map(|item| item.as_value().and_then(|value| value.as_str()))
+                    .find(|name| *name == "correction_translator" || *name == "correction")
+                    .map(str::to_string);
                 let table = artifact_path(dir, &format!("{dictionary}.table.bin"));
                 let prism = artifact_path(dir, &format!("{dictionary}.prism.bin"));
                 if let Ok(dict) = dict::dictionary::open_shared(&table, &prism) {
@@ -976,7 +1116,22 @@ impl XimeApi {
                         );
                         translator = translator.with_channel(channel);
                     }
-                    session.correction = Some(translator);
+                    // W1.7：纠错挂进引擎组件链；本体经 `Arc<Mutex<..>>` 由
+                    // Session 共享（宿主侧供 taps 与通道参数）。
+                    let correction =
+                        std::sync::Arc::new(std::sync::Mutex::new(translator));
+                    if let Some(correction_name) = correction_name {
+                        let shared = std::sync::Arc::clone(&correction);
+                        session.engine.register_translator(
+                            correction_name,
+                            std::sync::Arc::new(move || {
+                                Box::new(super::super::session::translators::CorrectionAdapter::new(
+                                    std::sync::Arc::clone(&shared),
+                                )) as Box<dyn engine::translator::Translator>
+                            }),
+                        );
+                    }
+                    session.correction = Some(correction);
                 }
             }
             let predictor_enabled = {
@@ -1029,10 +1184,12 @@ impl XimeApi {
             {
                 let path = dir.join(format!("{language}.gram"));
                 if let Ok(db) = GramDb::open(&path) {
-                    session.grammar = Some(Octagram::from_config(
+                    let grammar = std::sync::Arc::new(Octagram::from_config(
                         session.engine.schema().config(),
                         Some(db),
                     ));
+                    session.resources.set_grammar(grammar.clone());
+                    session.grammar = Some(grammar);
                 }
             }
             if let Some(user_dict) = user_dict {
