@@ -17,7 +17,7 @@ use engine::candidate::{
 use engine::poet::{Grammar, Poet, WordGraph};
 use engine::segmentation::Segmentation;
 use engine::spans::Spans;
-use engine::syllable::SyllableGraph;
+use engine::syllable::{SpellingType, SyllableGraph};
 use engine::translation::{DistinctTranslation, FifoTranslation, Translation};
 use engine::translator::Translator;
 use regex::Regex;
@@ -521,6 +521,7 @@ impl ScriptTranslator {
         if syllabifier.build_syllable_graph(input, &self.prism, &mut graph) == 0 {
             return Vec::new();
         }
+        retain_normal_spelling_edges(&mut graph);
         let graph = Arc::new(graph);
         let grammar = self
             .resources
@@ -851,6 +852,26 @@ fn consume_trailing_delimiters(mut pos: usize, input: &str, delimiters: &str) ->
         pos += ch.len_utf8();
     }
     pos
+}
+
+/// 词图只保留普通拼写边：每个匹配还要经精确匹配 + 普通拼写过滤，
+/// 缩写/简拼边不进图。
+pub fn retain_normal_spelling_edges(graph: &mut SyllableGraph) {
+    graph.edges.values_mut().for_each(|ends| {
+        ends.retain(|_, spellings| {
+            spellings
+                .values()
+                .any(|props| props.spelling_type <= SpellingType::NormalSpelling)
+        });
+    });
+    graph.edges.retain(|_, ends| !ends.is_empty());
+    // 码表查询走 indices，同口径过滤。
+    graph.indices.values_mut().for_each(|index| {
+        index.retain(|_, spellings| {
+            spellings.retain(|props| props.spelling_type <= SpellingType::NormalSpelling);
+            !spellings.is_empty()
+        });
+    });
 }
 
 impl Translator for ScriptTranslator {

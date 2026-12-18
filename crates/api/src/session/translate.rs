@@ -66,6 +66,7 @@ impl Session {
         if syllabifier.build_syllable_graph(input, prism, &mut graph) == 0 {
             return None;
         }
+        dict::translator::retain_normal_spelling_edges(&mut graph);
         let graph = std::sync::Arc::new(graph);
         let max_homophones = self
             .translators

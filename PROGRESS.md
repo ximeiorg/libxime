@@ -7,12 +7,12 @@
 
 ## 当前基线
 
-- Rust 基线：`dc95c6c`（+ plan.md 提交 `8d5703b`；本轮基于 `4a666b7`）
-- `cargo test --workspace --offline --no-fail-fast`（macOS）：**1019 passed / 0 failed / 17 ignored**（2026-12-18；基线 1001 + W1.5 filter_lifecycle_test 2 条 + W1.6 notification_lifecycle_test 3 条 + sentence_order_test 2 条 + W1.8 w1_8_regression_test 10 条 + 引擎级回归 1 条）
+- Rust 基线：`ded4000`（W1.7 increment 4 + 注释清理；indices 过滤与 golden 重生成未提交）
+- `cargo test --workspace --offline --no-fail-fast`（macOS）：**1023 passed / 0 failed / 17 ignored**（2026-12-18；基线 1019 + W1.7 increment 4 `dict/tests/table_sentence_test.rs` 4 条）
   - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 通过。
   - 修复基线的 2 个失败用例（`dict` `predictive_lookup` / `predictive_lookup_follows_prism_order`）：它们断言的是旧排序（同层按字母序），而 HEAD 已按 C++ `compare_head_entries` 改为「剩余码长度 → chunk 头权重降序 → 插入序」，同步改断言。
   - 跨平台测试补齐（W0.6）：`common` 日志的 fd/byte 用例按 `cfg(unix)` 隔离、`lua_runtime_test` 的 `package.path` 路径统一 `/`、`resource_resolver_test::resolve_path` 改用临时目录断言，Windows 全量测试不再有编译/运行失败。
-  - 合成差分：74 cases，0 未解释差异（142 条已登记，0 过期）；账本按本轮新差异重生成。W2.2 用户词/句候选相关条目已清零（仅 `min-learn-commit-again` 的 `files` 浮点格式留在 W4.7）；W1.4/W1.1 改动后 9 条 T9 过期差异消解；W1.8 新增 17 例（空闲 BackSpace / CapsLock / 方案切换 / `ascii_composer/bindings`）后 golden 与账本整体重生成，`reverse-ni*` 三例补齐用户库快照后差异自然消解（账本 -3 条）。
+  - 合成差分：80 cases，0 未解释差异（142 条已登记，0 过期）；W1.7 increment 4 新增 `minimal_table_over`/`minimal_table_off` 方案与 6 例（`table-sentence-*`、`table-learn`、`table-user-prefix`）后 golden 重生成。
 - 官方核心用例 216/216；T9 用例 348/348；JNI 70 符号；双 ABI Android 交叉编译通过
 - C++ 参考实现：`/Users/kingzcheung/StudioProjects/Xime/app/src/main/jni`
   - `librime` @ `829c13a5`（1.18.0 fork，bundled deps：marisa/opencc/leveldb/yaml-cpp/spdlog）
@@ -25,7 +25,7 @@
 | 包 | 状态 | 备注 |
 |---|---|---|
 | W0 差分测试与 oracle | ✅ 基础设施完成 | 829c13a5 全插件 host oracle、JSONL trace（含用户库写文件快照）、分层夹具/黄金 trace、严格已知差异账本、CI 分层；已知差异 1600 条已逐条登记，行为修复留给后续包 |
-| W1 Engine/Context/Session | ⚠️ 部分 | W1.1/W1.2/W1.3/W1.4/W1.5/W1.8 完成（Context 数据模型、Phrase/Sentence 结构化 entry/spans、Segment.spans、原生 Compose/CalculateSegmentation/TranslateSegments 生命周期、翻译流类型、原生选择语义、Filter 持久组件按段门控、ASCII 模式切换/方案切换/`ascii_composer/bindings` 对齐 C++）；W1.6 剩余「影子管线统一」并入 W1.7，W1.7 剩余 `Session::set_input` 的候选重排与影子提交迁移 |
+| W1 Engine/Context/Session | ⚠️ 部分 | W1.1–W1.5/W1.8 完成；W1.7 increment 1–4 完成（Session translators 迁引擎链、码表造句簇/前缀词条/uter 合并/影子路径恢复、词图普通拼写过滤）；剩余 increment 5 filters 迁引擎组件 + increment 6 影子提交/option_state 镜像 |
 | W2 Gears/Translator/Poet | ⚠️ 部分 | W2.1 Ticket 装配模型 + TranslatorOptions 按 namespace 读取完成；Script/Table/Poet 主路径在；BeamSearch 细节、各 processor 完整语义待差分 |
 | W3 Lua 兼容层 | ⚠️ 部分 | luna-core 4.0.3 纯 Rust VM（事实决策见 DECISIONS）；KeyEvent/通知器/Config/Memory 大量对象待补 |
 | W4 词典/算法/存储 | ⚠️ 部分 | 编译 checksum 已对齐 C++；Prism/Table 互读通过；Darts 零拷贝、用户词事务/恢复、LookupAll 多起点待补 |
@@ -79,10 +79,24 @@
 - [x] 差分：合成夹具新增 `bind`/`bind_noop` 方案与 6 例（`bind-commit-raw*`、`bind-idle-fallthrough`、`bind-after-commit`、`bind-noop-unbind-*`），probe 先以 6 例对齐 0 差异，golden 与账本重生成（74 cases / 141 条已登记 / 0 过期 / 0 未解释）
 - [x] 全量 1019 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git
 
+### 本轮（W1.7 increment 4 码表造句簇 + 注释清理，2026-12-18）
+
+- [x] **码表造句**：`translate_table` 重写为 `TableTranslator::Query` 口径——主翻译（`TableEntryTranslation`）→ `enable_sentence` 且主翻译空时 `make_table_sentence` 回退造句（带前缀词条）→ `sentence_over_completion` 且首候选 completion 时句插队（`SentenceOverTranslation`）→ 空翻译弃掉 + `DistinctTranslation` 收尾
+- [x] **前缀词条**：`prefix_entry_candidates` 双桶（码表/用户）按消费长度交错、同长用户词优先（`PreferUserPhrase`）；用户桶走 `UserDictionary::lookup_words`（无 pattern 门控）
+- [x] **用户词并入主翻译流**：`TableEntryTranslation` 用户侧（`fetch_user` eager + `prefer_user` 偏好推进）；Session 用户兜底/raw_sentence/prefix_entries 只在影子路径恢复（`engine_links` 空判据门控）
+- [x] **词图普通拼写过滤**：`retain_normal_spelling_edges`——`MakeSentence` 词图每匹配走 `LookupWords`（精确 + `type > kNormalSpelling` 过滤），缩写/简拼边不进图；Rust 音节图同步过滤 edges 与 indices（码表查询走 indices），修复 "shijien" 类悬尾借简拼边多出句候选；Session 影子 `sentence_candidate` 同用
+- [x] **user_dictionary comment 合成**：`lookup_words` 未完成条目 `~` + 剩余码
+- [x] 回归：`dict/tests/table_sentence_test.rs` 4 条（前缀词条形态 / 插队 / 对照 / 用户桶交错）
+- [x] 差分：合成夹具新增 `minimal_table_over`/`minimal_table_off` 方案与 6 例，probe 6 例先对齐 0 差，golden 重生成（80 cases / 142 条已登记 / 0 过期 / 0 未解释）
+- [x] **注释清理**：全项目注释去 C++/librime 引用（41 个 .rs 文件 288 处 + .py/.sh/.yml 少量；保留代码标识符/路径/数据键），`ded4000`
+- [x] 全量 1023 passed / 0 failed / 17 ignored；fmt/clippy 通过
+
 ### 下一步
 
-- [ ] W1.7：Session 剩余影子管线迁出（候选重排、影子提交、`option_state` 镜像）；W1.6 剩余随 W1.7 收口
-- [ ] 合成账本剩余簇：141 条（按账本 work_item 逐条修；W1.8 新增 1 条 W4.7 用户库事务差异）
+- [ ] W1.7 increment 5：filters 迁引擎组件（`reverse_lookup_filter`、`contextual_suggestions` 重排、charset/single_char filter、t9 单字提权、`lua_filters` 懒挂）
+- [ ] W1.7 increment 6：影子提交（`Session::set_input` 尾部 fallback 缓冲/`take_pending_commit`）+ `option_state` 镜像
+- [ ] 无 `engine` 段 schema 的 fill-in 分歧（C++ 空链透传 vs Rust 补标准链，D-010 延伸；probe2 nd-* 记录）
+- [ ] 合成账本剩余簇：142 条（按账本 work_item 逐条修）
 - [ ] W4.7 `UserDbValue::pack` 浮点格式（C++ `std::ostringstream` 默认 6 位有效数字 vs Rust 全精度）、用户库事务式写入与回滚、剩余用户库学习链路
 - [ ] t9_flush() 挂接（`tools/oracle-diff` 每键调 `t9_flush`，引擎侧无对应入口）；T9 空格/候选路径（W7.3/W7.9）
 - [ ] CI workflow 上线后复核 scheduled 真实词典任务与 PR 缓存命中
