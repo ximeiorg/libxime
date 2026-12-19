@@ -1,9 +1,14 @@
+pub(crate) enum UserDbOp {
+    Update(String, String),
+    Delete(String),
+}
+
 /// 用户词典的写线程：独占一个常开的 LevelDB，按投递顺序落盘。
 ///
 /// 主线程只做「取走脏词条 + 投递」，不等 I/O；LevelDB 是单线程实现，
 /// 合并会阻塞写调用，放到这里就不会卡按键。
 pub(crate) struct UserDbWriter {
-    queue: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    queue: std::sync::Arc<std::sync::Mutex<Vec<UserDbOp>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     handle: Option<std::thread::JoinHandle<dict::user_db::LevelDbUserDb>>,
 }
@@ -20,24 +25,38 @@ impl UserDbWriter {
         let worker_stop = std::sync::Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             loop {
-                let batch: Vec<(String, String)> = {
+                let batch: Vec<UserDbOp> = {
                     let mut queue = worker_queue.lock().expect("user db queue");
                     std::mem::take(&mut *queue)
                 };
-                for (key, value) in batch {
-                    db.update(&key, &value);
+                for op in batch {
+                    match op {
+                        UserDbOp::Update(key, value) => {
+                            db.update(&key, &value);
+                        }
+                        UserDbOp::Delete(key) => {
+                            db.erase(&key);
+                        }
+                    }
                 }
                 if worker_stop.load(std::sync::atomic::Ordering::SeqCst) {
                     // 收尾：把退出前又投递进来的写完再走。
-                    let rest: Vec<(String, String)> = {
+                    let rest: Vec<UserDbOp> = {
                         let mut queue = worker_queue.lock().expect("user db queue");
                         std::mem::take(&mut *queue)
                     };
                     if rest.is_empty() {
                         return db;
                     }
-                    for (key, value) in rest {
-                        db.update(&key, &value);
+                    for op in rest {
+                        match op {
+                            UserDbOp::Update(key, value) => {
+                                db.update(&key, &value);
+                            }
+                            UserDbOp::Delete(key) => {
+                                db.erase(&key);
+                            }
+                        }
                     }
                     return db;
                 }
@@ -56,7 +75,20 @@ impl UserDbWriter {
             return;
         }
         if let Ok(mut queue) = self.queue.lock() {
-            queue.extend(entries);
+            queue.extend(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| UserDbOp::Update(key, value)),
+            );
+        }
+    }
+
+    pub(crate) fn push_ops(&self, ops: Vec<UserDbOp>) {
+        if ops.is_empty() {
+            return;
+        }
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.extend(ops);
         }
     }
 

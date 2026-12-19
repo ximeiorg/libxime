@@ -151,6 +151,15 @@ impl Session {
             // 保持同一个相对位置，而不是每页都回到第一个。
             let target = self.engine.context().highlighted_index() + self.page_size;
             self.engine.context_mut().highlight(target);
+            if let Some(segment) = self
+                .engine
+                .context_mut()
+                .composition_mut()
+                .segments_mut()
+                .last_mut()
+            {
+                segment.tags.insert("paging".to_string());
+            }
             true
         } else {
             false
@@ -166,6 +175,15 @@ impl Session {
                 .highlighted_index()
                 .saturating_sub(self.page_size);
             self.engine.context_mut().highlight(target);
+            if let Some(segment) = self
+                .engine
+                .context_mut()
+                .composition_mut()
+                .segments_mut()
+                .last_mut()
+            {
+                segment.tags.insert("paging".to_string());
+            }
             true
         } else {
             false
@@ -244,7 +262,7 @@ impl Session {
 
     pub fn get_status(&self) -> XimeStatus {
         XimeStatus {
-            is_composing: !self.engine.context().input().is_empty(),
+            is_composing: self.engine.context().is_composing(),
             schema_id: self.schema_id.clone(),
             schema_name: self.schema_name.clone(),
         }

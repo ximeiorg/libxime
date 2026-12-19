@@ -7,12 +7,12 @@
 
 ## 当前基线
 
-- Rust 基线：`394db3f`（W1.7 increment 4 已提交；increment 5 filters 迁引擎组件 + increment 6 影子提交/option_state 收口未提交）
-- `cargo test --workspace --offline --no-fail-fast`（macOS）：**1030 passed / 0 failed / 17 ignored**（2026-12-18；increment 5 新增 charset/single_char/contextual 等测试 + increment 6 新增 `w1_7_increment6_test` 2 条）
+- Rust 基线：`7e9add6`（W1.7 increment 5 filters 迁引擎组件 + increment 6 影子提交/option_state 收口已提交；W2.1 max_sentences/cutoff 未提交）
+- `cargo test --workspace --offline --no-fail-fast`（macOS）：**1052 passed / 0 failed / 17 ignored**（2026-12-18；上列 + `dict::user_db` double 格式2条 + `Speller use_space`/`Context::highlight_silent`/`Speller expecting_an_initial`/Selector keypad/Navigator keypad 5条 + `algo::corrector` 多位置邻键替换/数字键邻键2条新单测）
   - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 通过。
   - 修复基线的 2 个失败用例（`dict` `predictive_lookup` / `predictive_lookup_follows_prism_order`）：它们断言的是旧排序（同层按字母序），而 HEAD 已按 C++ `compare_head_entries` 改为「剩余码长度 → chunk 头权重降序 → 插入序」，同步改断言。
   - 跨平台测试补齐（W0.6）：`common` 日志的 fd/byte 用例按 `cfg(unix)` 隔离、`lua_runtime_test` 的 `package.path` 路径统一 `/`、`resource_resolver_test::resolve_path` 改用临时目录断言，Windows 全量测试不再有编译/运行失败。
-  - 合成差分：93 cases，0 未解释差异（133 条已登记，0 过期）；increment 5 新增 charset/single_char/reverse_lookup_filter/contextual/table-charset 共 13 例并重生成 golden；increment 6 读取 Context 真实 `prediction` 选项后暴露并登记 10 条 W2.7 predictor 生命周期差异（122 → 133 条，旧 4 条过期登记消解）。
+  - 合成差分：191 cases，0 未解释差异（**36 条已登记**，0 过期；分布 W3.7 Lua 23 / W4.4 correction 5 / W7.6 T9 2 / W7.3 5 / W7.9 1）；W2 新增 `minimal_multi_sentence`、`minimal_table_compare`/`minimal_script_compare`、`minimal_table_homographs`、`minimal_history`/`minimal_echo`、`minimal_script_sentence_off`、`minimal_reverse_filter_ns`、`minimal_reverse_filter_multi`、`minimal_canonicalize`、`minimal_spelling_delimiter`、`minimal_script_exclude`、`minimal_predict_translator`、`minimal_predict_binder`、`minimal_has_menu_ascii_binder`、`minimal_binder_sequence`、`minimal_select_alt`、`minimal_editor_char_noop`、`minimal_fluid`、`minimal_fluid_core`、`minimal_fluid_hints`、`minimal_fluid_direct_char`、`minimal_fluid_toggle_f5`、`minimal_express_toggle_f5`、`minimal_express_raw_f5`、`minimal_express_script_f5`、`minimal_recognizer_space`、`minimal_recognizer_space_on`、`minimal_recognizer_tail`、`minimal_paging_binder`、`minimal_max_word_length`、`minimal_core_word_length`、`minimal_user_dict_off`、`minimal_script_no_completion`、`minimal_script_correction`、`minimal_speller_auto`、`minimal_auto_clear_auto`、`minimal_auto_clear_max_length`、`minimal_speller_auto_pattern`、`minimal_auto_clear_manual`、`minimal_speller_max_length_no_auto`、`minimal_speller_auto_prev`、`minimal_speller_use_space`、`minimal_punct_space`、`minimal_punct_pair_quote`、`minimal_punct_value`、`minimal_digit_separator`、`minimal_reverse_meta`、`minimal_reverse_completion_comment`、`minimal_cjk_minifier` 方案与 98 例全部 0 差；组合区 preedit 回退消解 6 条（133→127），reverse_lookup 查询/影子门控消解 38 条（127→89），句候选学习消解 4 条 files 登记（89→85），Predictor 生命周期消解 28 条 W2.7 登记（85→57），句候选 spelling_hints comment 消解 18 条 W7.6 旧登记（57→39），用户库 double 输出精度消解 1 条 W4.7 格式登记（39→38），Memory 事务回滚消解最后 1 条 W4.7 登记（38→37），golden 191 行。
 - 官方核心用例 216/216；T9 用例 348/348；JNI 70 符号；双 ABI Android 交叉编译通过
 - C++ 参考实现：`/Users/kingzcheung/StudioProjects/Xime/app/src/main/jni`
   - `librime` @ `829c13a5`（1.18.0 fork，bundled deps：marisa/opencc/leveldb/yaml-cpp/spdlog）
@@ -26,7 +26,7 @@
 |---|---|---|
 | W0 差分测试与 oracle | ✅ 基础设施完成 | 829c13a5 全插件 host oracle、JSONL trace（含用户库写文件快照）、分层夹具/黄金 trace、严格已知差异账本、CI 分层；已知差异 1600 条已逐条登记，行为修复留给后续包 |
 | W1 Engine/Context/Session | ✅ 完成 | W1.1–W1.8 全部完成；W1.7 increment 1–6 收口（Session translators 迁引擎链、码表造句簇/前缀词条/uter 合并、filters 迁引擎组件、影子提交/option_state 收口：提交历史单一存于 Context、挂起提交统一结算、选项只读 Context） |
-| W2 Gears/Translator/Poet | ⚠️ 部分 | W2.1 Ticket 装配模型 + TranslatorOptions 按 namespace 读取完成；Script/Table/Poet 主路径在；BeamSearch 细节、各 processor 完整语义待差分 |
+| W2 Gears/Translator/Poet | ⚠️ 进行中 | W2.1 TranslatorOptions + `max_sentences`/cutoff 多句 Poet + `max_word_length`/`core_word_length` 配置解析与 max_word_length 单元素超额禁学完成；W2.2 脚本恒造句、`canonicalize` 拼写投影、`spelling_hints` delimiter 连接与 user_phrase 注释/排序、句候选词图黑名单过滤、句候选完整编码学习、句候选 spelling_hints 原始拼写 comment、提交 UpdateElements 组件学习/用户库 double 输出精度已对齐并加差分、reverse 系列旧差异清零；W2.3 完整 Poet（DP/BeamSearch/CompareStyle including LeftAssociate/context/max_sentences/cutoff/增量 lattice 复用）完成；W2.6 `single_char_filter`/`reverse_lookup_filter`（原地注释 + 实例命名空间配置 + 多实例 append/comment_format 叠加）已对齐；W2.5 preedit 回退/`\t` 占位、`key_binder` 条件与翻页状态、`speller` auto_clear auto/max_length/manual、auto_select 最长码/pattern 整串匹配、AutoSelectAtMaxCodeLength、AutoSelectPreviousMatch 直接匹配与 FindEarlierMatch 缩短已对齐；W2.7 引擎菜单 Merged 顺序 + history/echo + `reverse_lookup_translator` 查询口径/prefix+suffix 独立剥离/`tips` prompt/target 精确解析/entry comment 回退/预测补全重复词条 uniquified/影子路径门控 + Predictor 占位段生命周期已对齐，账本 W2.7 清零（总账本 39）；剩余 `enable_*` 余项、core_word_length/UpdateElements 组件学习衰减细化、speller FindEarlierMatch 递归分支与其余 processor/filter/special translator |
 | W3 Lua 兼容层 | ⚠️ 部分 | luna-core 4.0.3 纯 Rust VM（事实决策见 DECISIONS）；KeyEvent/通知器/Config/Memory 大量对象待补 |
 | W4 词典/算法/存储 | ⚠️ 部分 | 编译 checksum 已对齐 C++；Prism/Table 互读通过；Darts 零拷贝、用户词事务/恢复、LookupAll 多起点待补 |
 | W5 API/JNI/配置/部署 | ⚠️ 部分 | 70 JNI 符号 + 版本化 C API；maintenance 线程、提交队列、配置 ABI、levers patch 待补 |
@@ -112,10 +112,491 @@
 - [x] 回归：新增 `crates/api/tests/w1_7_increment6_test.rs` 2 条——`option_toggled_by_key_binder_reaches_prediction`（key_binder 直接改 Context 选项即影响预测，旧镜像会落后）、`commit_history_lives_in_context_only`（Session/Context 历史同一份、未处理 BackSpace 同清）
 - [x] 差分：全量 93 cases 0 未解释 / 0 过期（133 条已登记）；`check_golden.sh` 通过；全量 1030 passed / 0 failed / 17 ignored；fmt/clippy 通过。未提交 git
 
+### 本轮（W2.1：`max_sentences`/`sentence_cutoff_threshold` 多句 Poet，2026-12-18）
+
+- [x] **Poet 多句 beam 搜索**：`engine/src/poet.rs` 新增 `Poet::make_sentences_with_grammar`，对齐 C++ `Poet::MakeSentences`——按末尾词合并的 beam 状态、每位置按权重降序保留 `max_sentences*3` 条、相同文本 hash 保留更高权重、排除 `0→total_length` 单词边；grammar 上下文首词取 preceding_text、后续取最近两词拼接（`Line::context` 口径）；`Grammar::Evaluate` 无 grammar 时按 `GRAMMAR_PENALTY` 计权；结果按权重降序、相对差 `|cur-last|/|last| > cutoff` 逐条截断且 cutoff 按 `1-1/max_sentences` 加速。
+- [x] **ScriptTranslator 接入**：`translate_in` 按 `contextual_suggestions` 计算 preceding（段前 `get_text_before` 或提交历史末条）并暂存 `preceding_text` 供造句；`max_sentences > 1` 走 `dict::translator::make_sentence_candidates` 产出多条句候选（在合并流最前连续输出），`==1` 保持原 DP 单句路径；`poet_word_graph`/`sentence_candidate_from_poet` 抽出共用。
+- [x] **夹具与差分**：`build_fixtures.py` 新增 `minimal_multi_sentence`（grammar + `max_sentences: 4` + `sentence_cutoff_threshold: 0.5`）；合成 cases 追加 `multi-sentence-baidusileba`、`multi-sentence-nihaoshijie` 2 例；全量 **95 cases / 0 未解释 / 133 条已登记 / 0 过期**，`check_golden.sh` rc=0，golden 95 行。
+- [x] 回归：`engine/tests/poet_test.rs` 新增 `make_sentences_orders_by_weight_and_applies_cutoff`、`make_sentences_feeds_preceding_then_last_two_words_to_grammar`；全量 **1032 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.3：单句 grammar BeamSearch 与上下文，2026-12-18）
+
+- [x] **Poet 单句 BeamSearch**：`Poet::make_sentence_with_context` 在 grammar 存在时走 `make_sentence_beam_search`——状态按 `last_word` 分桶，每层按权重降序取前 7 条展开，同末词仅权重严格增大时替换（默认 `CompareWeight` 口径），末尾取权重最大；无 grammar 保持动态规划；`make_sentence_with_options`/`make_sentence_with_grammar` 统一经该入口。
+- [x] **grammar 上下文**：BeamSearch 展开时首词使用传入 `preceding_text`，后续使用当前行 `context`（最近两词拼接）；`dict::translator::make_sentence_candidate_with_context` 透传 preceding；`ScriptTranslator` 单句与 `make_table_sentence` 使用 `translate_in` 快照的 `preceding_text`，影子/直接调用保持空串。
+- [x] **回归**：`poet_test::single_beam_sentence_uses_preceding_and_last_two_word_context` 用记录 grammar 断言查询上下文序列 `前文|甲`、`甲|乙`、`甲乙|丙`、`乙丙|丁`，并验证仅「乙丙」上下文偏爱时选择「丁」；全量 95 cases 0 未解释 / 133 条已登记 / 0 过期，`check_golden.sh` rc=0，golden 不变；全量 **1033 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.3/W2.4：码表 `LeftAssociateCompare` 平局，2026-12-18）
+
+- [x] **Poet 比较策略**：`CompareStyle::{Weight, LeftAssociate}` 接入 DP 与 BeamSearch——权重严格小者劣；`LeftAssociate` 等权时词数多者劣（少词优先），同词数时词长序列字典序小者劣（更大词长优先）；BeamSearch top7 排序、同末词替换与终态取优均使用该策略，DP 状态替换同口径。
+- [x] **翻译器选择**：`dict::translator::make_sentence_candidate_with_context` 增 compare 参数；`ScriptTranslator` 码表 `make_table_sentence` 用 `LeftAssociate`，脚本路径用 `Weight`；兜底 `make_sentence_candidate` 默认 `Weight`。
+- [x] **差分夹具**：`build_fixtures.py` 新增等权词典 `compare.dict.yaml` 与 `minimal_table_compare`/`minimal_script_compare` 方案、cases 追加 `table-compare-tie-abc`/`script-compare-tie-abc` 2 例。C++ oracle：输入 abc 时码表输出 `甲乙`（词长 [2,1]），脚本输出 `丙丁`（先插入 [1,2]），Rust 两侧均 0 差；全量 **97 cases / 0 未解释 / 133 条已登记 / 0 过期**，`check_golden.sh` rc=0，golden 97 行。
+- [x] **回归**：`poet_test` 新增 `left_associate_prefers_larger_word_lengths_on_equal_weight`、`left_associate_prefers_fewer_words_on_equal_weight`；全量 **1035 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.6：`single_char_filter` 解包 genuine 与显示文本长度，2026-12-18）
+
+- [x] **引擎组件** `engine::filter::SingleCharFilter`：判定表类候选改用 `candidate::get_genuine_candidate(Some(&candidate))` 解包 Shadow/Uniquified（递归协议），并要求内层为 `PhraseCandidate` 且类型 `table`/`user_table`；单字长度改取外层候选显示文本 `candidate.text()`（同 C++ `unistrlen(cand->text())`），而非内层词条文本；候选仍按原序输出（top 单字、bottom 多字、rest 非表段）。
+- [x] **影子/合并侧** `gears::single_char_filter::reorder`：同样改用 `get_genuine_candidate` + `PhraseCandidate` 判定表类，单字按外层文本计数，修正 OpenCC ShadowCandidate（外层类型 `simplified`、文本转换后）被误判为非表导致整个运行截断的问题。
+- [x] **测试**：更新既有 `single_char_filter_hoists_table_single_chars` 使用 `PhraseCandidate`（同 C++ `As<Phrase>` 口径）；新增 `single_char_filter_unwraps_shadow_and_uses_display_text_length`（外层 shadow 文本转多字后归 bottom）与 `engine_single_char_filter_unwraps_shadow_candidates`；全量 **1037 passed / 0 failed / 17 ignored**，fmt/clippy 通过；合成差分 **97 cases / 0 未解释 / 133 条已登记 / 0 过期**，`check_golden.sh` rc=0，golden 不变。未提交 git
+
+### 本轮（W2.6：`reverse_lookup_filter` 原地注释与包装保持，2026-12-18）
+
+- [x] **genuine 解包与结构保留**：`gears::reverse_lookup::ReverseLookupFilter::process` 改用 `get_genuine_candidate` 递归解包 Shadow/Uniquified；仅真实 `PhraseCandidate`/`SentenceCandidate` 克隆后 `set_comment`，再沿原 Shadow/Uniquified 包装链重建（新增 `ShadowCandidate::with_item`、`UniquifiedCandidate::with_replaced_item`，`SentenceCandidate` 补 `Clone`）；外层类型/文本/自身注释/继承设置与 Uniquified 其余成员保留；非 Phrase 的 SimpleCandidate 按 C++ `As<Phrase>` 直接不改（不再重建为 SimpleCandidate）。
+- [x] **回归**：`crates/gears/src/reverse_lookup.rs` 模块内新增 3 条（真实 ReverseDb）：`reverse_filter_preserves_shadow_wrapper_and_inner_comment`、`reverse_filter_preserves_uniquified_and_sentence_structure`、`reverse_filter_leaves_non_phrase_candidates_untouched`；全量 **1040 passed / 0 failed / 17 ignored**，fmt/clippy 通过；合成差分 **97 cases / 0 未解释 / 133 条已登记 / 0 过期**，`check_golden.sh` rc=0，golden 不变。未提交 git
+
+### 本轮（W2.5：组合区 preedit 回退与 `\t` 占位，2026-12-18）
+
+- [x] **高亮候选 preedit 回退**：`Session::preedit_text` 对高亮候选无 preedit 时改为按 `segment.start..segment.end` 回显原输入（对齐 C++ `Composition::GetPreedit` 的 `else end=at(i).end; preedit.text += input_.substr(start,end-start)`），不再错误显示候选文本；`segment_end` 按分支取候选 end 或段 end；候选 preedit 含 `\t` 时按 C++ 拆分：只显示前半，仅 caret 位于该候选 end 且 end==完整输入长度时显示后半提示。
+- [x] **回归与账本**：新增 `crates/api/tests/w2_history_preedit_test.rs`（history 候选 preedit 为空时组合区 preedit 为原输入 `hist`、候选 preedit 保持空）；全量 **1041 passed / 0 failed / 17 ignored**，fmt/clippy 通过；合成差分 **97 cases / 0 未解释**，修复同时消解 6 条旧账本差异（lua-translate/lua-select 各 2、correction-typo/correction-typo-space 各 1；133 → **127 条已登记 / 0 过期**），golden 不变（`cmp=0`），`check_golden.sh` rc=0。未提交 git
+- [x] 后续 W2.7 已修复并收编：临时 `minimal_history` 差分发现的 step8 多翻译器候选顺序/uniquifier 失真已随引擎菜单整体搬运（见下节）消解；`minimal_history`/`minimal_echo` 3 例已纳入合成套件与 golden。
+
+### 本轮（W2.7：引擎菜单 Merged 顺序保持与 history/echo 差分，2026-12-18）
+
+- [x] **引擎菜单整体搬运**：`Menu::all_candidates` 调用 `prepare_all` 让 `MergedTranslation`/外层 filters（含 uniquifier 补丁）完全结算后克隆候选；`Session::take_last_segment_translations` 不再拆成「已备候选 + 去 uniquifier 的原始链接」，而是返回保持引擎最终顺序的单一 FIFO 流；context 兜底菜单仍走原路径。
+- [x] **Session 引擎路径不再重排**：移除按 script/others 分类后拼接 `script_system` 的逻辑，按引擎菜单顺序把脚本候选（仍按启用 simplifier 转换）与其他翻译器候选直接写入 `collected`；echo `raw` 仍进入 `echo_pending` 按原规则决定去留；`has_reliable_phrase` 区分影子与引擎路径；影子路径保持原 script 合并逻辑。
+- [x] **夹具/差分**：`build_fixtures.py` 新增 `minimal_history`（script+history，`history/input=hi`、size2、quality1000、tag abc）与 `minimal_echo`（script+echo）；cases 追加 `history-translator-recall`、`echo-translator-raw`、`echo-translator-suppressed` 3 例；历史回填多翻译器 step8 现与 C++ 同为 `好(uniquified,q1000), 你(phrase,q1000), 哈, 㓎`，全量 **100 cases / 0 未解释 / 127 条已登记 / 0 过期**；golden 重生成 100 行，`check_golden.sh` rc=0。
+- [x] 全量 **1041 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.2：脚本翻译器忽略码表专用 `enable_sentence`，2026-12-18）
+
+- [x] **开关口径**：C++ `ScriptTranslator` 不读取 `enable_sentence`（仅 `TableTranslator` 持有该字段并门控回退造句）；Rust `ScriptTranslator::translate` 共用的配置字段此前在脚本造句条件里误加 `&& self.enable_sentence`。移除脚本路径门控并注明仅码表读取；`translate_table` 的 `if self.enable_sentence` 保持不变。
+- [x] **夹具/差分**：`build_fixtures.py` 新增 `minimal_script_sentence_off`（script_translator + `enable_sentence: false`）；cases 追加 `script-sentence-ignores-enable-sentence`（`baid` 仍产出 `百度` sentence 候选，其余同普通脚本方案）；全量 **101 cases / 0 未解释 / 127 条已登记 / 0 过期**，golden 101 行，`check_golden.sh` rc=0；全量 **1041 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.7：`reverse_lookup_translator` 查询口径与影子路径门控，2026-12-18）
+
+- [x] **查询路径对齐**：`ReverseLookup::from_config_with_namespace` 增读 `{ns}/delimiter`（回退 `speller/delimiter`）、`strict_spelling`；`enable_completion` 未显式配置时默认 **false**（对齐 C++ 构造中 `GetBool` 失败即 set false 的覆盖）。默认路径改回 C++ `else` 分支：`Syllabifier::with_options(delimiters, true, strict_spelling)` 建音节图（consumed 必须等于 code 字节长度），`Dictionary::lookup(graph,0)` 仅取 `rbegin` 最高终点桶且 `end == consumed`，桶内顺序沿用字典查询顺序；显式 `enable_completion: true` 时只走 `lookup_words_limited(code, predictive=true, 100)`，移除此前错误的「平铺 + 切分化」合并双路与额外加词。
+- [x] **影子路径门控**：`Session::set_input` 的 `shadow_path` 改为「引擎无产出 **且** 方案未声明 `engine/translators`」；显式声明引擎翻译器（如仅 `reverse_lookup_translator` / `correction_translator`）时无候选即空，不再在 `Engine` 返回空后回退 Session 影子 ScriptTranslator 多出候选（修复 reverse-nihao 在 `nih`/`niha` 多 1 候选与 correction-typo 首步 menu.count 多候选）。
+- [x] **差分/账本**：既有 `reverse-ni`、`reverse-ni-partial`、`reverse-ni-select`、`reverse-ni-filter`、`reverse-nihao-filter`、`reverse-ni-select-filter` 6 例全部转 0 差，消解 36 条旧 W2.2 登记 + 2 条 W4.4 旧登记；账本 **127 → 89 条（0 过期 / 0 未解释）**，golden 不变（`cmp=0`），`check_golden.sh` rc=0；全量 **1041 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.6：`reverse_lookup_filter@rev` 多实例命名空间配置，2026-12-18）
+
+- [x] **命名空间归一**：`ReverseLookupFilter::from_config` 按 C++ Ticket 口径将裸名 `reverse_lookup_filter`/`filter` 归一为 `reverse_lookup`，`@rev` 用 `rev`；读取顺序统一为 `{namespace}` → 传入 `name_space` → `reverse_lookup_filter` 回退。
+- [x] **反查词典选择**：`{namespace}/dictionary` 优先（`@rev` 读 `rev/dictionary`，同 C++ `ReverseLookupDictionary` Ticket 命名空间），其次 `name_space/dictionary`，最后兼容旧 `reverse_lookup_filter/target`/`reverse_lookup/target` 的 `target/dictionary` 与 `translator/dictionary` 回退；bool（overwrite/append）、tags、comment_format 同步归一读取。
+- [x] **差分夹具**：`build_fixtures.py` 新增 `minimal_reverse_filter_ns`（script_translator + `reverse_lookup_filter@rev` + `rev/dictionary: compare`）；cases 追加 `reverse-filter-namespace-dictionary`（输入 `ni` 候选「你」保持空注释；旧实现误读 test.reverse.bin 会注释 `ni`）；全量 **102 cases / 0 未解释 / 89 条已登记 / 0 过期**，golden 重生成 102 行，`check_golden.sh` rc=0；全量 **1041 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.2：句候选完整编码与提交学习，2026-12-18）
+
+- [x] **SentenceCandidate 编码**：`engine::candidate::SentenceCandidate` 增 `code_string: Option<String>` 字段（Clone/Default 自动包含）与 `set_code_string`，`Candidate::code()` 返回其值；`dict::translator::sentence_candidate_from_poet` 增加 code_string 参数并写入；新增 `sentence_code_string(dictionary, sentence)` 将每个组件 `PhraseEntry.code`（音节 id 序列）经 `Dictionary::decode` 解码后按空格拼接，供单句/多句句候选统一设置。
+- [x] **提交学习**：`Session::learn_selected_entry` 仅跳过 `prediction`，不再跳过 `sentence`；提交句候选时 `candidate.code()` 现给出完整音节串，按普通用户词更新并落盘（C++ `ScriptTranslator::Memorize(CommitEntry)` 以完整 entry 学习句候选；本轮只做整体句条目学习，组件元素 `UpdateElements`/`core_word_length`/`max_word_length` 细分衰减仍待后续）。
+- [x] **验证**：全量 **102 cases / 0 未解释 / 85 条已登记 / 0 过期**，golden 与 C++ oracle trace 不变（`cmp=0`），`check_golden.sh` rc=0；消解 4 条 files 旧登记（`min-baidu-space`、`grammar-baidu-select`、`t9-643-space`、`t9-6464-space`，均写出 `test.userdb` 句候选条目且计数/权重/时间一致）；全量 **1041 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.3：增量 grammar 造句路径，2026-12-18）
+
+- [x] **增量入口分流**：新增 `Poet::make_sentence_incremental_with_context_and_grammar(graph,total,preceding,grammar)`；`grammar` 为 `Some` 时按当前 grammar 对象、preceding 文本与句尾长度重新执行全长 BeamSearch（不读取/stale DP 状态，确保 grammar/context/is_rear 与全量一致）；`grammar` 为 `None` 时沿用既有 DP 增量缓存；原 `make_sentence_incremental_with_grammar` 委派新入口。
+- [x] **回归**：`engine/tests/poet_test.rs` 新增 `incremental_grammar_matches_full_and_tracks_preceding_and_grammar_object`——先 total=2 前缀再扩到 total=3，与全长 BeamSearch 结果相等；更换 grammar 对象（偏好由 丙→丁）与前文文本（前文→另文）后结果与记录到的查询上下文均更新；全量 **1042 passed / 0 failed / 17 ignored**，fmt/clippy 通过；合成差分 **102 cases / 0 未解释 / 85 条已登记 / 0 过期**，golden 不变（`cmp=0`），`check_golden.sh` rc=0。未提交 git
+- [ ] 说明：本阶段为保证正确性优先，grammar 增量采用全长重算（未复用 BeamStates lattice；无 grammar 才有真正 DP 状态复用）；后续做 T9 增量接入时可再做 lattice 状态复用优化。
+
+### 本轮（W2.2：脚本 `canonicalize` 拼写投影，2026-12-18）
+
+- [x] **配置与字段**：`ScriptTranslator` 新增 `canonicalizer: Option<algo::algebra::Projection>`；`configure_with_namespace` 读取 `{ns}/canonicalize` ConfigList，`Projection::load` 成功才启用（失败/缺失为 None），默认 None；Table 等其它 Syllabifier 保持 `None`。
+- [x] **音节图投影**：脚本 `translate` 构造 `Syllabifier::with_options(&delimiters, enable_completion, strict_spelling, self.canonicalizer.as_mut())`；Syllabifier 在查 prism 前对每个输入切片应用 canonicalizer 投影再取拼写，对齐 C++ `ScriptSyllabifier` 传入 `translator->canonicalizer()` 的行为。
+- [x] **差分夹具**：`build_fixtures.py` 新增 `minimal_canonicalize`（script_translator + `canonicalize: ["derive/^nii$/ni/"]`）；cases 追加 `script-canonicalize-ni`（输入 `nii` 命中「你」，end=3、preedit `nii`、quality 同完整音节)；全量 **103 cases / 0 未解释 / 85 条已登记 / 0 过期**，golden 重生成 103 行，`check_golden.sh` rc=0；全量 **1042 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.2：`spelling_hints` 原始拼写分隔符，2026-12-18）
+
+- [x] **拼写注释口径**：`translate_script_phrases` 中 `spelling_hints`/`always_show_comments` 使用的原始拼写由 `decoded.join(" ")` 改为 `decoded.join(&delimiter.to_string())`（`delimiter` 取 `{ns}/delimiter` 或 `speller/delimiter` 首字符，默认空格），随后照旧套 `comment_format`，对齐 C++ `ScriptTranslator::Spell` 的 `boost::join(syllables, string(1, delim delimiters_.at(0)))`；`PhraseCandidate` 的 `code_string` 仍保持空格分隔。
+- [x] **差分夹具**：`build_fixtures.py` 新增 `minimal_spelling_delimiter`（script_translator + `delimiter: "'"` + `spelling_hints: 3` + `always_show_comments: true`）；cases 追加 `script-spelling-hints-delimiter`（输入 `haha`：候选「㓎哈」comment `ha'ha`，输入 `hah` 中步 preedit `ha'h`）；全量 **104 cases / 0 未解释 / 85 条已登记 / 0 过期**，golden 重生成 104 行，`check_golden.sh` rc=0；全量 **1042 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.3：增量 BeamSearch lattice 状态复用，2026-12-18）
+
+- [x] **缓存结构**：`Poet` 新增 `beam_incremental_{graph,total,states,preceding,grammar}`；`BeamStates = BTreeMap<usize,BTreeMap<last_word,BeamLine>>`；`beam_incremental_grammar` 存 grammar 对象身份（`*const dyn Grammar` data ptr）。抽出 `beam_top`（top7 按 compare）、`expand_beam_edge`（按 start/end/entries 扩展，context 首词 preceding、后续最近两词，权重 `source+entry+grammar`）、`extract_best_beam_line` 共用，全长 `make_sentence_beam_search` 同步复用。
+- [x] **复用判定与增量步骤**：仅当 `total_length > old_total`、preceding 文本相同、grammar 对象相同、缓存图为新图子集（旧 start/end 桶与词条列表完全保留）、且存在指向旧终点的入边时复用（对齐 C++ `MakeSentenceIncrementalWithStrategy<BeamSearch>` 的调用前提）；复用时先清空 `states[old_total]`，对每个 `start<old_total` 且 `graph[start]` 含 `old_total` 边的情况用缓存 `beam_top(start)` 重算该边（`rear_end=usize::MAX` 即 `is_rear=false`、不排除单词边）；随后对所有可达 `start<total_length` 展开 `end >= old_total+1` 的新桶（`rear_end=total_length`、排除 `0→total` 整句单词边）；最后 `extract_best_beam_line(total)`；任一条件不满足则全量重建缓存。无 grammar 的 DP 增量路径保持原逻辑。
+- [x] **验证**：新增 `poet_test::incremental_grammar_lattice_reuse_matches_full_across_growth`（LCG 随机生成多组增长图，max_len 3/6/12/20，逐步 total 与 fresh Poet 全长 `make_sentence_with_context_and_compare` 完全相等）；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过；合成差分 **104 cases / 0 未解释 / 85 条已登记 / 0 过期**，golden 不变（`cmp=0`），`check_golden.sh` rc=0。未提交 git
+
+### 本轮（W2.3：增量入口支持 `LeftAssociateCompare`，2026-12-18）
+
+- [x] `Poet` 增 `beam_incremental_compare: RefCell<Option<CompareStyle>>` 缓存键；复用要求 compare 相同，否则重建缓存。
+- [x] 新增公开 `make_sentence_incremental_with_context_and_compare(graph,total,preceding,grammar,compare)`；`make_sentence_incremental_with_context_and_grammar` 委派 `Weight`。grammar Some 时 compare 传入 `make_sentence_incremental_beam` 并作用于 `beam_top`/`expand_beam_edge`/`extract_best_beam_line`/缓存复用；grammar None 且非 Weight 时走全长 DP（Weight 保留原 DP 增量缓存）。
+- [x] `poet_test::incremental_grammar_lattice_reuse_matches_full_across_growth` 扩展为逐 `CompareStyle::{Weight, LeftAssociate}` 校验增量与全长一致；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过；合成差分 **104 cases / 0 未解释 / 85 条已登记 / 0 过期**，golden 不变，`check_golden.sh` rc=0。未提交 git；W2.3 计划项（完整 Poet）全部子项完成。
+
+### 本轮（W2.7：Predictor 生命周期与占位段，2026-12-18）
+
+- [x] **prediction 占位段**：`Session::refresh_prediction` 在 predictor 命中且 `predictor.translate()` 非空时检测 schema `engine/translators` 是否声明 `predict_translator`（含 `@ns`）；未声明时不再往 context 菜单塞候选，而是向 `Context.composition` 追加 `Segment::new(end,end)`，`status=Guess`、tags `prediction`/`placeholder`、空 `Menu`，随后 `notify_update()`（commit 后通知序列变为 `commit, update, update, select`）。
+- [x] **占位段按键语义**：`process_key` 检测末段 `prediction` tag：Backspace/Escape → `clear_prediction()` + `context.clear()`（仅 `update`，无 `unhandled_key`/学习回滚）；空格 → 手动 `notify_commit` + `context.clear`（只发 commit/update）+ 写入 `raw ""` 全量提交历史 + `last_committed=""` + `last_commit_type="raw"` + Lua memorize（不学习用户词）；数字 1–9 → 消耗无通知（空预测段无候选）；占位段保持 composing。
+- [x] **状态与通知顺序**：`Session::get_status.is_composing` 改用 `Context::is_composing()`（输入或组合非空）；`Engine` 新增 `select_covering_input_deferred`（执行原生选择/提交与 sync 但不发 `notify_select`），`Session::select_candidate_from_key` 用它并在 `complete_full_selection`（含 refresh_prediction）后补发 `notify_select`，使预测候选场景通知顺序与 C++ 一致。
+- [x] **夹具/测试**：`minimal_predict` 相关 `predict-commit`/`predict-next`/`predict-select`/`predict-backspace` 全部与 oracle 0 差，消解全部 28 条 W2.7 predictor 旧登记（账本 **85 → 57 条 / 0 过期 / 0 未解释**），golden 未变（`cmp=0`），`check_golden.sh` rc=0；`api_session_test` 5 个预测 API 测试与 `w1_7_increment6_test` schema 显式补 `engine/translators: [predict_translator]`（走既有 context 候选路径；`predict_translator` 组件真实接入占位段菜单仍为后续项）；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.2：句候选词图 `dictionary_exclude` 黑名单，2026-12-18）
+
+- [x] **词图过滤**：`poet_word_graph` 增 `blacklist: Option<&HashSet<String>>`，遍历词典桶时先过滤黑名单词条与 charset（改为 filter 后 `.take(max_homophones)`，保证被过滤词条不占同音名额）；`make_sentence_candidate_with_context`/`make_sentence_candidates` 透传该参数；Script/Table 全部造句调用传 `Some(&self.blacklist)`，公共旧入口/影子 `make_sentence_candidate` 保持 None。
+- [x] **夹具/差分**：`build_fixtures.py` 新增 `exclude.dict.yaml`（`甲乙\tjiayi`、`丙\tbing`）、方案 `minimal_script_exclude`（script_translator + `dictionary_exclude: ["甲乙"]`）与 cases `script-sentence-excludes-blacklisted`（输入 `jiayibing`，黑名单阻断唯一造句路径，所有步候选为空；未过滤时会出现「甲乙丙」sentence）；全量 **105 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 105 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.7：`predict_translator` 真实候选路径接入预测占位段，2026-12-18）
+
+- [x] **占位段菜单 + 上下文候选**：`Session::refresh_prediction` 当 schema 声明 `predict_translator`（含 `@ns`）时同样创建 `prediction/placeholder` 段（status Guess，start=end=input bytes），将 grammar 排序后的 prediction 候选同时装入段菜单（独立 `Menu` + `FifoTranslation`，`prepare(100)`）与既有 context 菜单；完成后 `notify_update()` 发第二个 update。
+- [x] **按键语义**：`process_key` prediction 占位段分支对真实候选段同样处理 Backspace/Escape（`clear_prediction()` + `context.clear()`，accepted、仅 update、无 unhandled/学习回滚），保持通知顺序与 C++ Predictor/Engine 一致。
+- [x] **差分夹具**：`build_fixtures.py` 新增 `minimal_predict_translator`（predictor processor + script_translator + predict_translator，predictor db/max_iterations）；cases 追加 `predict-translator-after-commit`（n,i,space）与 `predict-translator-backspace`（末尾 BackSpace），均带 `options: {prediction: true}`；oracle 中 step2 通知 `commit,update,update,select`、预测候选「世界」在占位段菜单、Backspace consumed 且 files 快照为空，Rust 全字段 0 差；全量 **107 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 107 行，`check_golden.sh` rc=0；API `backspace_clears_prediction_candidates` 断言按 C++ Predictor accepted 更新；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.7：预测候选真实选择路径，2026-12-18）
+
+- [x] **占位段按键门控**：`process_key` prediction 占位段分支新增 `prediction_menu_empty` 判定（末段 `menu` 为 None 或 `candidate_count()==0`）。Backspace/Escape 始终由预测分支消费清除；空格 raw "" 提交与数字 1–9 空消耗仅对**空预测段**（无 `predict_translator` 方案的 `prediction/placeholder`）生效；占位段有真实候选时把空格/数字交还正常引擎管线。
+- [x] **真实候选选择验证**：`predict_translator` 方案下，Context 菜单含「世界」prediction 候选，空格/数字 1 由 ExpressEditor/Selector 选中并提交：commit_history 依次追加 `{"type":"phrase","text":"你"}`、`{"type":"prediction","text":"世界"}`，通知 `commit,update,select`，prediction 候选不学习；新增 `predict-translator-space-select`（space）与 `predict-translator-digit-select`（1）2 例，全量 **109 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 109 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`key_binder` 条件与翻页状态对齐，2026-12-18）
+
+- [x] **条件口径**：`binding_condition_matches` 改只读 `&Context` 并对齐 C++ `KeyBindingConditions`——`composing` 用 `Context::is_composing()`（输入非空或组合非空，预测占位段也算 composing）；`has_menu` 要求 `Context::has_menu()` 且 `!ascii_mode`；`predicting` 仅看组合末段是否带 `prediction` tag（不再看菜单首候选类型）；`paging` 仅看末段是否带 `paging` tag（不再等同 `menu().is_some()`）。
+- [x] **翻页 tag / 高亮**：`Session::page_down/page_up` 实际翻页后向组合末段插入 `paging` tag（对齐 C++ `Selector::PreviousPage/NextPage`）；`Context::highlight` 更新 `highlighted_index` 时同步设置组合末段 `selected_index`（对齐 C++ `Context::Highlight`）。
+- [x] **差分夹具**：新增 `minimal_predict_binder`（predicting 绑 `Control+r` send z、composing 绑 `Control+t` send x）、`minimal_has_menu_ascii_binder`（`Control+a set_option ascii_mode`、`has_menu` 时 `Control+r` select minimal_table）、`minimal_paging_binder`（menu page_size 2、`paging` 时 `Control+r` select minimal_table）；cases 追加 5 例 `predict-binder-predicting`、`predict-binder-composing`、`binder-has-menu-ascii`、`binder-paging-before`、`binder-paging-after`，全部与 oracle 0 差；全量 **114 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 114 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.1/W2.2：`max_word_length` 学习词长门控，2026-12-18）
+
+- [x] **配置字段**：`ScriptTranslator` 增 `max_word_length: i32` 与 `core_word_length: i32`（默认0，0 表示不限/关闭），`configure_with_namespace` 读 `{ns}/max_word_length`、`{ns}/core_word_length`，公开 `max_word_length()`/`core_word_length()` getter。
+- [x] **学习门控**：`Session::learn_selected_entry` 在取得候选 `code` 后读取主 translator `max_word_length`，`>0` 且 `code.split_whitespace().count()`（解码音节数）超限时直接返回不写用户库（对应 C++ `SaveCommitEntry` 中 `exceed_upperlimit(commit_entry.Length(), max_word_length())` 对单元素词条不 Memorize；`UpdateElements` 组件细化/`core_word_length` 分段拼接衰减暂未实现）。
+- [x] **差分夹具**：`build_fixtures.py` 新增 `minimal_max_word_length`（script_translator + `max_word_length: 1`）与 `learn-max-word-length-skips-long` 用例（`haha` 空格提交两音节「㓎哈」，oracle files 快照 `{}`）；Rust 修复后 writes {} 对齐，旧实现会写入 test.userdb；全量 **115 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 115 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`Speller` `auto_clear: auto` 与自动上屏最长码夹具，2026-12-18）
+
+- [x] **auto_clear auto**：`Session::maybe_auto_select` 在 `candidate_count == 0` 时，`auto_clear == "auto"` 直接 `set_input("")` 并返回，不再被 `max_code_length > 0` 门控挡住；对齐 C++ `Speller::AutoClear` 的 `kClearAuto` 语义（无候选即 Clear；清空后 input/preedit 空、caret 0、not composing、两次 update：push input 与 clear）。`max_length`/`manual` 的 pre-push 清理与 `AutoSelectPreviousMatch/FindEarlierMatch` 仍未实现（最大码现有 Rust 行为保留以兼容既有 API 测试）。
+- [x] **夹具/差分**：新增 `auto.dict.yaml`（单条 `你\tni\t10`）、`minimal_speller_auto`（table_translator + `speller.auto_select: true` + `max_code_length: 2`）、`minimal_auto_clear_auto`（仅 speller/selector/express_editor + `speller.auto_clear: auto`、无 max_code_length）；cases 追加 `speller-auto-select-max-code`（n,i：唯一 table 候选自动上屏 你、通知 update/commit/update/select）与 `speller-auto-clear-no-candidate`（z,z 均清空、通知 update/update、not composing），修复前 10 条字段差异，修复后全量 **117 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 117 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`Speller` `auto_clear: max_length` 前置清理，2026-12-18）
+
+- [x] **前置清理时序**：`Speller::process_key`（`gears/src/key_pipeline.rs`）在验证按键并通过首音节校验后、`push_input` 之前，对齐 C++ `Speller::ProcessKeyEvent` 的预清理分支：`auto_clear` 为 `max_length`/`manual` 且 `context.menu().is_none()` 时，`manual` 或 `max_code_length<=0` 或 `input.len()>=max_code_length` 即 `context.clear()`（一次 update），再 `push_input`（再一次 update）；`Session::maybe_auto_select` 的 `candidate_count==0` 分支只保留 `auto_clear=="auto"` 的后置清理，不再在 `max_length` 下按旧时序清空。
+- [x] **夹具/差分**：新增 `minimal_auto_clear_max_length`（仅 speller/selector/express_editor，`auto_clear: max_length` + `max_code_length: 2`）与 `speller-auto-clear-max-length`（z,z,z：前两键输入 `zz`；第三键清除旧 `zz` 再写入 z，通知两次 update）；修复前 6 条字段差异（step1/step2），修复后全量 **118 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 118 行，`check_golden.sh` rc=0；API `speller_auto_clears_at_max_length_without_candidates` 断言同步为 C++ 语义（两键 `zz`、第三键 `z`）；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git（`manual` 共用同一分支实现但未单独夹具；`AutoSelectPreviousMatch`/`FindEarlierMatch` 仍未移植）
+
+### 本轮（W2.5：`auto_select_pattern` 整串匹配对齐，2026-12-18）
+
+- [x] **模式匹配口径**：`Session::maybe_auto_select` 的 `auto_select_pattern` 分支改用字节切片截取候选 code（`start = candidate.start()`，`end = start + candidate.end()` 截断到输入长度，对齐 C++ `input.substr(cand->start(), cand->end())` 第二参为长度的写法），并将 `Regex::is_match` 改为 `Regex::find` 要求 `found.start()==0 && found.end()==code.len()`，等价 C++ `boost::regex_match(code, auto_select_pattern_)` 的整串匹配。
+- [x] **夹具/差分**：新增 `minimal_speller_auto_pattern`（table_translator + `auto` 词典 + `speller.auto_select: true` + `auto_select_pattern: "n"`）与 `speller-auto-select-pattern-full-match`（输入 n,i：step2 输入 `ni`、唯一 `table` 候选「你」，code `"ni"` 不整串匹配 `"n"`，不自动上屏，保持输入 `ni`；旧 `is_match` 会误自动上屏提交「你」）；全量 **119 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 119 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`auto_clear: manual` 差分验证，2026-12-18）
+
+- [x] 新增 `minimal_auto_clear_manual`（仅 speller/selector/express_editor，`speller.auto_clear: manual`，无 max_code_length）与 `speller-auto-clear-manual`（z,z）用例：oracle/Rust 每一步前置清理（空或旧输入）再写入 z，notifications `["update","update"]`，保持输入 z、composing true，全部 0 差；复用上一轮 `Speller::process_key` 的 `manual`/`max_length` 共用前置清理分支，无需额外代码修改。
+- [x] 全量合成差分 **120 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 120 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`AutoSelectAtMaxCodeLength` 下一首字母前确认，2026-12-18）
+
+- [x] **实现**：`Session::process_key` 在交给引擎前，对非 release、无 ctrl/alt/super 的可打印键检查 `speller/max_code_length > 0` 与有效首字母条件（alphabet/initials/delimiter、`use_space` 与 Shift 语义）；若当前 Context 菜单高亮候选 `end == input.len()`、`end-start >= max_code_length`、genuine 为 `SimpleCandidate` 或 `table/user_table` `PhraseCandidate` 且候选起点后的输入不含 delimiters（`is_auto_select_at_max_code_length` 谓词，对齐 C++ `Speller::AutoSelectAtMaxCodeLength`），先调用 `Session::select_candidate(index)` 确认上屏并完成学习/历史/通知，再正常处理当前键；`auto_select` 开关不影响此路径（对应 C++ 独立于 `auto_select_` 的前置确认）。
+- [x] **夹具/差分**：新增 `minimal_speller_max_length_no_auto`（table_translator + auto 词典 + `max_code_length: 2`、auto_select 默认 false）与 `speller-max-code-confirms-before-next`（n,i,h：第三键先提交「你」、学习 `auto.userdb`，随后输入 h，segs guess h，通知 `commit,update,select,update`）；修复前 8 条字段差异 + files 差异，修复后全量 **121 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 121 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`Speller::AutoSelectPreviousMatch` 直接复用前次匹配，2026-12-18）
+
+- [x] **实现**：抽出 `speller_candidate_auto_selectable`（`SimpleCandidate` 或 `table/user_table` `PhraseCandidate`）。`Session::process_key` 在调用引擎前（`speller/auto_select: true` 且 Context `has_menu()`）快照当前高亮候选；按键后 `after != before` 分支 `set_input(&after)` 后，若新输入无候选且 `after.len() > previous.end()`，截取 `converted = after[..previous.end()]`，确认候选整串可自动上屏且候选起点后无 delimiter，则按 C++ `AutoSelectPreviousMatch`（`_auto_commit=true`）顺序：`notify_select` → `notify_update`（对应 `set_input(converted)`）→ `finish_selected_candidate`（提交文本、学习到用户库、推 `table` 历史）→ `push_commit_record("raw","")`（C++ `Commit()` 对余串的空 raw 记录）→ `notify_commit` → `notify_update` → `set_input(rest)` 重组余串（再发 update）并返回；`finish_selected_candidate` 可见性调整 `pub(crate)` 供复用。
+- [x] **夹具/差分**：新增 `auto_multi.dict.yaml`（`你\tni\t20`、`泥\tni\t10`）、`minimal_speller_auto_prev`（table_translator + auto_multi + `auto_select: true`，无 max_code_length/pattern）与 `speller-auto-select-previous-match`（n,i,h：ni 有两个 table 候选不触发唯一自动上屏；按 h 后无候选，复用前段首选「你」提交并学习 `auto_multi.userdb`、历史 `table 你 + raw ""`、余串 h 组合、通知 `update,select,update,commit,update,update`）；修复前 8 字段 + files 差异，修复后全字段 0 差；全量 **122 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 122 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git（`FindEarlierMatch` 递归缩短 converted 分支未移植）
+
+### 本轮（W2.5：`FindEarlierMatch` 缩短输入复用更早候选，2026-12-18）
+
+- [x] **实现**：`Session::process_key` 直接复用前次候选失败后，在 `previous.start()+1..previous.end()` 逆序逐字符截断 `after[..end]` 前缀并 `set_input(prefix)` 让引擎重建菜单；遇无菜单即停止，否则检查高亮候选整串覆盖 `end`、`speller_candidate_auto_selectable` 且 prefix 候选起点后无 delimiter。命中时取 `selected_text/type`，调用 `engine.commit_composition()` 直接提交（只写 Context 提交历史 `table 你`，不走 Session 学习故 files 为空，对齐 C++ 在处理器内 `ctx->Commit()`），补齐 `last_committed/last_commit_type`，`set_input(rest=after[end..])` 重组余串，并补发两次显式 update 以匹配 C++ 在 Commit/重组后的通知序列（oracle 该步 4 次 post-commit update）；循环未命中则 `set_input(&after)` 恢复原输入。
+- [x] **夹具/差分**：`auto_multi.dict.yaml` 增加 `你哈\tniha\t5`（输入 nih 仅 `completion` 候选，不可自动上屏）；新增 `speller-auto-select-earlier-match`（n,i,h,z：前次菜单 completion「你哈」直接复用失败，z 后无菜单，FindEarlier 缩至 `ni` 命中 table「你」，最终提交「你」、历史仅 table 你、files `{}`、余串 `hz`、通知 `update,update,commit,update,update,update,update`）；修复前 7 条字段差异，修复后全字段 0 差；全量 **123 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 123 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git（FindEarlierMatch 提交后继续递归切分余串分支未移植）
+
+### 本轮（W2.2 user_phrase 注释排序 + W2.6 叠加反查滤镜差分覆盖，2026-12-18）
+
+- [x] **W2.2 用户词 spelling_hints**：新增相邻用例 `spelling-hints-learn-user-phrase`（reset_user true：`minimal_spelling_delimiter` 下 h,a,h,a,space 学习 `ha ha \t㓎哈`）与 `spelling-hints-user-phrase-comment`（reset_user false：再输 h,a,h,a，在 hah/haha 用户词「㓎哈」以 `user_phrase` 第 2 步出现，comment `ha'ha` 按 delimiter 首字符连接、preedit/quality 含用户权重加成与系统短语排序一致），oracle/Rust 全字段 0 差，无需改代码。
+- [x] **W2.6 多实例反查滤镜**：新增 `minimal_reverse_filter_multi`（filters `reverse_lookup_filter@a` → `reverse_lookup_filter@b` → uniquifier；`a/dictionary: test` + comment_format `xform/^ni$/a/`，`b/dictionary: test` + `append_comment: true` + comment_format `xform/^ni$/b/`）与 `reverse-filter-instances-append`（n,i：你 comment `a b`、你好 `nihao nihao`、诺 `no no` 按系统 comment 追加），oracle/Rust 全字段 0 差，确认叠加顺序、实例命名空间配置与 append/comment_format 语义已对齐，无需改代码。
+- [x] 全量合成差分 **126 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 126 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git；本轮仅新增差分夹具，未修改业务代码。
+
+### 本轮（W2.7：`reverse_lookup_translator` prefix/suffix 剥离与 `tips` prompt，2026-12-18）
+
+- [x] **prefix/suffix 独立剥离**：`ReverseLookup::translate` 改为先检测并剥离 `prefix`，再在剩余 code 上检测并剥离 `suffix`；修复旧链式 `.strip_prefix().unwrap_or(input).strip_suffix().unwrap_or(input)` 在前缀命中但后缀缺失时回退到原串（导致 code 仍含 prefix、词典查询失败）的 bug。
+- [x] **tips prompt 管线**：`engine::translator::Translator` trait 增 `take_prompt(&mut self)->Option<String>` 默认 None；`Engine::translate_segments` 每次调用 translator 后取 prompt 写回当前 `segment.prompt`；`ReverseLookupTranslator` 增 `pending_prompt`，当 `lookup.prefix` 非空且该段输入以其开头时产生 `lookup.tips`（对齐 C++ `ReverseLookupTranslator::Query` 在 prefix 剥离 `start>0` 时设置 `segment.prompt = tips_`）。
+- [x] **夹具/差分**：新增 `minimal_reverse_meta`（MINIMAL_REVERSE_SCHEMA + `prefix: "r"` + `tips: "反查提示"`，不设 suffix）与 `reverse-prefix-tips-prompt`（r,n,i：每步 segment prompt `反查提示`；`rn` 出现 reverse_lookup 候选「你」(comment ni, preedit rn, start0 end2)、「你好」(nihao)、「诺」(no)；`rni` 命中「你」end3）；修复后全字段 0 差；全量 **127 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 127 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.7：`reverse_lookup_translator` target 解析与 entry comment 回退，2026-12-18）
+
+- [x] **target 精确解析**：`ReverseLookup` 的 `reverse` 改为 `Option<ReverseDb>`；`from_config_with_namespace` 读取 `{ns}/target`（默认 `translator`），仅按 `{target}/dictionary` 查找反向库名并加载 reverse.bin，目标词典配置缺失时 `None`（不再错误回退 `translator/dictionary`）；词典本体仍由 `{ns}/dictionary` 加载，翻译器在无反向库时仍可输出候选。
+- [x] **entry comment 回退**：`ReverseLookup::translate` 中反向库存在且查到非空 tips 时套 `comment_format`；否则使用主词典 `DictEntry.comment` 原样作为 comment（不套 formatter），对齐 C++ `ReverseLookupTranslation::Peek` 的 `!tips.empty() ? tips : entry->comment`。
+- [x] **夹具/差分**：新增 `minimal_reverse_completion_comment`（dictionary auto + `enable_completion: true` + `target: compare`，schema 无 `compare/dictionary` 故反向库缺失）与 `reverse-completion-entry-comment`（n：候选「你」type reverse_lookup、comment `~i`（补全 entry.comment）、preedit n、start0 end1；修复前 comment 误用 test 反向库 `ni`，共 5 条字段差）；另记录：用 test 多词词典时 C++ `LookupWords` 预测补全返回重复词条并由 uniquifier 折叠为 `uniquified`，Rust 去重实现与其尚未对齐（本次自动词典单候选不涉及）；全量 **128 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 128 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.7：反查翻译器预测补全保留重复词条 + Uniquified，2026-12-18）
+
+- [x] **Dictionary 去重开关**：`lookup_words_filtered_limited` 内部拆出 `lookup_words_filtered_limited_inner(..., dedup: bool)`；`lookup_words_limited` 保持 dedup=true（script/table 补全既有去重不变）；新增 `lookup_words_limited_with_duplicates(code,predictive,limit)` dedup=false 保留 C++ `LookupWords` 原始迭代流中同 text/code 的重复词条。
+- [x] **反查翻译器接入**：`ReverseLookup::translate` 的 `enable_completion` 分支改用 `lookup_words_limited_with_duplicates`；重复候选交由引擎 `UniquifiedTranslation` 原地折叠为首条 `uniquified` 外层（依赖 D-020 前已有 UniquifiedCandidate/merge 实现），与 C++ 的候选数、类型与顺序一致。
+- [x] **夹具/差分**：`minimal_reverse_completion_comment` 改回 `dictionary: test`（保留 target compare 反向库缺失）；用例 `reverse-completion-entry-comment`（n：`uniquified` 你 comment `~i`、`reverse_lookup` 诺 `~o`、`uniquified` 你好 `~ihao`）与新增 `reverse-completion-entry-comment-h`（h：哈/㓎/好全部 `uniquified`，comment `~a`/`~ao`）与 oracle 全字段 0 差；此前的 `dictionary: auto` 单候选夹具已被覆盖；全量 **129 cases / 0 未解释 / 57 条已登记 / 0 过期**，golden 重生成 129 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.2：句候选 `spelling_hints` 原始拼写 comment，2026-12-18）
+
+- [x] **实现**：`sentence_candidate_from_poet` 新增 `spelling_hints: usize`、`always_show_comments: bool`、`comment_format: &[(Regex,String)]` 参数（加 `#[allow(clippy::too_many_arguments)]`）；用该句 `code_string` 的音节 tokens 按 `delimiters` 首字符连接成 spelling；若非空且 `tokens.len() <= spelling_hints` 且 `(always_show_comments || spelling != preedit)`，则 `comment = apply_format(comment_format, spelling)`，对齐 C++ `ScriptTranslation::Peek` 对 Sentence 调 `ScriptSyllabifier::GetOriginalSpelling` → `Spell(code)` 的 comment；`make_sentence_candidate_with_context`/`make_sentence_candidates` 透传；Script 翻译器传自身 `spelling_hints/always_show_comments/comment_format`，影子公共入口与 Table 造句传 `0,false,&[]`（Table 句仍由外层设 `☯`）。
+- [x] **夹具/差分**：相邻用例 `learn-phrase-component-before-sentence`（先学习用户词 㓎哈）与 `sentence-spelling-comment-user-phrase`（schema `minimal_spelling_delimiter`，h,a,h,a,n,i：用户词+系统词生成的 sentence「㓎哈你」comment `ha'ha'ni`、preedit `ha'ha'n`/`ha'ha'ni`）；修复前 step4/5 comment 缺失差异 2 条，修复后 0 差；并一次消解 18 条旧 W7.6 T9 sentence comment/preedit ledger 登记（账本 **57 → 39 条**，分布 W3.7 Lua 23 / W4.4 correction 5 / W7.6 T9 2 / W7.3 5 / W4.7 2 / W7.9 2）。
+- [x] 全量 **131 cases / 0 未解释 / 39 条已登记 / 0 过期**，golden 重生成 131 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+- [ ] 新发现：句候选提交时 C++ `ScriptTranslator::Memorize → UpdateElements` 会在 `elements>1` 且存在 `code.size>1` 时对每个元素 `user_dict.UpdateEntry(e,0)`（如已学习 㓎哈变 `c=1 d=1.09501 t=2`、新建 `你 c=0 d=0.1 t=3`，tick 推进），Rust `learn_selected_entry` 仅整句 `update_entry(1)`；本次夹具只到输入未提交句子以免混淆，后续实现组件 UpdateElements
+
+### 本轮（W2.2/W4.7：句提交 UpdateElements 组件学习 + 用户库 double 输出精度，2026-12-18）
+
+- [x] **组件 UpdateElements**：`Session::select_candidate`/`select_candidate_from_key` 从 genuine `SentenceCandidate.components()` 快照组件并透传 `complete_full_selection`/`finish_selected_candidate`/`learn_selected_entry`（其余调用传 None）；`learn_selected_entry` 在用户词启用且非 prediction 时，若 `components.len()>1` 且存在 `code.len()>1` 的组件，按顺序对每个组件 `user_dict.update_entry(entry, 0)`（复用 custom_code，新组件以 c=0 建项并推进 tick），随后仍按 `max_word_length` 门控决定整词 `update_entry(...,1)`；对齐 C++ `ScriptTranslator::Memorize` 先 `UpdateElements` 再整句学习、`SaveCommitEntry` 超限仅 UpdateElements 语义。
+- [x] **UserDbValue double 精度**：`dict/src/user_db.rs` 新增 `format_cpp_double`（近似 C++ ostream 默认 `%.6g`：6 位有效数字，[-4,6) 指数走定点并去尾零，其余走科学计数法 `e±NN`，负零归一），`pack` 的 `d=` 改用它；如 `1.0950124791926823` 输出 `1.09501`、`0.9950124791926823` 输出 `0.995012`。
+- [x] **夹具/差分**：新增第三相邻用例 `learn-sentence-updates-components`（`minimal_spelling_delimiter`；先学前两例再提交 sentence「㓎哈你」）：files 精确对齐 `ha ha \t㓎哈 c=1 d=1.09501 t=2`、`ha ha ni \t㓎哈你 c=1 d=1 t=4`、`ni \t你 c=0 d=0.1 t=3`；全量 **132 cases / 0 未解释 / 38 条已登记 / 0 过期**，golden 重生成 132 行，`check_golden.sh` rc=0；W4.7 `min-learn-commit-again-case-files` 格式旧账本条目变 stale 已删除，W4.7 仅剩 `idle-backspace-after-space-case-files`（回滚后 c=-1 条目保留差异，按新格式更新登记值）；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W4.7：Memory 事务回滚撤销未处理 BackSpace 前次学习，2026-12-18）
+
+- [x] **内存事务**：`Session::learn_selected_entry` 在用户词开启且非 prediction 时先 `commit_pending_transaction()` 结束旧窗口再 `new_transaction()` 建 entries+tick 快照；组件 UpdateElements 与整词 UpdateEntry 的 touched entries 均记录到 `learned_entries`。
+- [x] **回滚持久化**：`UserDictionary` 新增 `raw_key(entry)`（同 UpdateEntry 拼 key，custom_code 或 translate_code）与 `packed_entry(key)`（当前内存 StoredEntry 打包值）；`UserDbWriter` 队列改 `UserDbOp::{Update,Delete}` 按序执行 update/erase，新增 `push_ops`；`Session::revert_user_dict_transaction` 恢复快照后，对 touched keys 按恢复后的内存生成 Update(旧值)/Delete(新增键) 投递写线程（删除先前异步落盘的 learned 条目）；tabledb 走 `persist_user_dict` 全量重导。
+- [x] **未处理键生命周期**：`on_unhandled_key` BackSpace 调 `revert_user_dict_transaction(&learned_entries)` 后不落 c=-1；非 BackSpace unhandled 调 `commit_pending_transaction()` 确认窗口；`idle-backspace-after-space-case-files` files 恢复 `{}` 与 oracle 一致，旧 W4.7 账本条目 stale 删除；账本 **38 → 37 条**（W3.7 Lua 23 / W4.4 correction 5 / W7.3 T9 5 / W7.6 T9 2 / W7.9 T9 2，W4.7 清零）；全量 **132 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 不变（`cmp=0`），`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.1：`core_word_length()` 口径与单候选学习差分，2026-12-18）
+
+- [x] **getter 口径**：`ScriptTranslator::core_word_length()` 对齐 C++ `ScriptTranslator::core_word_length() const`——`max_word_length > 0` 时返回 `min(core_word_length, max_word_length)`，否则原 `core_word_length`；未改变当前单候选学习路径（getter 供后续多段队列拼接使用）。
+- [x] **夹具/差分**：新增 `minimal_core_word_length`（script_translator + `core_word_length: 4`）与 `learn-core-word-duplicate-save`（n,i,space）用例；oracle files 为 `ni \t你 c=1 d=1 t=1`，确认单元素队列在 `ConcatenatePhrases` 的 `j++` 退出路径只保存一次，Rust 现有单候选一次学习与 oracle 0 差；全量 **133 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 133 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git（多段 queue 的 core 长度截断/重复保存与 `CommitEntry` 队列仍待实现）
+
+### 本轮（W2.1：`enable_user_dict: false` 学习门控与查询屏蔽差分覆盖，2026-12-18）
+
+- [x] 新增 `minimal_user_dict_off`（`minimal_schema(..., "script_translator")` 将模板 `translator.enable_user_dict: true` 替换为 false，避免生成重复 YAML 键）与 3 个差分用例：`user-dict-off-learn-skipped`（n,i,space：commit 你，files `{}` 不学习）、`user-dict-on-seed-for-off`（先以 `minimal_spelling_delimiter` 学习 㓎哈写入 test.userdb）、`user-dict-off-hides-learned`（reset_user false 切换 off 方案，hah/haha 不出现 user_phrase，仅系统 phrase，files 仅保留种子）。
+- [x] oracle/Rust 全字段 0 差，确认 translator 配置 `enable_user_dict` 已同时门控用户词加载查询与提交学习（对齐 C++ UserDictionaryComponent 在 ticket translator 上读取 enable_user_dict false 返回 null 用户库的行为）；无业务代码修改。全量 **136 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 136 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.2：`enable_completion: false` 差分覆盖，2026-12-18）
+
+- [x] 新增 `minimal_script_no_completion`（script_translator + `enable_completion: false`）与 3 个差分用例：`script-no-completion-prefix`（b：系统 phrase 仍出把/百度/吧/北京/百）、`script-no-completion-full`（ba：把/吧）、`script-no-completion-hides-user-predictive`（接前序用户库种子 㓎哈、reset_user false，hah：仅系统 phrase 㓎哈，无 user_phrase 预测补全）。
+- [x] oracle/Rust 全字段 0 差，确认 C++ `Evaluate` 的 `predict_word`/user lookup predictive 深度与 `enable_completion` 门控在 Rust `ScriptTranslator` 已对齐（系统脚本音节图本身不因该开关隐藏前缀候选，仅用户词预测深度归零）；无业务代码修改。全量 **139 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 139 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`Speller` `use_space` 空格仍须属于 delimiter 校验，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` `Speller::process_key` 输入字符校验去掉 `ch != ' '` 豁免，统一为 `if !alphabet.contains(ch) && !delimiters.contains(ch) { Noop }`；`use_space` 仅取消空格提前 Noop 的特判，空格仍须属于 alphabet/delimiters（对齐 C++ `belongs_to(ch, alphabet_) && !belongs_to(ch, delimiters_)`）。
+- [x] **夹具/差分**：新增 `minimal_speller_use_space`（speller `delimiter: "'"` 不含空格 + `use_space: true`）与 `speller-use-space-not-delimiter`（n,i,space：空格不被 speller 消费，交编辑器确认「你」，提交历史 phrase 你，通知 `commit,update,select`，input 清空）；修复前 10 条字段差异 + files，修复后 0 差；`key_pipeline_test::speller_use_space_appends_space` 配置补 `speller/delimiter: " '"`（空格在 delimiter 中才 Accepted）。全量 **140 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 140 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.6：`cjk_minifier` 别名过滤差分覆盖，2026-12-18）
+
+- [x] 新增 `minimal_cjk_minifier`（standard script_translator 链复用 `minimal_schema` 的 extra filters 参数传 `cjk_minifier`）与 `cjk-minifier-ha`（h,a）、`cjk-minifier-ha2`（h,a,h,a）2 例；oracle/Rust 候选均为过滤扩展 CJK 后的 好/哈，全字段 0 差，确认 Deploy 对 `cjk_minifier` 别名的组件注册与默认命名空间过滤行为已对齐 C++ `CharsetFilter`；无业务代码修改。全量 **142 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 142 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`Punctuator` `use_space` 与 map `commit` 通知时序，2026-12-18）
+
+- [x] **use_space**：`gears/src/key_pipeline.rs` `Punctuator::process_key` 读取 `punctuator/use_space`；组合中空格仅在 `!use_space` 时作选词 Noop；`use_space: true` 且标点定义存在时，空输入按 map `commit` 先 `push_input(键)` 再 `request_commit`，非空输入（已有词典段）仅 `push_input(空格)` 保留组合与候选（对齐 C++ Punctuator PushInput 后仅当末段 tag punct 才 AutoCommit）。
+- [x] **通知时序**：map `commit` 直出分支不再在处理器内提前 `set_input("")`/`clear_menu`，由 `Session` `settle_pending_commit` → `commit_text_typed` 发 `notify_commit` 后 `engine.set_input("")` 发 update，结果通知序列 `["update","commit","update"]`（对齐 C++ `Commit()` 的 commit→Clear update）；非 map 直出保持原路径。
+- [x] **夹具/差分**：新增 `minimal_punct_space`（`punctuator.use_space: true` + half_shape `" ": {commit: "　"}`）与 `punct-space-alone`（space：提交全角空格 `　`，历史 punct，通知 update/commit/update）、`punct-space-composing`（n,space：保持输入 `n `、preedit `n `、composing true、仍 3 候选、无提交/学习 files 空、通知 update）用例；修复前 11 条字段差异+files，修复后全字段 0 差；全量 **144 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 144 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`Punctuator` 配对符号通知/select 对齐，2026-12-18）
+
+- [x] **Context**：新增 `request_commit_selected(text, type)` = `request_commit` 后置 `pending_commit_select=true`，供处理器表达“确认选中候选后提交”。
+- [x] **Punctuator pair 分支**：`pending_pair` 闭合（同键第二次）与 `pair` 打开两分支改为先 `context.push_input(&key_text)`（发初始 update），再 `context.request_commit_selected(prefix+符号,"punct")`；移除处理器内 `set_input("")`/`clear_menu`，交 Session `settle_pending_commit` → `commit_text_typed` 发 commit 与清空 update，随后 `notify_select`，通知序列 `["update","commit","update","select"]` 对齐 C++ `PairPunct→ConfirmCurrentSelection` 选中直出。
+- [x] **夹具/差分**：新增 `minimal_punct_pair_quote`（speller delimiter 仅空格 + punctuator half_shape `"'": { pair: ['‘', '’'] }`）与 `punct-pair-quote-once`（'→‘，历史 punct ‘）、`punct-pair-quote-twice`（','→先 ‘ 后 ’，历史两条 punct）2 例；修复前 3 条 notifications 差异，修复后全字段 0 差；全量 **146 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 146 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`Punctuator` 唯一值标点通知/select 对齐，2026-12-18）
+
+- [x] **唯一值标点直出**：`commit_immediately` 区分 `ConfigItem::Value`（C++ `ConfirmUniquePunct → ConfirmCurrentSelection`，带 select）与 map `commit`（C++ `AutoCommitPunct → Context::Commit`，无 select）；Value 分支同样先 `push_input(&key_text)`，再 `request_commit_selected(prefix+symbol, "punct")`；map commit 保持 `request_commit`；两类均在提交前保留输入/菜单，由 `commit_text_typed` 清空并发后置 update。
+- [x] **夹具/差分**：新增 `minimal_punct_value`（half_shape `".": "。"`）与 `punct-unique-value-period`（`.`：提交「。」、历史 type punct、通知 `update,commit,update,select`）用例；修复前 1 条 notifications 差异，修复后全字段 0 差；全量 **147 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 147 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：交替标点静默切换 + 混合段整串提交，2026-12-18）
+
+- [x] **交替标点静默切换**：`Context::highlight_silent`（clamp 菜单数并同步末段 `selected_index`，不发 update）；`Punctuator` 列表候选同键重复分支改用 `highlight_silent(next)`，对齐 C++ `AlternatePunct` 只移动选中项不触发 update；新增 `min-punct-period-twice`（`.` 两次：preedit 。→．、菜单 selected_index=1、step1 无通知）修复前 1 条 notifications 差异，修复后 0 差。
+- [x] **混合段整串提交**：移除 Punctuator 对 composing 空格的旁路确认（C++ `!use_space && space && IsComposing` 直接 Noop 交编辑器）；`Session::select_candidate_from_key` 当 composition 段数 >1 时捕获前段各 segment 的选中 genuine 候选，`engine.select(index)` 提交整串（`commit_composition` 写入 phrase 你+punct 。 两条历史），逐前段候选 `learn_selected_entry`（学习 你，punct 不学习），同步 Session `last_committed/last_commit_type/commit_serial`、Lua 历史、编码历史与预测刷新。新增 `min-punct-period-space`（n,i,.,space：commit `你。`、history phrase 你 + punct 。、files `ni 你 c=1 d=1 t=1`、通知 commit,update,select），修复前 5 条字段差异 + files；修复后全字段 0 差。
+- [x] 全量 **149 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 149 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`Punctuator` 数字分隔符 commit 路径，2026-12-18）
+
+- [x] **数字分隔符 commit**：`gears/src/key_pipeline.rs` 新增 `is_after_digit_number`（提交历史末条 type 为 thru/raw 且 text 末字节为 ASCII 数字）；`Punctuator::process_key` 读取 `punctuator/digit_separators`（默认 `.:`）与 `punctuator/digit_separator_action`；当 action=="commit"、组合为空、处于数字后、当前字符属于分隔符且有 punct 定义时，`push_input(分隔符)`（update）→ `request_commit(分隔符,"punct")`（Session settle notify_commit + 清空 update），直接提交 punct 分隔符（对齐 C++ ConvertDigitSeparator 的 push→punct_number 翻译→digit_separator_commit Commit 行为）。
+- [x] **夹具/差分**：新增 `minimal_digit_separator`（punctuator `digit_separator_action: commit`）与 `punct-digit-separator-commit`（`1` 未处理记 thru；`.` 提交 punct `.`、通知 `update,commit,update`、input 清空；`2` 未处理记 thru）用例；修复前 13 条字段差异，修复后全字段 0 差；全量 **150 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 150 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git（非 commit 模式暂未实现：`punct_number` segment/tag + PunctTranslator 原样候选 + Forward/下一数字键合并 abort/commit 流程）
+
+### 本轮（W2.4：码表 `max_homographs` 普通查询差分覆盖，2026-12-18）
+
+- [x] 新增 `minimal_table_homographs`（table_translator + `translator/max_homographs: 2`）与 `table-homographs-shi`（s/sh/shi 三步）用例；oracle/Rust 全字段 0 差：`s`→completion 死/是/世/十/世界，`sh`→completion 是/世/十/世界，`shi`→table 是/世/十 + completion 世界。确认普通码表查询不按 max_homographs 截断（该参数用于造句词图每桶同音收集上限），无需业务代码修改。全量 **151 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 151 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`key_binder` `send` / `send_sequence` 差分覆盖，2026-12-18）
+
+- [x] 新增 `minimal_binder_sequence`（key_binder bindings F1 `send_sequence: "ni"`、F2 `send: "a"`）与 `binder-send-sequence-ni`（F1→input/preedit `ni`、两次 update、菜单「你」phrase）、`binder-send-single-a`（F2→input `a`、一次 update、菜单「爱」phrase）2 例；oracle/Rust 全字段 0 差，确认合成键按序回放与输入构建通知次数已对齐，无需业务代码修改。全量 **153 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 153 行，`check_golden.sh` rc=0；全量 **1043 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W4.7：用户库 double 格式单测固化，2026-12-18）
+
+- [x] 在 `dict/src/user_db.rs` 增加 `#[cfg(test)] mod tests` 两条：`format_cpp_double_matches_default_ostream_precision` 覆盖 0/1/0.1/1.095012479→1.09501/0.995012479→0.995012/123456/1000000→1e+06/0.0001/0.000099→9.9e-05；`user_db_value_pack_uses_cpp_double_format` 验证 `c=1 d=1.09501 t=2`。无业务逻辑改动；全量测试 **1045 passed / 0 failed / 17 ignored**，fmt/clippy 通过；合成差分 **153 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 153 行不变，`check_golden.sh` rc=0。未提交 git
+
+### 本轮（W2.5：Speller use_space 与 Context highlight_silent 单测固化，2026-12-18）
+
+- [x] `gears/tests/key_pipeline_test.rs` 新增 `speller_use_space_still_requires_space_in_delimiter`：delimiter "'" + use_space true 下空格仍 Noop、input 保持 `a`；`engine/tests/context_test.rs` 新增 `highlight_silent_updates_segment_without_update_notification`：菜单 3 候选+组合段，silent highlight(2) 更新 highlighted_index 与末段 selected_index 且 update_serial 不变。无业务代码改动；全量测试 **1047 passed / 0 failed / 17 ignored**，fmt/clippy 通过；合成差分 **153 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 不变，`check_golden.sh` rc=0。未提交 git
+
+### 本轮（W2.5：`Speller` `expecting_an_initial` 当前段起点条件，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` `Speller::process_key` 中 `expecting_an_initial` 条件补齐 `caret == context.composition().get_current_start_position()`（对齐 C++ `ctx->composition().GetCurrentStartPosition()`），当前段起点处期待首字母，不再仅按前一个字符 finals/非 alphabet 判断。
+- [x] **单测**：`key_pipeline_test::speller_expects_initial_at_current_segment_start`（alphabet zb、initials z；input zb、末段空段 [2,2]、caret2：b Noop 保持 zb，z Accepted）；全量 **1048 passed / 0 failed / 17 ignored**，fmt/clippy 通过；合成差分 **153 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 不变，`check_golden.sh` rc=0。未提交 git
+
+### 本轮（W2.5：`Punctuator` 数字分隔符非 commit / Forward 完整路径，2026-12-18）
+
+- [x] **punct_number 段与翻译**：`PunctSegmentorWithConfig` 保存 `digit_separators`（默认 `.:`），start=0 且当前分隔符在数字后时 tag `punct_number`；`PunctTranslator` 增 `punct_number` 分支输出原始分隔符候选（type punct、one-key preedit）；同时修正按当前段 `input` 匹配 tag/坐标（避免翻译多段时对后续 raw 段误用前段 punct_number 生成候选导致 `.2` 合并错误）。
+- [x] **默认 Forward 与下一数字提交**：`Context` 增 `request/take_pending_digit_separator_forward`（Session `set_input` 后对 composition `forward()` 并清 context menu，得到 `[punct_number guess, empty void]`、menu0、input/preedit `.`、通知 update）与 `request/take_pending_commit_composition`；Punctuator 默认 action 检测数字后分隔符 push_input+request_forward；下一数字/空格在 comp[0] punct_number 覆盖整串时 `abort_composition()` → `push_input(input+ch)` → request_commit_composition；Session 在该标记下执行 `engine.commit_composition()`（提交 `.2`、历史 `punct "."` + `raw "2"`、通知 `update,abort,update,commit,update`）并同步 Session last_committed/type/serial、Lua/encode/refresh。
+- [x] **夹具/差分**：新增 `punct-digit-separator-forward`（`minimal` 默认配置 `1 . 2`）覆盖非 commit 路径；修复前 step1/2 共 8 条字段差异（含 commit `.22`、history punct `.2`），修复后全字段 0 差；全量 **154 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 154 行，`check_golden.sh` rc=0；全量 **1048 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`Punctuator` 数字分隔符再解释为普通标点，2026-12-18）
+
+- [x] **ReconvertDigitSeparatorAsPunct**：Punctuator 在默认非 commit 数字分隔符状态（input 恰等于分隔符且 comp[0] tag punct_number）再次按同键时，不再追加输入：把 comp[0] tag 改为 `punct`、status=Void，调用 `reopen_previous_segment()` trim 尾部空 void 段并发 update；Engine 重组后得到单段 `[punct guess]`、input `.`、preedit `。`、菜单两候选 。/．。
+- [x] **夹具/差分**：新增 `punct-digit-separator-reconvert`（minimal `1 . .`）用例；修复前 step2 9 条字段差异（input `..`、tags punct_number、menu 单候选 `.` 等），修复后全字段 0 差；全量 **155 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 155 行，`check_golden.sh` rc=0；全量 **1048 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`Recognizer` `use_space` 开关对齐，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` `Recognizer::process_key` 读 `recognizer/use_space`（默认 false），空格仅在 `use_space` 为 true 时参与模式匹配（其他可打印字符 `0x21..0x7e`）；对齐 C++ `(use_space_ && ch==' ') || (ch>0x20 && ch<0x7f)`，避免未开 `use_space` 时尾部含空格 pattern 抢先消费空格。
+- [x] **夹具/差分**：新增 `minimal_recognizer_space`（recognizer patterns `space_pair: "^n $"`）与 `recognizer-space-ignored-without-use-space`（n,space：空格不被识别器消费，ExpressEditor 确认「你」，学习 test.userdb，通知 commit,update,select）用例；修复前 10 条字段差异 + files，修复后全字段 0 差；全量 **156 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 156 行，`check_golden.sh` rc=0；全量 **1048 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`Selector` 小键盘数字选词，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` `Selector::process_key` 按 keycode 判定选词数字：ASCII `0x31..0x39`/`0x30` 与 X11 keypad `KP_1..KP_9`/`KP_0`（`0xffb1..0xffb9`/`0xffb0`）均映射到 1..9/0 的候选下标（同 C++ `Selector::ProcessKeyEvent` 的 `XK_0..XK_9` 与 `XK_KP_0..XK_KP_9` 分支）；`menu/alternative_select_keys` 仍按字符匹配。
+- [x] **夹具/差分**：新增 `select-keypad-digit`（minimal `b, KP_2`：第 2 候选「百度」提交，历史 phrase 百度，通知 `commit,update,select`）用例；修复前 KP_2 未被 Selector 消费无提交，修复后全字段 0 差；全量 **157 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 157 行，`check_golden.sh` rc=0；全量 **1048 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`Navigator` 小键盘导航与光标移动通知，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` `Navigator::process_key` 支持 keypad：`KP_Home(0xff95)`/`KP_End(0xff9c)` 同 Home/End；`KP_Left/KP_Up(0xff96/0xff97)` 光标左移一字符，`KP_Right/KP_Down(0xff98/0xff99)` 右移一字符；Home/End 及 keypad 左右移动后 `notify_update()` 触发 Engine sync compose（对齐 C++ set_caret_pos update），左右移动前 `clear_menu()` 以按 caret 前缀重建 segment 菜单与 context 菜单。
+- [x] **夹具/差分**：新增 `navigator-keypad-home`（n,i,KP_Home：caret0、通知 update）与 `navigator-keypad-left`（n,i,KP_Left：caret1、active 前缀 n 对应的 segments[0].end1/menu3 候选 你/你好/诺/preedit n/quality n）2 例；修复前分别 1/6 条字段差异，修复后全字段 0 差；全量 **159 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 159 行，`check_golden.sh` rc=0；全量 **1048 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：Selector/Navigator keypad 单测固化，2026-12-18）
+
+- [x] `gears/tests/key_pipeline_test.rs` 新增 `selector_keypad_digit_selects_candidate`（菜单 a/b/c，KP_2→take_pending_select_index Some(1)）与 `navigator_keypad_moves_caret_and_notifies_update`（input ni，KP_Left 0xff96→caret1 且 update_serial 增加）；无业务代码改动。
+- [x] 全量测试 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过；合成差分沿用上一轮代码结果 **159 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 159 行不变。未提交 git
+
+### 本轮（W2.5：`Selector` alternative_select_keys 排他 + `ExpressEditor` DirectCommit，2026-12-18）
+
+- [x] **Selector**：`menu/alternative_select_keys` 非空且非 ctrl 时只按该串字符定位候选下标，不再回退 ASCII/小键盘数字（对齐 C++ if/else if）；空配置保持数字+KP 数字路径。
+- [x] **ExpressEditor DirectCommit**：非 fluid 且无 ctrl/alt/super 的可打印 0x21..0x7e 字符在正在组合时 `request_commit_composition()` 并返回 `Rejected`（对齐 C++ `Editor::DirectCommit`: ctx->Commit()+kRejected）；fluid 则 push_input+begin_editing Accepted。Context 新增 `has_pending_commit_composition`，Engine process_key_inner 在存在 pending commit composition 时暂缓 `notify_unhandled_key`；Session pending commit composition 处理提交/同步后若 accepted=false 则 `notify_unhandled_key` + `on_unhandled_key`（写入 thru 记录）并返回 false。
+- [x] **夹具/差分**：新增 `minimal_select_alt`（`menu.alternative_select_keys: "asdf"`）与 `select-alternative-keys-disable-digits`（b,2：2 不触发选词，编辑器 DirectCommit 提交 phrase 把，随后 unhandled_key:2 记 thru 2，通知 commit,update,unhandled_key:2，files 空）用例；修复前 5 条字段差异+files，修复后全字段 0 差；全量 **160 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 160 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`editor/char_handler` 配置与 `ExpressEditor` 字符处理器分派，2026-12-18）
+
+- [x] `gears/src/key_pipeline.rs` `ExpressEditor` 新增 `char_handler: EditorCharHandler::{DirectCommit,AddToInput,Noop}`：`ExpressEditor::default()` DirectCommit、`ExpressEditor::fluid()` AddToInput；`ensure_loaded` 读 `editor/char_handler`（`direct_commit`/`add_to_input`/`noop`，非法保留默认），未绑定可打印字符 0x21..0x7e 按配置分派（不再仅按 fluid 固定）；`editor/bindings` 解析在无 map 时不再提前 return（先读 char_handler）。
+- [x] **夹具/差分**：新增 `minimal_editor_char_noop`（`editor: {char_handler: noop}`）与 `editor-char-handler-noop-keeps-composition`（b,`;`：`;` 未绑定，不提交组合，保持 input b/preedit b/段 abc guess/4 候选；unhandled_key:semicolon 仅记 thru `;`，files 空）用例；修复前会按默认 DirectCommit 提交 把，修复后全字段 0 差；全量 **161 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 161 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`Recognizer` `GetMatch` 起点与 confirmed 约束，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` `Recognizer::process_key` 对 input+ch 从 `composition.get_confirmed_position()` 起的 active input 执行 `Regex::find`，仅当匹配终点覆盖 active input 末尾且绝对起点（confirmed + found.start）等于 `composition.get_current_end_position()` 或任一 segment.start 时接受（对齐 C++ `RecognizerPatterns::GetMatch`：boost regex_search(active_input) 后 end==input.length 且 start==j/segment start）。
+- [x] **夹具/差分**：新增 `minimal_recognizer_tail`（recognizer pattern `late_match: "i;"`）与 `recognizer-rejects-mid-token-match`（n,i,`;`：`i;` 起点在当前段中间不允许，识别器不消费 `;`，Editor DirectCommit 提交 phrase 你、unhandled_key:semicolon 记 thru `;`，通知 commit,update,unhandled_key:semicolon）用例；修复前旧全串 find 会误接受 `;` 保持组合，修复后全字段 0 差；全量 **162 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 162 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（W2.5：`fluid_editor` `AddToInput` 已选段 + raw 尾段菜单/preedit 对齐，2026-12-18）
+
+- [x] **实现**：`ExpressEditor::fluid` 未绑定可打印字符默认 AddToInput（push_input+begin_editing Accepted）已有；Session::set_input 检测实际 Engine composition 末段 tag `raw` 且前段含选中 `abc` 候选时清空 context 菜单并跳过 engine_links 搬运（保持组合段/已选候选供 preedit 渲染，不把前段或整串旧候选暴露为 context 菜单），得到 input `b;`、segments [(0,1 abc guess menu),(1,2 raw guess menu)]、context menu0、preedit `把;`、通知 update。
+- [x] **夹具/差分**：新增 `minimal_fluid`（standard processors 的 express_editor 替换 fluid_editor）与 `fluid-editor-adds-unbound-char`（b,`;`）用例；修复前 menu.count 与 preedit（Rust `把b;`/5 候选）差异，修复后全字段 0 差；全量 **163 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 163 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（fluid_editor 空格 Confirm 选中但不 auto_commit，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` `ExpressEditor::run_action(Confirm)` 在 `self.fluid && context.menu().is_some()` 时不再走 select_menu_candidate 提交路径，而是清 context 菜单并 `request_confirm_selection()`；Engine.process_key_impl 调 `confirm_current_selection` → mark_confirmed_selection/OnSelect，因 `_auto_commit=false` 只 forward 空尾段并发 `select` 通知，不提交不学习（express 保持原提交路径）。
+- [x] **夹具/差分**：新增 `fluid-editor-space-confirm`（minimal_fluid b,space：input b、preedit 把、commit空、history空、segments [abc [0,1] confirmed, void [1,1]]、menu0、通知仅 select、files 空）用例；修复前 9 条字段差异+files，修复后全字段 0 差；全量 **164 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 164 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（ScriptTranslator `effective_input` 多段片段绝对偏移，2026-12-18）
+
+- [x] **修复**：`dict/src/translator.rs` `effective_input` 在非空 `segmentation.input()` 与传入段切片长度不同时，查找当前未翻译（status<Guess）且 tag 匹配的段并返回绝对 `segment.start`（旧空 Segmentation 测试/找不到场景保留 offset0 回退），使 `translate_script_phrases` 的 PhraseCandidate start/end 与 GraphSyllabifier origin 使用绝对坐标；`fluid_editor` 确认段后继续输入 n/i 的候选 start/end 与 preedit 正确。
+- [x] **夹具/差分**：新增 `fluid-editor-second-segment`（minimal_fluid b,space,n,i：第二段候选 start1/end2（n）/end3（ni）、preedit `把n`/`把ni`，段 abc confirmed + abc guess）用例；修复前 10 条字段差异（候选 start/end 相对0、preedit `把nn`/`把nii`），修复后全字段 0 差；全量 **165 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 165 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（fluid_editor Return CommitComposition 整串提交 + confirmed 候选学习，2026-12-18）
+
+- [x] **实现**：`ExpressEditor::run_action(CommitComposition)` 在 fluid+context 菜单且 `composition.back().get_selected_candidate().is_some()` 时 `request_confirm_selection()+request_commit_composition()`；Engine pending confirm 走 OnSelect 确认当前段并 notify_select，随后 Session pending commit composition 处理提交整串（历史 phrase 把/phrase 你/raw ""、通知 select,commit,update）。各处 fluid 分支仅在段有 selected candidate 时生效，无段菜单的 Session 阴影 API 路径保留旧 select/commit 行为。
+- [x] **学习收尾**：Session pending commit composition 提交前捕获 status>=Confirmed 且带 code 的已选候选，按段序 `learn_selected_entry`（files ba 把 c=1 d=1 t=1、ni 你 c=1 d=1 t=2），last_commit_type 取末候选类型；Guess 段 DirectCommit 与 punct digit 不学习保持。修复首轮全量测试中 `fluid_editor_return_commits_composition` 阴影路径回归（1050 passed）。
+- [x] **夹具/差分**：新增 `fluid-editor-enter-commit`（minimal_fluid b,space,n,i,Return：commit 把你、files 两学习词）用例；修复前 10 条字段差异+files，修复后全字段 0 差；全量 **166 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 166 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（多段 confirmed 提交与 core_word_length: 2 差分覆盖，2026-12-18）
+
+- [x] **夹具/差分**：新增 `minimal_fluid_core`（fluid_editor + `translator/core_word_length: 2`）与 `fluid-core-word-multi-confirmed`（b,space,n,i,Return：首段把 confirmed、第二段你确认后整串提交）用例；oracle/Rust 全字段 0 差：commit 把你、history phrase 把+phrase 你+raw ""、通知 select,commit,update、files `ba \t把 c=1 d=1 t=1` 与 `ni \t你 c=1 d=1 t=2`（无额外合并词条），确认 D-081 confirmed 段分别学习在此配置下与 C++ 输出一致，无业务代码修改；全量 **167 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 167 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（fluid_editor Ctrl+Return CommitRawInput 清理未确认段提交，2026-12-18）
+
+- [x] **实现**：`gears/src/key_pipeline.rs` `ExpressEditor::run_action` 将 `CommitRawInput` 从 `CommitScriptText` 拆开；input 非空且正在组合时 `clear_non_confirmed_composition()` 清除尾部未确认 guess 段（保留 confirmed 段并 forward 空尾段）+`request_commit_composition()`；Session pending commit 提交 Engine.commit_composition：confirmed 把 + 尾 raw `ni` → commit `把ni`、history phrase 把/raw ""/raw "ni"（raw 来自空尾段+剩余输入）、通知 commit,update，仅学习 confirmed 的 把（files ba 把 c=1 d=1 t=1）；无组合时保持 raw 提交回退。
+- [x] **夹具/差分**：新增 `fluid-editor-ctrl-return-raw`（minimal_fluid b,space,n,i,Control+Return：commit 把ni、3 条历史记录、仅学习 把）用例，修复前 commit bni/单 raw/无 files（5 条字段差异+files），修复后全字段 0 差；另新增 `fluid-editor-backspace-after-confirm`（b,space,BackSpace：confirmed 把退回 guess b、input b/preedit b/menu4 候选/通知 update）覆盖用例 0 差；全量 **169 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 169 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（fluid_editor Shift+Return CommitScriptText 脚本文本上屏，2026-12-18）
+
+- [x] **实现**：`engine/src/composition.rs` 抽自由函数 `script_text(segmentation, keep_selection)`（Composition::get_script_text 委托）；`ExpressEditor::run_action(CommitScriptText)` 改为 `context.request_script_commit()`；`Context` 增 pending_script_commit 与 request/take；Session 按键后检测该标记，取 `script_text(context.composition(), true)`（confirmed 把文本 + guess 你 preedit ni → `把ni`）写 last_committed/last_commit_type，随后 `context.clear()` 仅发 update，不写 commit_history/不学习/files 不变。
+- [x] **夹具/差分**：新增 `fluid-editor-shift-return-script`（minimal_fluid b,space,n,i,Shift+Return：commit 字段 `把ni`、history 空、通知仅 update、files 空）用例；修复前 commit `bni`、history 单 raw、通知 commit+update，修复后全字段 0 差；全量 **170 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 170 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（Editor CommitComment 空注释仍消费按键，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` `ExpressEditor::run_action(CommitComment)`：有候选但 comment 为空时不再 `return Noop`，不请求提交/不改输入/不通知，最终 `Accepted`，对齐 C++ `Editor::CommitComment`（仅 comment 非空才 sink+Clear，但函数恒 true）。
+- [x] **夹具/差分**：新增 `fluid-editor-commit-comment`（minimal_fluid b,space,n,i,Control+Shift+Return：input bni、preedit 把ni、菜单 你 phrase comment空、commit/history 空、通知 []）用例；修复前通知多 `unhandled_key:Shift+Control+Return`，修复后全字段 0 差；全量 **171 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 171 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（Editor Escape CancelComposition 清除未确认段保留 confirmed 前缀，2026-12-18）
+
+- [x] **修复**：`api/src/session/input.rs` Session::set_input 的混合前缀判定将尾段条件从仅 tag raw 扩展为 `tag raw || segment.start==segment.end`：当已选前缀（前段 abc 已选候选）后接空 guess 尾段时，清 context 菜单并跳过旧候选链接搬运，保留组合供 preedit 渲染。`ExpressEditor::CancelComposition` 已走 clear_previous_segment/clear 路径，Escape 将 bni 回退 b 保留 confirmed 把 + 空 guess [1,1]。
+- [x] **夹具/差分**：新增 `fluid-editor-escape-after-confirm`（minimal_fluid b,space,n,i,Escape：input b、preedit 把、context menu0、segments abc confirmed [0,1] + 空 guess [1,1]、通知 update）用例；修复前 preedit 把b/menu5，修复后全字段 0 差；全量 **172 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 172 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（Editor Ctrl+BackSpace BackToPreviousSyllable 先 reset composition 再 reopen，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` `ExpressEditor::run_action(BackToPreviousSyllable)` pop_input 成功后先 `composition_mut().reset(&current_input)`，等效 C++ PopInput 同步 update 触发 Engine Compose 弹出未确认尾段/forward 空段，再 `reopen_previous_segment()` trim 空尾段并将 confirmed 段 reopen 为 guess 并第二次 notify_update；fluid bni 按 Ctrl+BackSpace 后最终单段 abc [0,1] guess、menu5、preedit b、通知 update×2。
+- [x] **夹具/差分**：新增 `fluid-editor-ctrl-backspace-syllable`（minimal_fluid b,space,n,i,Control+BackSpace）用例；修复前 preedit 把、segments confirmed+空段、menu0、单 update，修复后全字段 0 差；全量 **173 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 173 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（Editor Ctrl+Delete DeleteCandidate：XK_DELETE 修正与撤词不移除当前菜单，2026-12-18）
+
+- [x] **修复 keycode**：`gears/src/key_pipeline.rs` `XK_DELETE` 由错误 `0xff9f`（KP_Delete）改为 `0xffff`（X11 Delete，key_table Delete 0xffff / C++ Editor bindings）；此前 Ctrl+Delete 完全未绑定落入 unhandled_key:Control+Delete。
+- [x] **撤词不撤显示**：`EditorAction::DeleteCandidate` 改为 `context.request_delete_candidate()`；Session 按键后处理：读取 context 菜单高亮候选，存在则先 `notify_update`，按候选 code/text 对用户库 `update_entry(-1)` 并 persist（prediction/sentence 跳过），再 `notify_delete` + `run_lua_delete`，但不 remove_candidate，当前菜单仍保留原5候选；files `ba 把 c=-1 d=0 t=1`、通知 update,delete。单测更新为 `editor_delete_candidate_requests_session_delete`（0xffff Ctrl、pending=false→true）。
+- [x] **夹具/差分**：新增 `fluid-editor-control-delete-candidate`（minimal_fluid b,Control+Delete）用例；修复后全字段 0 差；全量 **174 cases / 0 未解释 / 37 条已登记 / 0 过期**，golden 重生成 174 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（Editor DeleteChar 无字符可删仍 Accepted + 清零 t9-delete 通知登记，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` `ExpressEditor::run_action(DeleteChar)`：调用 `context.delete_input(1)` 后恒返回 `Accepted`（C++ Editor::DeleteChar 调 DeleteInput 后 return true；无可删位置时不发 update 但按键不 unhandled）。b 光标末尾按 Delete 得 input b/preedit b/菜单5/通知 []，不再出现 `unhandled_key:Delete`。
+- [x] **夹具/差分/账本**：新增 `fluid-editor-delete-at-end`（minimal_fluid b,Delete）用例，修复后全字段 0 差；运行差分报 stale `t9-delete-2-notifications`，确认该 W7.9 登记因 Delete 不再 unhandled 而自动消解，删除账本条目（37→36），W7.9 余 `t9-nav-left` notifications 1 条；全量 **175 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 175 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（ScriptTranslator enable_correction 探测与回退记录，2026-12-18）
+
+- [ ] **探测结论（未落地）**：临时给 `ScriptTranslator` 加 `enable_correction` 并调用既有 `algo::NearSearchCorrector`，用 oracle 方案 `translator/enable_correction: true` 采集 `n`,`o`：C++ 输入 n 菜单仍 3 候选 你/你好/诺；输入 no 菜单 诺(正常 no)+你(纠错 ni, quality 1.0000000100000006)。Rust 因 `NearSearchCorrector::search` 简化实现把 n 的邻键 b/m 也加入纠错音节边，输入 n 错产 把/百度/吧/北京/百 5 候选，差异 4 条。该接线与临时夹具已全部撤回（translator.rs 无残留、fixtures 恢复 65 schemas→clean build），待按 C++ `NearSearchCorrector::ToleranceSearch` 重写 corrector 并处理 path is_correction/credibility 与 max_corrections=4 后再落地。
+- [x] 回退后干净重建 fixtures 复验：合成差分 **175 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 175 行 `cmp=0`；未提交 git。
+
+### 本轮（ScriptTranslator enable_correction 落地 + corrector 单字符邻键门控，2026-12-18）
+
+- [x] **实现**：`dict/src/translator.rs` ScriptTranslator 新增 `enable_correction: bool`（默认 false，`configure_with_namespace` 读 `{namespace}/enable_correction`）；`translate` 中开启时调用 `syllabifier.enable_correction(NearSearchCorrector::new())`，将纠错音节边注入 Script 词图。
+- [x] **corrector 修正**：`algo/src/corrector.rs` `NearSearchCorrector::search` 仅在 `len >= 2` 时展开键盘邻键替换（转置已要求len>=2），避免单字符拼音缩写前缀 n 经邻键 b/m 被误当成 ba 等合法音节；保留完整匹配与原样插入及既有 replaced/transpose 行为。
+- [x] **夹具/差分**：新增 `minimal_script_correction`（`translator/enable_correction: true`）与 `script-correction-near-neighbor-o`（n,o）：输入 n 仍正常候选 你/你好/诺，输入 no 输出正常 诺(no)+纠错 你(ni，quality 1.0000000100000006、preedit no)；修复前 Rust 因单字符邻键误产 把/百度/吧等5候选/4条差异，修复后全字段 **0 差**；全量 **176 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 176 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（ScriptTranslator 近邻纠错多位置组合枚举，2026-12-18）
+
+- [x] **修复**：`algo/src/corrector.rs` `NearSearchCorrector::search` 对长度>=2 前缀不再只枚举单处键盘邻键替换，改用递归 `collect_variants` 在最多5处位置选择原字符或邻键替换（distance 累计阈值5，对齐 C++ ToleranceSearch 传入 threshold=5），并保留原样完整匹配与相邻转置。输入 bo 现在同时产出单处替换 b→n 的 诺(no) 与两处替换 b→n,o→i 的 你(ni)。
+- [x] **夹具/差分**：新增 `script-correction-first-letter-neighbor`（minimal_script_correction b,o：2候选 你 quality1.0000000100000006 preedit bo + 诺 quality1.0000000080000002 preedit bo）用例；修复前仅单候选 诺（menu.count/text 2条差异），修复后全字段 0 差；全量 **177 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 177 行，`check_golden.sh` rc=0；全量 **1050 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（近邻纠错多位置组合单测固化，2026-12-18）
+
+- [x] `algo/tests/corrector_test.rs` 新增 `case_near_multi_position_substitute`：prism 音节 ni/no，输入 bo，断言 edge[0][2] 同时存在 is_correction 标记的 ni 与 no；锁定 D-092 递归多位置邻键替换行为，无业务代码改动。
+- [x] 全量测试 **1051 passed / 0 failed / 17 ignored**（新增1条），fmt/clippy 通过；合成差分沿用 D-092 实现结果 **177 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 177 行 `cmp=0`。未提交 git
+
+### 本轮（Recognizer use_space: true 空格消费差分覆盖，2026-12-18）
+
+- [x] **夹具/差分**：新增 `minimal_recognizer_space_on`（recognizer `use_space: true` + `space_pair: "^n $"`）与 `recognizer-space-consumed-with-use-space`（n,space：input/preedit `n `、单段 abc [0,2] tags 含 space_pair status guess、菜单 你/你好/诺、通知 update）覆盖用例，oracle/Rust 全字段 0 差，确认 D-071 的 use_space 启用分支与 pattern tag 注入已对齐，无需业务代码修改；全量 **178 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 178 行，`check_golden.sh` rc=0；全量 **1051 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（Navigator KP_Right/KP_Down 到末尾回绕 GoHome，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` `Navigator::process_key` 的 `0xff98 | 0xff99`（KP_Right/KP_Down → RightByChar）分支在 caret 后无字符且 caret>0 时 `begin_editing()` + `set_caret_pos(0)` + `notify_update()`，对齐 C++ `MoveRight || GoHome`；不回绕时仍清菜单并右移一字符。
+- [x] **夹具/差分**：新增 `navigator-keypad-right-wraps`（minimal n,i,KP_Right：input ni、caret_pos0、preedit ni、菜单 你 phrase、通知 update）用例；修复前 caret2/通知空（2条字段差异），修复后全字段 0 差；全量 **179 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 179 行，`check_golden.sh` rc=0；全量 **1051 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（Navigator KP_Left/KP_Up 到开头回绕到末尾，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` `Navigator::process_key` `0xff96 | 0xff97`（KP_Left/KP_Up → LeftByChar）分支增加 else if caret==0 && input非空：`begin_editing` + `set_caret_pos(input.len())` + `notify_update()`，对齐 C++ `MoveLeft || GoToEnd`；不回绕时仍清菜单左移一字符并发 update。
+- [x] **夹具/差分**：新增 `navigator-keypad-left-wraps`（minimal n,i,KP_Home,KP_Left：KP_Home 后 caret0；KP_Left 回绕到 caret2、input/preedit ni、菜单 你 phrase、通知 update）用例；修复前 caret0/通知空（2条字段差异），修复后全字段 0 差；全量 **180 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 180 行，`check_golden.sh` rc=0；全量 **1051 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（ExpressEditor Home + Delete 中间删字符差分覆盖，2026-12-18）
+
+- [x] **夹具/差分**：新增 `editor-home-delete-char`（minimal n,i,Home,Delete）：Home 后 input/preedit ni、caret0、菜单 你、通知 update；Delete 后 input/preedit i、caret0、菜单空、通知 update；oracle/Rust 全字段 0 差，确认 XK_DELETE=0xffff 修正后普通 DeleteChar 绑定及 caret 重组/通知已对齐 C++，无需业务代码修改；全量 **181 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 181 行，`check_golden.sh` rc=0；全量 **1051 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（Navigator Ctrl+Left/Ctrl+Right 音节移动后 notify_update，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` Navigator ctrl 分支：`XK_LEFT` previous_syllable_start、`XK_RIGHT` next_syllable_end 设置 caret 后补 `notify_update()`；同时 ExpressEditor ctrl 左右分支也补 notify（一般由先行的 Navigator 消费）；对齐 C++ LeftBySyllable/RightBySyllable 的 update 通知，使引擎按新 caret 重组并刷新菜单。
+- [x] **夹具/差分**：新增 `editor-control-left-syllable`（minimal n,i,h,a,o,Control+Left：caret0、preedit nihao、段 [0,5] guess、菜单 你好/你、通知 update）用例；修复前通知为空（1条字段差异），修复后全字段 0 差；全量 **182 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 182 行，`check_golden.sh` rc=0；全量 **1051 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（Editor CommitComment 非空注释 sink+Clear 不写历史，2026-12-18）
+
+- [x] **实现**：`engine/src/context.rs` 新增 `pending_sink_text: Option<String>` 与 `request_sink_text/take_pending_sink_text`；`gears/src/key_pipeline.rs` `run_action(CommitComment)` 对非空 comment 改 `request_sink_text(comment)`，不再 request_commit raw 或手工清输入/菜单；`api/src/session/input.rs` 按键后处理 pending sink text：last_committed=comment、last_commit_type raw，`context.clear()` 仅发 update，不写 commit_history/不学习/不 notify commit，返回 accepted。
+- [x] **夹具/差分**：新增 `minimal_fluid_hints`（fluid_editor + translator spelling_hints:1 + always_show_comments:true）与 `fluid-editor-commit-comment-text`（b,space,n,i,Control+Shift+Return：选中 你 comment ni）用例；oracle/Rust 均 commit字段 ni、history空、通知仅 update、files空；修复前 Rust history.len1、通知 update+commit（2条字段差异），修复后全字段 0 差；空注释仍 Accepted 无通知（D-085）保持；全量 **183 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 183 行，`check_golden.sh` rc=0；全量 **1051 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（Navigator Ctrl+Left/Ctrl+Right 无位移不发 update，2026-12-18）
+
+- [x] **修正**：`gears/src/key_pipeline.rs` Navigator ctrl 分支不再无条件 notify：仅当 target != caret 时 begin_editing/set_caret_pos/notify_update；两端无位移时不改状态不通知但仍 Accepted。修复上轮在末尾按 Ctrl+Right 多发的 update（Oracle 通知为空）。
+- [x] **夹具/差分**：新增 `editor-control-right-syllable`（minimal n,i,h,a,o,Control+Right：最终 caret5、preedit nihao、菜单 你好/你、通知 []）用例，修复前多1条 update 通知，修复后全字段 0 差；既有 Control+Left 实际移动仍通知 update；全量 **184 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 184 行，`check_golden.sh` rc=0；全量 **1051 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（Navigator Ctrl+Left 起始边界不动/不通知覆盖，2026-12-18）
+
+- [x] **夹具/差分**：新增 `editor-control-left-at-start`（minimal n,i,KP_Home,Control+Left：KP_Home 使 caret0，Ctrl+Left 仍 caret0、input/preedit ni、菜单 你 phrase、通知 []）覆盖用例，oracle/Rust 全字段 0 差，确认 D-100 的 target==caret 保护覆盖左边界，无需业务代码修改；全量 **185 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 185 行，`check_golden.sh` rc=0；全量 **1051 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（Navigator Ctrl+Right 从开头实际移动/通知覆盖，2026-12-18）
+
+- [x] **夹具/差分**：新增 `editor-control-right-syllable-step`（minimal n,i,h,a,o,KP_Home,Control+Right：KP_Home 使 caret0，Ctrl+Right 后 caret5、input/preedit nihao、单段 [0,5] guess、菜单 你好/你、通知 update）用例，oracle/Rust 全字段 0 差，确认 D-100 target!=caret 实际移动分支通知与光标位置正确，无需业务代码修改；全量 **186 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 186 行，`check_golden.sh` rc=0；全量 **1051 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（NearSearchCorrector 完整键盘邻键表 + 数字键容差单测，2026-12-18）
+
+- [x] **实现**：`algo/src/corrector.rs` `keyboard_neighbors` 从仅 a-z 字母扩展到 C++ `keyboard_map` 全部可打印按键：数字 `1..0`、`- = [ ] \ ; ' , . /` 的邻键映射（如 `1→2 q w`、`0→9 - o p [`、`;→l '` 等），补齐数字/标点键盘容差布局。
+- [x] **单测/验证**：`corrector_test` 新增 `case_near_digit_keyboard_neighbor`（prism 音节 1i、2i，输入 1i → edge[0][2] 中 2i 标记 is_correction）；全量测试 **1052 passed / 0 failed / 17 ignored**，fmt/clippy 通过；合成差分 **186 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 186 行 `cmp=0`。未提交 git
+
+### 本轮（fluid_editor 配置 char_handler direct_commit 覆盖默认 AddToInput，2026-12-18）
+
+- [x] **夹具/差分**：新增 `minimal_fluid_direct_char`（fluid_editor + editor.char_handler direct_commit）与 `fluid-editor-direct-char-override`（b,`;`：未绑定字符走 DirectCommit 提交 phrase 把，history phrase 把+thru `;`、通知 commit,update,unhandled_key:semicolon、files空）用例；oracle/Rust 全字段 0 差，确认 D-076 配置读取优先级能覆盖 fluid 默认 AddToInput，无需业务代码修改；全量 **187 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 187 行，`check_golden.sh` rc=0；全量 **1052 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（fluid_editor F5 toggle_selection 选中但不 auto_commit，2026-12-18）
+
+- [x] **修复**：`gears/src/key_pipeline.rs` `run_action(ToggleSelection)`：`reopen_previous_segment()` 失败且 context 有菜单时，若 fluid 且 composition.back 已有 selected candidate，则清 context 菜单 + `request_confirm_selection()`（Engine ConfirmCurrentSelection→OnSelect 按 `_auto_commit=false` 标段 Confirmed/forward 空尾段/notify_select，不提交不学习）；express 与阴影无段候选路径保持原 select_menu_candidate。
+- [x] **夹具/差分**：新增 `minimal_fluid_toggle_f5`（fluid_editor + editor.bindings F5: toggle_selection）与 `fluid-editor-toggle-selection-f5`（b,F5：input b、preedit 把、commit/history 空、segments abc confirmed + void [1,1]、菜单空、通知仅 select、files空）用例；修复前 Rust 错误提交 把并学习 files/通知 commit,update,select（9条字段差异+files），修复后全字段 0 差；全量 **188 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 188 行，`check_golden.sh` rc=0；全量 **1052 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（ExpressEditor F5 toggle_selection 自动提交对照覆盖，2026-12-18）
+
+- [x] **夹具/差分**：新增 `minimal_express_toggle_f5`（express_editor + editor.bindings F5: toggle_selection）与 `express-editor-toggle-selection-f5`（b,F5：commit 把、history phrase 把、菜单空、通知 commit,update,select、files `ba 把 c=1 d=1 t=1`）用例；oracle/Rust 全字段 0 差，与 D-105 fluid 下仅 select 不提交/不学习形成对照，确认配置化 toggle_selection 两种编辑器 auto_commit 分支均正确，无需业务代码修改；全量 **189 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 189 行，`check_golden.sh` rc=0；全量 **1052 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（ExpressEditor F5 commit_raw_input 对照覆盖，2026-12-18）
+
+- [x] **夹具/差分**：新增 `minimal_express_raw_f5`（editor.bindings F5: commit_raw_input）与 `express-editor-commit-raw-f5`（b,F5：最终 input/preedit 空、commit `b`、history phrase→单 raw `b`、菜单空、通知 commit,update、files空）用例；oracle/Rust 全字段 0 差，确认 D-083 的 CommitRawInput 在 express 单段 guess 组合下提交 raw `b`、清组合及通知口径正确，无需业务代码修改；全量 **190 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 190 行，`check_golden.sh` rc=0；全量 **1052 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
+### 本轮（ExpressEditor F5 commit_script_text 对照覆盖，2026-12-18）
+
+- [x] **夹具/差分**：新增 `minimal_express_script_f5`（editor.bindings F5: commit_script_text）与 `express-editor-commit-script-f5`（b,F5：guess 段 preedit b 经 sink 直接上屏；commit字段 b、input/preedit空、history空、通知仅 update、files空）用例；oracle/Rust 全字段 0 差，确认 D-084 的 script_text 与仅 clear/update 语义同样适用于 express 自定义绑定，无需业务代码修改；全量 **191 cases / 0 未解释 / 36 条已登记 / 0 过期**，golden 重生成 191 行，`check_golden.sh` rc=0；全量 **1052 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git
+
 ### 下一步
+
+- [x] Round 63 残余已解决：`fluid_editor` `AddToInput` 已选段+raw 尾段菜单/preedit 对齐（D-078）。
 
 - [x] W1.7 increment 5：filters 迁引擎组件（`reverse_lookup_filter`、`contextual_suggestions` 重排、charset/single_char filter、t9 单字提权、`lua_filters` 懒挂）
 - [x] W1.7 increment 6：影子提交（挂起提交统一结算/合成键 fallback 缓冲口径对齐）+ `option_state` 镜像收口
+- [ ] W2 进行中：继续 W2.1/W2.2 剩余 `enable_*`（补全限制/纠错待做）、句子提交 `UpdateElements`/`core_word_length` 分段学习/衰减细化、用户库浮点精度/事务回滚、纠错与 T9 增量、`canonicalize` 更多规则/错误回退；W2.5 `speller` `FindEarlierMatch` 提交后递归切分余串分支；W2.7 `schema_list`/`switch` 等；W2.6 剩余 reverse_lookup_filter tag 差分、memory 完整学习、unity_table_encoder、cjk_minifier
 - [ ] 无 `engine` 段 schema 的 fill-in 分歧（C++ 空链透传 vs Rust 补标准链，D-010 延伸；probe2 nd-* 记录）
 - [ ] 合成账本剩余簇：133 条（按账本 work_item 逐条修；含 increment 6 暴露的 10 条 W2.7 predictor 生命周期差异）
 - [ ] W4.7 `UserDbValue::pack` 浮点格式（C++ `std::ostringstream` 默认 6 位有效数字 vs Rust 全精度）、用户库事务式写入与回滚、剩余用户库学习链路

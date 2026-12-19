@@ -182,6 +182,12 @@ impl Menu {
         self.candidates.push(candidate);
     }
 
+    /// 拉齐整条翻译链后的候选快照（已应用 uniquifier 合并补丁，保留菜单本身）。
+    pub fn all_candidates(&mut self) -> Vec<CandidatePtr> {
+        self.prepare_all();
+        self.candidates.clone()
+    }
+
     pub fn get_candidate_at(&mut self, index: usize) -> Option<CandidatePtr> {
         if index >= self.candidates.len() && index + 1 > self.prepare(index + 1) {
             return None;

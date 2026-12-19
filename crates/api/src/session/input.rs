@@ -2,6 +2,21 @@ use super::Session;
 use crate::types::USER_COMPLETION_LIMIT;
 use crate::*;
 
+fn speller_candidate_auto_selectable(candidate: &engine::candidate::CandidatePtr) -> bool {
+    let genuine = engine::candidate::get_genuine_candidate(Some(candidate));
+    genuine.as_ref().is_some_and(|genuine| {
+        genuine
+            .as_any()
+            .downcast_ref::<engine::candidate::SimpleCandidate>()
+            .is_some()
+            || (genuine
+                .as_any()
+                .downcast_ref::<engine::candidate::PhraseCandidate>()
+                .is_some()
+                && matches!(candidate.candidate_type(), "table" | "user_table"))
+    })
+}
+
 impl Session {
     pub fn set_input(&mut self, input: &str) {
         self.page_no = 0;
@@ -108,9 +123,34 @@ impl Session {
         // W1.7：引擎组件链产出候选——末段段菜单优先（逐段翻译的并集流），
         // 没有时取整串兜底菜单（`install_context_menu_fallback` 产物）；
         // 脚本类候选延后与用户词、句候选交错，其余按链序保留。
-        let engine_links = self.take_engine_translations();
+        let has_selected_prefix_raw_tail = {
+            let segments = self.engine.context().composition().segments();
+            segments
+                .last()
+                .is_some_and(|segment| segment.has_tag("raw") || segment.start == segment.end)
+                && segments.len() > 1
+                && segments.iter().take(segments.len() - 1).any(|segment| {
+                    segment.has_tag("abc") && segment.get_selected_candidate().is_some()
+                })
+        };
+        let engine_links = if has_selected_prefix_raw_tail {
+            // FluidEditor AddToInput 保留已选段并追加 raw 尾段时，C++ 末段
+            // raw 无候选，context 菜单为空，preedit 显示已选文本+raw 字符。
+            self.engine.context_mut().clear_menu();
+            Vec::new()
+        } else {
+            self.take_engine_translations()
+        };
         // 影子路径判据：引擎组件链没有产出（下面搬运时 `engine_links` 被移走）。
-        let shadow_path = engine_links.is_empty();
+        // 方案显式声明了 `engine/translators` 时以引擎链为准（无候选即空），
+        // 只有未声明引擎翻译器的方案才回退 Session 影子翻译器。
+        let has_engine_translators = self
+            .engine
+            .schema()
+            .config()
+            .get_list("engine/translators")
+            .is_some_and(|list| !list.is_empty());
+        let shadow_path = engine_links.is_empty() && !has_engine_translators;
         if shadow_path {
             // 引擎链没有产出：回退 Session 侧影子翻译器。
             for translator in &mut self.translators {
@@ -145,36 +185,37 @@ impl Session {
             }
         } else {
             for mut link in engine_links {
-                let mut scripts: Vec<engine::candidate::CandidatePtr> = Vec::new();
-                let mut others: Vec<engine::candidate::CandidatePtr> = Vec::new();
                 while let Some(candidate) = link.peek() {
                     // t9 过滤器给类型加 `'t9` 后缀，分类时剥掉。
                     let kind = candidate.genuine_type();
                     let kind = kind.strip_suffix("'t9").unwrap_or(kind);
-                    // 脚本类候选才进合并组：带 code 的结构化候选；历史回填
-                    // 的 SimpleCandidate 无 code，按链序留在 collected。
-                    if script_mode
+                    // 引擎菜单已按 `MergedTranslation` 排序并经唯一化链：
+                    // 保持其候选顺序，只挑出 echo 的 raw 延后决定去留。
+                    if kind == "raw" {
+                        echo_pending.push(candidate);
+                    } else if script_mode
                         && (matches!(kind, "user_phrase" | "sentence")
                             || (candidate.code().is_some()
                                 && matches!(kind, "phrase" | "completion")))
                     {
-                        scripts.push(candidate);
-                    } else if kind == "raw" {
-                        echo_pending.push(candidate);
+                        if enabled_simplifiers.is_empty() {
+                            collected.push(candidate);
+                        } else {
+                            let mut forms = Vec::new();
+                            for index in &enabled_simplifiers {
+                                let simplifier = &mut self.simplifiers[*index].2;
+                                if !simplifier.convert(&candidate, &mut forms) {
+                                    forms.push(candidate.clone());
+                                }
+                            }
+                            collected.extend(forms);
+                        }
                     } else {
-                        others.push(candidate);
+                        has_translation_candidates |= self.table_translator;
+                        collected.push(candidate);
                     }
                     link.next();
                 }
-                if script_mode {
-                    if script_insert_at.is_none() && !scripts.is_empty() {
-                        script_insert_at = Some(collected.len());
-                    }
-                    script_system.extend(scripts);
-                } else {
-                    has_translation_candidates |= self.table_translator && !others.is_empty();
-                }
-                collected.extend(others);
             }
         }
         if !echo_pending.is_empty()
@@ -185,7 +226,7 @@ impl Session {
             collected.extend(echo_pending);
         }
         // 与 `ScriptTranslation::Evaluate` 一致：已有整段严格匹配码表词时不造句。
-        let has_reliable_phrase = if script_mode {
+        let has_reliable_phrase = if shadow_path && script_mode {
             script_system.iter().any(|candidate| {
                 candidate.candidate_type() == "phrase"
                     && candidate.start() == 0
@@ -517,7 +558,7 @@ impl Session {
             // 无 commit/select 通知，无学习/编码/预测刷新。
             self.commit_engine_raw(&text);
         } else {
-            self.learn_selected_entry(&text, code.as_deref(), &commit_type);
+            self.learn_selected_entry(&text, code.as_deref(), &commit_type, None);
             self.commit_text_typed(&text, &commit_type);
             // 只有候选确认/选择才发 select；原始上屏（Return / 标点直出）
             // 只有 commit + update。
@@ -542,12 +583,216 @@ impl Session {
         if is_release && !self.chord_enabled && !self.ascii_switch_enabled {
             return false;
         }
+        let prediction_placeholder = self
+            .engine
+            .context()
+            .composition()
+            .segments()
+            .last()
+            .is_some_and(|segment| segment.has_tag("prediction"));
+        if prediction_placeholder && !is_release {
+            if matches!(keycode, 0xff08 | 0xff1b) {
+                self.clear_prediction();
+                self.engine.context_mut().clear();
+                return true;
+            }
+            let prediction_menu_empty = self
+                .engine
+                .context()
+                .composition()
+                .segments()
+                .last()
+                .and_then(|segment| segment.menu.as_ref())
+                .is_none_or(|menu| menu.borrow().candidate_count() == 0);
+            if prediction_menu_empty && keycode == 0x20 && modifier == 0 {
+                self.engine.context_mut().notify_commit();
+                self.engine.context_mut().clear();
+                self.engine.context_mut().push_commit_record("raw", "");
+                self.last_committed = Some(String::new());
+                self.commit_serial = self.commit_serial.wrapping_add(1);
+                self.last_commit_type = Some("raw".to_string());
+                self.run_lua_memorize("");
+                self.clear_prediction();
+                return true;
+            }
+            if prediction_menu_empty
+                && (u32::from(b'1')..=u32::from(b'9')).contains(&keycode)
+                && modifier == 0
+            {
+                return true;
+            }
+        }
+        // C++ `Speller::AutoSelectAtMaxCodeLength`：写入下一个首字母前，
+        // 先确认已达最长码且整串覆盖输入的 table/Simple 候选。
+        if !is_release
+            && modifier & engine::key_table::CONTROL_MASK == 0
+            && modifier & engine::key_table::ALT_MASK == 0
+            && modifier & engine::key_table::SUPER_MASK == 0
+            && (0x20..0x7f).contains(&keycode)
+        {
+            let max_code_length = self
+                .engine
+                .schema()
+                .config()
+                .get_int("speller/max_code_length")
+                .unwrap_or(0);
+            if max_code_length > 0
+                && let Some(ch) = char::from_u32(keycode)
+            {
+                let config = self.engine.schema().config();
+                let use_space = config.get_bool("speller/use_space").unwrap_or(false);
+                let alphabet = config.get_string("speller/alphabet").unwrap_or_default();
+                let initials = config
+                    .get_string("speller/initials")
+                    .filter(|initials| !initials.is_empty())
+                    .unwrap_or_else(|| alphabet.clone());
+                let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
+                let valid_key = !(ch == ' '
+                    && (!use_space || modifier & engine::key_table::SHIFT_MASK != 0))
+                    && (ch == ' ' || alphabet.contains(ch) || delimiters.contains(ch));
+                if valid_key && initials.contains(ch) {
+                    let input = self.engine.context().input().to_string();
+                    let index = self.engine.context().highlighted_index();
+                    let candidate = self
+                        .engine
+                        .context_mut()
+                        .menu_mut()
+                        .and_then(|menu| menu.get_candidate_at(index));
+                    if let Some(candidate) = candidate
+                        && candidate.end() == input.len()
+                        && candidate.end().saturating_sub(candidate.start()) as i64
+                            >= max_code_length
+                    {
+                        let auto_selectable = speller_candidate_auto_selectable(&candidate);
+                        let has_delimiter = input
+                            .get(candidate.start()..)
+                            .is_some_and(|tail| tail.chars().any(|ch| delimiters.contains(ch)));
+                        if auto_selectable && !has_delimiter {
+                            let _ = self.select_candidate(index);
+                        }
+                    }
+                }
+            }
+        }
+        let previous_auto_select_candidate = if self
+            .engine
+            .schema()
+            .config()
+            .get_bool("speller/auto_select")
+            .unwrap_or(false)
+            && self.engine.context().has_menu()
+        {
+            let index = self.engine.context().highlighted_index();
+            self.engine
+                .context_mut()
+                .menu_mut()
+                .and_then(|menu| menu.get_candidate_at(index))
+        } else {
+            None
+        };
         self.engine
             .context_mut()
             .set_page_start(self.page_no.saturating_mul(self.page_size));
         let before = self.engine.context().input().to_string();
         let key_event = engine::key_event::KeyEvent::new(keycode, modifier);
         let accepted = self.engine.process_key(&key_event);
+        if let Some(text) = self.engine.context_mut().take_pending_sink_text() {
+            self.last_committed = Some(text);
+            self.last_commit_type = Some("raw".to_string());
+            self.engine.context_mut().clear();
+            self.refresh_prediction();
+            return true;
+        }
+        if self.engine.context_mut().take_pending_delete_candidate() {
+            let index = self.engine.context().highlighted_index();
+            let candidate = self
+                .engine
+                .context_mut()
+                .menu_mut()
+                .and_then(|menu| menu.get_candidate_at(index));
+            if let Some(candidate) = candidate {
+                self.engine.context_mut().notify_update();
+                let text = candidate.text().to_string();
+                let candidate_code = candidate.code().map(str::to_string);
+                let candidate_type = candidate.candidate_type().to_string();
+                if self.user_dict_enabled
+                    && let Some(user_dict) = &mut self.user_dict
+                    && candidate_type != "prediction"
+                    && candidate_type != "sentence"
+                    && let Some(code) = candidate_code.as_deref().filter(|code| !code.is_empty())
+                {
+                    let entry = dict::user_dictionary::DictEntry {
+                        text,
+                        custom_code: code.to_string(),
+                        ..dict::user_dictionary::DictEntry::default()
+                    };
+                    user_dict.update_entry(&entry, -1);
+                    self.persist_user_dict();
+                }
+                self.engine.context_mut().notify_delete();
+                self.run_lua_delete();
+            }
+            return true;
+        }
+        if self.engine.context_mut().take_pending_script_commit() {
+            let script =
+                engine::composition::script_text(self.engine.context().composition(), true);
+            self.last_committed = Some(script);
+            self.last_commit_type = Some("raw".to_string());
+            self.engine.context_mut().clear();
+            self.refresh_prediction();
+            return true;
+        }
+        if self.engine.context_mut().take_pending_commit_composition() {
+            let confirmed = self
+                .engine
+                .context()
+                .composition()
+                .segments()
+                .iter()
+                .filter(|segment| segment.status >= engine::segmentation::SegmentStatus::Confirmed)
+                .filter_map(|segment| segment.get_selected_candidate())
+                .filter(|candidate| candidate.code().is_some())
+                .map(|candidate| {
+                    let components = engine::candidate::get_genuine_candidate(Some(&candidate))
+                        .and_then(|genuine| {
+                            genuine
+                                .as_any()
+                                .downcast_ref::<engine::candidate::SentenceCandidate>()
+                                .map(|sentence| sentence.components().to_vec())
+                        });
+                    (
+                        candidate.text().to_string(),
+                        candidate.code().map(str::to_string),
+                        candidate.candidate_type().to_string(),
+                        components,
+                    )
+                })
+                .collect::<Vec<_>>();
+            if self.engine.commit_composition() {
+                for (text, code, kind, components) in &confirmed {
+                    self.learn_selected_entry(text, code.as_deref(), kind, components.as_deref());
+                }
+                self.last_committed = Some(self.engine.committed_text().to_string());
+                self.last_commit_type = Some(
+                    confirmed
+                        .last()
+                        .map(|(_, _, kind, _)| kind.clone())
+                        .unwrap_or_else(|| "punct".to_string()),
+                );
+                self.commit_serial = self.commit_serial.wrapping_add(1);
+                self.sync_commit_history();
+                self.run_lua_memorize(&self.last_committed.clone().unwrap_or_default());
+                self.encode_commit_history();
+                self.refresh_prediction();
+                if !accepted {
+                    self.engine.context_mut().notify_unhandled_key(&key_event);
+                    self.on_unhandled_key(&key_event);
+                    return false;
+                }
+                return true;
+            }
+        }
         if let Some(index) = self.engine.context_mut().take_pending_select_index() {
             // 候选选择走 Engine 原生选择链路；丢弃处理器留下的提交请求。
             self.discard_pending_commit();
@@ -573,6 +818,98 @@ impl Session {
             let caret = self.engine.context().caret_pos();
             self.set_input(&after);
             self.engine.context_mut().set_caret_pos(caret);
+            if self
+                .engine
+                .context_mut()
+                .take_pending_digit_separator_forward()
+            {
+                self.engine.context_mut().composition_mut().forward();
+                self.engine.context_mut().clear_menu();
+            }
+            if let Some(previous) = previous_auto_select_candidate
+                && after.len() > previous.end()
+                && self
+                    .engine
+                    .context()
+                    .menu()
+                    .is_none_or(|menu| menu.candidate_count() == 0)
+            {
+                let delimiters = self
+                    .engine
+                    .schema()
+                    .config()
+                    .get_string("speller/delimiter")
+                    .unwrap_or_default();
+                let converted = after.get(..previous.end()).unwrap_or_default();
+                let has_delimiter = converted
+                    .get(previous.start()..)
+                    .is_some_and(|tail| tail.chars().any(|ch| delimiters.contains(ch)));
+                if speller_candidate_auto_selectable(&previous) && !has_delimiter {
+                    let text = previous.text().to_string();
+                    let code = previous.code().map(str::to_string);
+                    let candidate_type = previous.candidate_type().to_string();
+                    let rest = after.get(previous.end()..).unwrap_or_default().to_string();
+                    self.engine.context_mut().notify_select();
+                    self.engine.context_mut().notify_update();
+                    self.finish_selected_candidate(
+                        &text,
+                        code.as_deref(),
+                        &candidate_type,
+                        true,
+                        None,
+                    );
+                    self.engine.context_mut().push_commit_record("raw", "");
+                    self.engine.context_mut().notify_commit();
+                    self.engine.context_mut().notify_update();
+                    self.set_input(&rest);
+                    return true;
+                }
+                // `FindEarlierMatch`：上一个候选不可整串自动上屏时，逐字符
+                // 缩短输入，查找更早的可自动上屏 table/Simple 候选。
+                for end in ((previous.start() + 1)..previous.end()).rev() {
+                    let Some(prefix) = after.get(..end) else {
+                        continue;
+                    };
+                    self.set_input(prefix);
+                    if self
+                        .engine
+                        .context()
+                        .menu()
+                        .is_none_or(|menu| menu.candidate_count() == 0)
+                    {
+                        break;
+                    }
+                    let index = self.engine.context().highlighted_index();
+                    let Some(candidate) = self
+                        .engine
+                        .context_mut()
+                        .menu_mut()
+                        .and_then(|menu| menu.get_candidate_at(index))
+                    else {
+                        break;
+                    };
+                    let has_delimiter = prefix
+                        .get(candidate.start()..)
+                        .is_some_and(|tail| tail.chars().any(|ch| delimiters.contains(ch)));
+                    if candidate.end() == end
+                        && !has_delimiter
+                        && speller_candidate_auto_selectable(&candidate)
+                    {
+                        let rest = after.get(end..).unwrap_or_default().to_string();
+                        let selected_text = candidate.text().to_string();
+                        let selected_type = candidate.candidate_type().to_string();
+                        if self.engine.commit_composition() {
+                            self.last_committed = Some(selected_text);
+                            self.last_commit_type = Some(selected_type);
+                            self.set_input(&rest);
+                            self.engine.context_mut().notify_update();
+                            self.engine.context_mut().notify_update();
+                            return true;
+                        }
+                    }
+                }
+                self.set_input(&after);
+            }
             let _ = self.maybe_auto_select();
             return true;
         }
@@ -639,8 +976,15 @@ impl Session {
             .and_then(|segment| segment.menu.as_ref())
             .and_then(|cell| {
                 let mut borrowed = cell.borrow_mut();
-                let links = Self::drain_menu_translations(&mut borrowed);
-                if links.is_empty() { None } else { Some(links) }
+                let candidates = borrowed.all_candidates();
+                if candidates.is_empty() {
+                    return None;
+                }
+                let mut fifo = engine::translation::FifoTranslation::new();
+                for candidate in candidates {
+                    fifo.append(candidate);
+                }
+                Some(vec![Box::new(fifo) as Box<dyn Translation>])
             })
     }
 
@@ -790,15 +1134,11 @@ impl Session {
             // Predictor 在 BackSpace 上清空预测（但通常返回 kNoop）。
             self.clear_prediction();
             self.prediction_iteration = 0;
-            let reverting = !self.learned_entries.is_empty();
-            if reverting {
-                if let Some(user_dict) = &mut self.user_dict {
-                    for entry in &self.learned_entries {
-                        user_dict.update_entry(entry, -1);
-                    }
-                }
-                self.persist_user_dict();
-            }
+            let learned = std::mem::take(&mut self.learned_entries);
+            self.revert_user_dict_transaction(&learned);
+        }
+        if let Some(user_dict) = &mut self.user_dict {
+            user_dict.commit_pending_transaction();
         }
         self.learned_entries.clear();
     }
@@ -821,14 +1161,13 @@ impl Session {
                 config.get_string("speller/delimiter").unwrap_or_default(),
             )
         };
-        let input_length = self.engine.context().input().len();
         let candidate_count = self
             .engine
             .context()
             .menu()
             .map_or(0, engine::menu::Menu::candidate_count);
         if candidate_count == 0 {
-            if !auto_clear.is_empty() && max_code_length > 0 && input_length >= max_code_length {
+            if auto_clear == "auto" {
                 self.set_input("");
                 return true;
             }
@@ -867,12 +1206,14 @@ impl Session {
         let reached_max = max_code_length > 0 && candidate_length >= max_code_length;
         let matches_input = match &pattern {
             Some(pattern) => {
-                let code: String = input
-                    .chars()
-                    .skip(candidate.start())
-                    .take(candidate_length)
-                    .collect();
-                pattern.is_match(&code)
+                // 同 C++ `input.substr(cand->start(), cand->end())`（第二个参数是长度），
+                // 且 boost::regex_match 要求整串匹配。
+                let start = candidate.start().min(input.len());
+                let end = start.saturating_add(candidate.end()).min(input.len());
+                let code = String::from_utf8_lossy(&input.as_bytes()[start..end]);
+                pattern
+                    .find(&code)
+                    .is_some_and(|found| found.start() == 0 && found.end() == code.len())
             }
             // 没配 auto_select_pattern 时，必须到最长码才自动上屏。
             None => max_code_length == 0 || reached_max,

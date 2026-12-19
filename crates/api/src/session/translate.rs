@@ -213,6 +213,20 @@ impl Session {
         if self.predictor.is_none() {
             return;
         }
+        let has_predict_translator = self
+            .engine
+            .schema()
+            .config()
+            .get_list("engine/translators")
+            .is_some_and(|list| {
+                list.iter().any(|item| {
+                    item.as_value()
+                        .and_then(|value| value.as_str())
+                        .is_some_and(|name| {
+                            name == "predict_translator" || name.starts_with("predict_translator@")
+                        })
+                })
+            });
         // `Predictor::OnContextUpdate`：`prediction` 开关关闭时不预测。
         // `Context::get_option` 未声明时默认 false；预测必须由 schema/客户端
         // 显式打开。
@@ -259,6 +273,23 @@ impl Session {
         if candidates.is_empty() {
             return;
         }
+        if !has_predict_translator {
+            // C++ Predictor 只在 Context 末尾追加 prediction/placeholder 段；
+            // 没有 predict_translator 组件时该段无菜单候选。
+            let end = self.engine.context().input().len();
+            let mut segment = engine::segmentation::Segment::new(end, end);
+            segment.status = engine::segmentation::SegmentStatus::Guess;
+            segment.tags.insert("prediction".to_string());
+            segment.tags.insert("placeholder".to_string());
+            segment.menu = Some(std::cell::RefCell::new(engine::menu::Menu::new()));
+            self.engine
+                .context_mut()
+                .composition_mut()
+                .segments_mut()
+                .push(segment);
+            self.engine.context_mut().notify_update();
+            return;
+        }
         if let Some(grammar) = &self.grammar
             && let Some(context) = &self.last_committed
         {
@@ -270,16 +301,40 @@ impl Session {
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
         }
-        let mut translation = engine::translation::FifoTranslation::new();
-        let end = self.engine.context().input().chars().count();
-        for candidate in candidates {
-            translation.append(std::sync::Arc::new(
-                engine::candidate::SimpleCandidate::new("prediction", end, end, candidate.text),
+        let texts: Vec<String> = candidates
+            .into_iter()
+            .map(|candidate| candidate.text)
+            .collect();
+        let end = self.engine.context().input().len();
+        let mut segment_menu = engine::menu::Menu::new();
+        let mut segment_translation = engine::translation::FifoTranslation::new();
+        let mut context_translation = engine::translation::FifoTranslation::new();
+        for text in &texts {
+            let candidate = std::sync::Arc::new(engine::candidate::SimpleCandidate::new(
+                "prediction",
+                end,
+                end,
+                text.clone(),
             ));
+            segment_translation.append(candidate.clone());
+            context_translation.append(candidate);
         }
+        segment_menu.add_translation(Box::new(segment_translation));
+        segment_menu.prepare(100);
+        let mut segment = engine::segmentation::Segment::new(end, end);
+        segment.status = engine::segmentation::SegmentStatus::Guess;
+        segment.tags.insert("prediction".to_string());
+        segment.tags.insert("placeholder".to_string());
+        segment.menu = Some(std::cell::RefCell::new(segment_menu));
+        self.engine
+            .context_mut()
+            .composition_mut()
+            .segments_mut()
+            .push(segment);
         let menu = self.engine.context_mut().ensure_menu();
-        menu.add_translation(Box::new(translation));
+        menu.add_translation(Box::new(context_translation));
         self.engine.context_mut().ensure_menu().prepare(100);
+        self.engine.context_mut().notify_update();
     }
 
     pub fn segmentation(&self) -> Vec<(usize, usize, Vec<String>)> {
@@ -353,17 +408,26 @@ impl Session {
                         .and_then(|mut menu| menu.get_candidate_at(segment.selected_index))
                 })
             };
-            let segment_end = selected
-                .as_ref()
-                .map_or(segment.end, |candidate| candidate.end());
+            let mut segment_end = segment.end;
             if !segment.has_tag("phony") {
                 if last {
                     if let Some(candidate) = &selected {
                         let preedit = candidate.preedit();
                         if preedit.is_empty() {
-                            text.push_str(candidate.text());
+                            // 高亮候选无 preedit（历史/回声等）显示原输入，不用候选文本。
+                            if let Some(slice) = input.get(segment.start..segment.end) {
+                                text.push_str(slice);
+                            }
                         } else {
-                            text.push_str(&preedit);
+                            segment_end = candidate.end();
+                            if let Some((before, after)) = preedit.split_once('\t') {
+                                text.push_str(before);
+                                if caret == segment_end && segment_end == input.len() {
+                                    text.push_str(after);
+                                }
+                            } else {
+                                text.push_str(&preedit);
+                            }
                         }
                     } else if segment.has_tag("punct")
                         && segment.end == segment.start + 1
@@ -374,6 +438,7 @@ impl Session {
                         text.push_str(slice);
                     }
                 } else if let Some(candidate) = &selected {
+                    segment_end = candidate.end();
                     text.push_str(candidate.text());
                 } else if let Some(slice) = input.get(segment.start..segment.end) {
                     text.push_str(slice);

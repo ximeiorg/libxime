@@ -1066,6 +1066,28 @@ impl Dictionary {
         blacklist: Option<&BTreeSet<String>>,
         limit: usize,
     ) -> Vec<DictEntry> {
+        self.lookup_words_filtered_limited_inner(code, predictive, blacklist, limit, true)
+    }
+
+    /// 保留预测补全的重复词条（供反查翻译器等按 C++ `LookupWords` 原始
+    /// 迭代流交给 uniquifier 折叠的组件使用）。
+    pub fn lookup_words_limited_with_duplicates(
+        &self,
+        code: &str,
+        predictive: bool,
+        limit: usize,
+    ) -> Vec<DictEntry> {
+        self.lookup_words_filtered_limited_inner(code, predictive, None, limit, false)
+    }
+
+    fn lookup_words_filtered_limited_inner(
+        &self,
+        code: &str,
+        predictive: bool,
+        blacklist: Option<&BTreeSet<String>>,
+        limit: usize,
+        dedup: bool,
+    ) -> Vec<DictEntry> {
         let keys = if predictive {
             self.prism
                 .expand_search(code.as_bytes(), if limit == 0 { 1000 } else { limit })
@@ -1133,7 +1155,7 @@ impl Dictionary {
             let chunk = &mut chunks[index];
             let entry = chunk.entries[chunk.cursor].clone();
             chunk.cursor += 1;
-            if seen.insert((entry.text.clone(), entry.code.clone())) {
+            if !dedup || seen.insert((entry.text.clone(), entry.code.clone())) {
                 result.push(entry);
             }
         }

@@ -66,6 +66,23 @@ fn case_correction_syllabify() {
 }
 
 #[test]
+fn case_near_multi_position_substitute() {
+    let (prism, ids) = build_prism(&["ni", "no"]);
+    let graph = build("bo", &prism);
+    let spellings = &graph.edges[&0][&2];
+    assert!(spellings[&ids["no"]].is_correction);
+    assert!(spellings[&ids["ni"]].is_correction);
+}
+
+#[test]
+fn case_near_digit_keyboard_neighbor() {
+    let (prism, ids) = build_prism(&["1i", "2i"]);
+    let graph = build("1i", &prism);
+    let spellings = &graph.edges[&0][&2];
+    assert!(spellings[&ids["2i"]].is_correction);
+}
+
+#[test]
 fn case_multiple_edges_1() {
     let (prism, ids) = build_prism(&["j", "ji", "jie", "ju", "jue", "shen"]);
     let graph = build("jiejue", &prism);

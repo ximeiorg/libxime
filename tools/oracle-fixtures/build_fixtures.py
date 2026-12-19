@@ -53,6 +53,44 @@ sort: by_weight
 把\tba\t80
 """
 
+COMPARE_DICT = """---
+name: compare
+version: "1"
+sort: original
+...
+甲\tab\t10
+乙\tc\t10
+丙\ta\t10
+丁\tbc\t10
+"""
+
+EXCLUDE_DICT = """---
+name: exclude
+version: "1"
+sort: original
+...
+甲乙\tjiayi\t50
+丙\tbing\t50
+"""
+
+AUTO_DICT = """---
+name: auto
+version: "1"
+sort: original
+...
+你\tni\t10
+"""
+
+AUTO_MULTI_DICT = """---
+name: auto_multi
+version: "1"
+sort: original
+...
+你\tni\t20
+泥\tni\t10
+你哈\tniha\t5
+"""
+
 GRAMMAR_CONFIG = (
     "grammar:\n"
     "  language: zh\n"
@@ -185,6 +223,10 @@ recognizer:
 def build_synthetic(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     write(out / "test.dict.yaml", DICT)
+    write(out / "compare.dict.yaml", COMPARE_DICT)
+    write(out / "exclude.dict.yaml", EXCLUDE_DICT)
+    write(out / "auto.dict.yaml", AUTO_DICT)
+    write(out / "auto_multi.dict.yaml", AUTO_MULTI_DICT)
     cmd = [
         "cargo",
         "run",
@@ -216,6 +258,26 @@ def build_synthetic(out: Path) -> None:
             "  enable_sentence: true\n  sentence_over_completion: true\n",
             1,
         ),
+        # W2.3/W2.4：等权切分时码表 Poet 的 LeftAssociateCompare 平局规则。
+        "minimal_table_compare": minimal_schema(
+            "minimal_table_compare",
+            "等权码表平局方案",
+            "table_translator",
+        ).replace("  dictionary: test\n", "  dictionary: compare\n", 1),
+        "minimal_table_homographs": minimal_schema(
+            "minimal_table_homographs",
+            "码表同音词上限方案",
+            "table_translator",
+        ).replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: test\n  max_homographs: 2\n",
+            1,
+        ),
+        "minimal_script_compare": minimal_schema(
+            "minimal_script_compare",
+            "等权脚本平局方案",
+            "script_translator",
+        ).replace("  dictionary: test\n", "  dictionary: compare\n", 1),
         "minimal_table_off": minimal_schema(
             "minimal_table_off",
             "最小码表无造句方案",
@@ -239,6 +301,12 @@ def build_synthetic(out: Path) -> None:
             "扩展字符集过滤方案",
             "script_translator",
             "    - charset_filter\n",
+        ),
+        "minimal_cjk_minifier": minimal_schema(
+            "minimal_cjk_minifier",
+            "CJK 过滤别名方案",
+            "script_translator",
+            "    - cjk_minifier\n",
         ),
         "minimal_single_char": minimal_schema(
             "minimal_single_char",
@@ -267,6 +335,110 @@ def build_synthetic(out: Path) -> None:
             "    - {when: has_menu, accept: minus, send: Page_Up}\n",
             "    - {when: always, accept: Control+o, select: minimal_table}\n"
             "    - {when: has_menu, accept: minus, send: Page_Up}\n",
+            1,
+        ),
+        "minimal_select_alt": minimal_schema(
+            "minimal_select_alt",
+            "自定义选词键方案",
+            "script_translator",
+        ).replace(
+            "menu:\n  page_size: 5\n",
+            "menu:\n  page_size: 5\n  alternative_select_keys: \"asdf\"\n",
+            1,
+        ),
+        "minimal_editor_char_noop": minimal_schema(
+            "minimal_editor_char_noop",
+            "编辑器字符处理器 noop 方案",
+            "script_translator",
+        ).replace(
+            "menu:\n",
+            "editor:\n  char_handler: noop\nmenu:\n",
+            1,
+        ),
+        "minimal_fluid": minimal_schema(
+            "minimal_fluid",
+            "句式流编辑器方案",
+            "script_translator",
+        ).replace("    - express_editor\n", "    - fluid_editor\n", 1),
+        "minimal_fluid_core": minimal_schema(
+            "minimal_fluid_core",
+            "句式流核心词学习方案",
+            "script_translator",
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: test\n  core_word_length: 2\n",
+            1,
+        )
+        .replace("    - express_editor\n", "    - fluid_editor\n", 1),
+        "minimal_script_correction": minimal_schema(
+            "minimal_script_correction",
+            "脚本近邻纠错方案",
+            "script_translator",
+        ).replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: test\n  enable_correction: true\n",
+            1,
+        ),
+        "minimal_fluid_hints": minimal_schema(
+            "minimal_fluid_hints",
+            "句式流全注释方案",
+            "script_translator",
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: test\n  spelling_hints: 1\n"
+            "  always_show_comments: true\n",
+            1,
+        )
+        .replace("    - express_editor\n", "    - fluid_editor\n", 1),
+        "minimal_fluid_direct_char": minimal_schema(
+            "minimal_fluid_direct_char",
+            "句式流直接提交字符方案",
+            "script_translator",
+        )
+        .replace("    - express_editor\n", "    - fluid_editor\n", 1)
+        .replace(
+            "menu:\n",
+            "editor:\n  char_handler: direct_commit\nmenu:\n",
+            1,
+        ),
+        "minimal_fluid_toggle_f5": minimal_schema(
+            "minimal_fluid_toggle_f5",
+            "句式流 F5 切换选择方案",
+            "script_translator",
+        )
+        .replace("    - express_editor\n", "    - fluid_editor\n", 1)
+        .replace(
+            "menu:\n",
+            "editor:\n  bindings:\n    F5: toggle_selection\nmenu:\n",
+            1,
+        ),
+        "minimal_express_toggle_f5": minimal_schema(
+            "minimal_express_toggle_f5",
+            "表达流 F5 切换选择方案",
+            "script_translator",
+        ).replace(
+            "menu:\n",
+            "editor:\n  bindings:\n    F5: toggle_selection\nmenu:\n",
+            1,
+        ),
+        "minimal_express_raw_f5": minimal_schema(
+            "minimal_express_raw_f5",
+            "表达流 F5 原始提交方案",
+            "script_translator",
+        ).replace(
+            "menu:\n",
+            "editor:\n  bindings:\n    F5: commit_raw_input\nmenu:\n",
+            1,
+        ),
+        "minimal_express_script_f5": minimal_schema(
+            "minimal_express_script_f5",
+            "表达流 F5 脚本文本方案",
+            "script_translator",
+        ).replace(
+            "menu:\n",
+            "editor:\n  bindings:\n    F5: commit_script_text\nmenu:\n",
             1,
         ),
         # W1.8：`ascii_composer/bindings` 自定义上屏绑定；`bind_noop` 用
@@ -299,6 +471,188 @@ def build_synthetic(out: Path) -> None:
             GRAMMAR_CONFIG + "engine:\n",
             1,
         ),
+        # W2.1：`max_sentences`/`sentence_cutoff_threshold` 多句候选。
+        "minimal_multi_sentence": minimal_schema(
+            "minimal_multi_sentence",
+            "多句候选方案",
+            "script_translator",
+        )
+        .replace(
+            "engine:\n",
+            GRAMMAR_CONFIG + "engine:\n",
+            1,
+        )
+        .replace(
+            "  dictionary: test\n",
+            "  dictionary: test\n  max_sentences: 4\n  sentence_cutoff_threshold: 0.5\n",
+            1,
+        ),
+        # W2.2：脚本翻译器不读取 `enable_sentence`（该开关仅码表翻译器生效）。
+        "minimal_script_sentence_off": minimal_schema(
+            "minimal_script_sentence_off",
+            "脚本关闭造句开关对照方案",
+            "script_translator",
+        ).replace(
+            "  enable_sentence: true\n",
+            "  enable_sentence: false\n",
+            1,
+        ),
+        # W2.2：脚本翻译器 `canonicalize` 拼写投影（输入别名映射到词典音节）。
+        "minimal_canonicalize": minimal_schema(
+            "minimal_canonicalize",
+            "拼写归一化方案",
+            "script_translator",
+        ).replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: test\n  canonicalize:\n    - \"derive/^nii$/ni/\"\n",
+            1,
+        ),
+        "minimal_script_no_completion": minimal_schema(
+            "minimal_script_no_completion",
+            "关闭补全方案",
+            "script_translator",
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: test\n  enable_completion: false\n",
+            1,
+        ),
+        "minimal_speller_use_space": minimal_schema(
+            "minimal_speller_use_space",
+            "空格作为拼写字符方案",
+            "script_translator",
+        )
+        .replace(
+            "speller:\n  alphabet: zyxwvutsrqponmlkjihgfedcba\n  delimiter: \" '\"\n",
+            "speller:\n  alphabet: zyxwvutsrqponmlkjihgfedcba\n  delimiter: \"'\"\n  use_space: true\n",
+            1,
+        ),
+        "minimal_punct_space": minimal_schema(
+            "minimal_punct_space",
+            "标点空格方案",
+            "script_translator",
+        ).replace(
+            "punctuator:\n  half_shape:\n",
+            "punctuator:\n  use_space: true\n  half_shape:\n    \" \": { commit: \"　\" }\n",
+            1,
+        ),
+        "minimal_punct_pair_quote": minimal_schema(
+            "minimal_punct_pair_quote",
+            "配对引号方案",
+            "script_translator",
+        )
+        .replace(
+            "speller:\n  alphabet: zyxwvutsrqponmlkjihgfedcba\n  delimiter: \" '\"\n",
+            "speller:\n  alphabet: zyxwvutsrqponmlkjihgfedcba\n  delimiter: \" \"\n",
+            1,
+        )
+        .replace(
+            "punctuator:\n  half_shape:\n",
+            "punctuator:\n  half_shape:\n    \"'\": { pair: ['‘', '’'] }\n",
+            1,
+        ),
+        "minimal_punct_value": minimal_schema(
+            "minimal_punct_value",
+            "唯一标点直出方案",
+            "script_translator",
+        ).replace(
+            "    \".\": [\"。\", \"．\"]\n",
+            "    \".\": \"。\"\n",
+            1,
+        ),
+        "minimal_digit_separator": minimal_schema(
+            "minimal_digit_separator",
+            "数字分隔符提交方案",
+            "script_translator",
+        ).replace(
+            "punctuator:\n  half_shape:\n",
+            "punctuator:\n  digit_separator_action: commit\n  half_shape:\n",
+            1,
+        ),
+        # W2.2：spelling_hints 的原始拼写按 translator/delimiter 首字符连接。
+        "minimal_spelling_delimiter": minimal_schema(
+            "minimal_spelling_delimiter",
+            "拼写提示分隔符方案",
+            "script_translator",
+        ).replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: test\n  delimiter: \"'\"\n  spelling_hints: 3\n  always_show_comments: true\n",
+            1,
+        ),
+        # W2.2：dictionary_exclude 词条不进入句候选 Poet 词图。
+        "minimal_script_exclude": minimal_schema(
+            "minimal_script_exclude",
+            "句候选黑名单方案",
+            "script_translator",
+        ).replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: exclude\n  dictionary_exclude:\n    - \"甲乙\"\n",
+            1,
+        ),
+        # W2.2：max_word_length 超出学习词长上限的词条不写入用户库。
+        "minimal_max_word_length": minimal_schema(
+            "minimal_max_word_length",
+            "学习词长上限方案",
+            "script_translator",
+        ).replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: test\n  max_word_length: 1\n",
+            1,
+        ),
+        "minimal_core_word_length": minimal_schema(
+            "minimal_core_word_length",
+            "核心词长学习方案",
+            "script_translator",
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: test\n  core_word_length: 4\n",
+            1,
+        ),
+        "minimal_user_dict_off": minimal_schema(
+            "minimal_user_dict_off",
+            "关闭用户词典方案",
+            "script_translator",
+        )
+        .replace(
+            "translator:\n  dictionary: test\n  enable_user_dict: true\n",
+            "translator:\n  dictionary: test\n  enable_user_dict: false\n",
+            1,
+        ),
+        # W2.6：`reverse_lookup_filter@rev` 按实例命名空间读 `rev/dictionary`。
+        "minimal_reverse_filter_ns": minimal_schema(
+            "minimal_reverse_filter_ns",
+            "反查滤镜实例命名空间方案",
+            "script_translator",
+        )
+        .replace(
+            "  filters:\n    - uniquifier\n",
+            "  filters:\n    - reverse_lookup_filter@rev\n    - uniquifier\n",
+            1,
+        )
+        .replace(
+            "menu:\n",
+            "rev:\n  dictionary: compare\nmenu:\n",
+            1,
+        ),
+        # W2.6：两个 reverse_lookup_filter 实例顺序叠加（a 设置注释，b append）。
+        "minimal_reverse_filter_multi": minimal_schema(
+            "minimal_reverse_filter_multi",
+            "反查滤镜叠加方案",
+            "script_translator",
+        )
+        .replace(
+            "  filters:\n    - uniquifier\n",
+            "  filters:\n    - reverse_lookup_filter@a\n    - reverse_lookup_filter@b\n    - uniquifier\n",
+            1,
+        )
+        .replace(
+            "menu:\n",
+            "a:\n  dictionary: test\n  comment_format:\n    - xform/^ni$/a/\n"
+            "b:\n  dictionary: test\n  append_comment: true\n  comment_format:\n    - xform/^ni$/b/\n"
+            "menu:\n",
+            1,
+        ),
         "minimal_contextual": minimal_schema(
             "minimal_contextual",
             "上下文建议",
@@ -312,6 +666,31 @@ def build_synthetic(out: Path) -> None:
         .replace(
             "  dictionary: test\n",
             "  dictionary: test\n  contextual_suggestions: true\n",
+            1,
+        ),
+        # W2.7：history_translator 回填近期提交 / echo_translator 原文兜底。
+        "minimal_history": minimal_schema(
+            "minimal_history",
+            "历史回填方案",
+            "script_translator",
+        )
+        .replace(
+            "    - script_translator\n",
+            "    - script_translator\n    - history_translator\n",
+            1,
+        )
+        .replace(
+            "translator:\n",
+            "history:\n  input: \"hi\"\n  size: 2\n  initial_quality: 1000\n  tag: abc\ntranslator:\n",
+            1,
+        ),
+        "minimal_echo": minimal_schema(
+            "minimal_echo",
+            "回声兜底方案",
+            "script_translator",
+        ).replace(
+            "    - script_translator\n",
+            "    - script_translator\n    - echo_translator\n",
             1,
         ),
         "minimal_grammar_missing": minimal_schema(
@@ -350,6 +729,214 @@ translator:
             "predictor:\n  db: predict.db\n  max_iterations: 3\ntranslator:\n",
             1,
         ),
+        # W2.7：predictor processor + predict_translator translator（预测候选
+        # 挂在 prediction/placeholder 段的菜单上）。
+        "minimal_predict_translator": minimal_schema(
+            "minimal_predict_translator",
+            "预测翻译器方案",
+            "script_translator",
+        )
+        .replace(
+            "engine:\n  processors:\n",
+            "engine:\n  processors:\n    - predictor\n",
+            1,
+        )
+        .replace(
+            "    - script_translator\n",
+            "    - script_translator\n    - predict_translator\n",
+            1,
+        )
+        .replace(
+            "translator:\n",
+            "predictor:\n  db: predict.db\n  max_iterations: 3\ntranslator:\n",
+            1,
+        ),
+        # W2.5：key_binder 条件 predicting/composing/has_menu/paging。
+        "minimal_predict_binder": minimal_schema(
+            "minimal_predict_binder",
+            "预测条件绑定方案",
+            "script_translator",
+        )
+        .replace(
+            "engine:\n  processors:\n",
+            "engine:\n  processors:\n    - predictor\n",
+            1,
+        )
+        .replace(
+            "translator:\n",
+            "predictor:\n  db: predict.db\n  max_iterations: 3\ntranslator:\n",
+            1,
+        )
+        .replace(
+            "key_binder:\n  bindings:\n",
+            "key_binder:\n  bindings:\n"
+            "    - { when: predicting, accept: \"Control+r\", send: \"z\" }\n"
+            "    - { when: composing, accept: \"Control+t\", send: \"x\" }\n",
+            1,
+        ),
+        "minimal_has_menu_ascii_binder": minimal_schema(
+            "minimal_has_menu_ascii_binder",
+            "菜单与英文模式条件绑定方案",
+            "script_translator",
+        )
+        .replace(
+            "key_binder:\n  bindings:\n",
+            "key_binder:\n  bindings:\n"
+            "    - { when: always, accept: \"Control+a\", set_option: ascii_mode }\n"
+            "    - { when: has_menu, accept: \"Control+r\", select: minimal_table }\n",
+            1,
+        ),
+        "minimal_binder_sequence": minimal_schema(
+            "minimal_binder_sequence",
+            "按键序列发送方案",
+            "script_translator",
+        ).replace(
+            "key_binder:\n  bindings:\n",
+            "key_binder:\n  bindings:\n"
+            "    - { when: always, accept: F1, send_sequence: \"ni\" }\n"
+            "    - { when: always, accept: F2, send: \"a\" }\n",
+            1,
+        ),
+        "minimal_recognizer_space": minimal_schema(
+            "minimal_recognizer_space",
+            "识别器空格方案",
+            "script_translator",
+        ).replace(
+            "recognizer:\n  patterns:\n",
+            "recognizer:\n  patterns:\n    space_pair: \"^n $\"\n",
+            1,
+        ),
+        "minimal_recognizer_tail": minimal_schema(
+            "minimal_recognizer_tail",
+            "识别器尾部匹配方案",
+            "script_translator",
+        ).replace(
+            "recognizer:\n  patterns:\n",
+            "recognizer:\n  patterns:\n    late_match: \"i;\"\n",
+            1,
+        ),
+        "minimal_recognizer_space_on": minimal_schema(
+            "minimal_recognizer_space_on",
+            "识别器空格启用方案",
+            "script_translator",
+        ).replace(
+            "recognizer:\n  patterns:\n",
+            "recognizer:\n  use_space: true\n  patterns:\n    space_pair: \"^n $\"\n",
+            1,
+        ),
+        "minimal_paging_binder": minimal_schema(
+            "minimal_paging_binder",
+            "翻页条件绑定方案",
+            "script_translator",
+        )
+        .replace("menu:\n  page_size: 5", "menu:\n  page_size: 2", 1)
+        .replace(
+            "key_binder:\n  bindings:\n",
+            "key_binder:\n  bindings:\n"
+            "    - { when: paging, accept: \"Control+r\", select: minimal_table }\n",
+            1,
+        ),
+        # W2.5：speller auto_select / auto_clear 语义。
+        "minimal_speller_auto": minimal_schema(
+            "minimal_speller_auto",
+            "最长码自动上屏方案",
+            "table_translator",
+        )
+        .replace(
+            "speller:\n",
+            "speller:\n  auto_select: true\n  max_code_length: 2\n",
+            1,
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: auto\n",
+            1,
+        ),
+        "minimal_auto_clear_auto": (
+            "schema:\n"
+            "  schema_id: minimal_auto_clear_auto\n"
+            "  name: 无候选自动清空方案\n"
+            "speller:\n"
+            "  auto_clear: auto\n"
+            "engine:\n"
+            "  processors:\n"
+            "    - speller\n"
+            "    - selector\n"
+            "    - express_editor\n"
+        ),
+        "minimal_auto_clear_max_length": (
+            "schema:\n"
+            "  schema_id: minimal_auto_clear_max_length\n"
+            "  name: 最长码无候选自动清空方案\n"
+            "speller:\n"
+            "  auto_clear: max_length\n"
+            "  max_code_length: 2\n"
+            "engine:\n"
+            "  processors:\n"
+            "    - speller\n"
+            "    - selector\n"
+            "    - express_editor\n"
+        ),
+        # W2.5：auto_select_pattern 必须整串匹配（regex_match）。
+        "minimal_speller_auto_pattern": minimal_schema(
+            "minimal_speller_auto_pattern",
+            "自动上屏模式方案",
+            "table_translator",
+        )
+        .replace(
+            "speller:\n",
+            "speller:\n  auto_select: true\n  auto_select_pattern: \"n\"\n",
+            1,
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: auto\n",
+            1,
+        ),
+        "minimal_auto_clear_manual": (
+            "schema:\n"
+            "  schema_id: minimal_auto_clear_manual\n"
+            "  name: 手动无候选自动清空方案\n"
+            "speller:\n"
+            "  auto_clear: manual\n"
+            "engine:\n"
+            "  processors:\n"
+            "    - speller\n"
+            "    - selector\n"
+            "    - express_editor\n"
+        ),
+        # W2.5：auto_select=false 时到达最长码后下一首字母键先确认旧选择。
+        "minimal_speller_max_length_no_auto": minimal_schema(
+            "minimal_speller_max_length_no_auto",
+            "最长码按键确认方案",
+            "table_translator",
+        )
+        .replace(
+            "speller:\n",
+            "speller:\n  max_code_length: 2\n",
+            1,
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: auto\n",
+            1,
+        ),
+        # W2.5：auto_select + 无 max_code_length 时，下一键无候选则复用前次匹配。
+        "minimal_speller_auto_prev": minimal_schema(
+            "minimal_speller_auto_prev",
+            "前次匹配自动上屏方案",
+            "table_translator",
+        )
+        .replace(
+            "speller:\n",
+            "speller:\n  auto_select: true\n",
+            1,
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: auto_multi\n",
+            1,
+        ),
         "minimal_lua": minimal_schema(
             "minimal_lua",
             "Lua 插件最小方案",
@@ -367,6 +954,17 @@ translator:
             1,
         ),
         "minimal_reverse": MINIMAL_REVERSE_SCHEMA,
+        # W2.7：反查翻译器 prefix 剥离（无 suffix 时不能回退原串）与 tips prompt。
+        "minimal_reverse_meta": MINIMAL_REVERSE_SCHEMA.replace(
+            "reverse_lookup:\n  dictionary: test\n  target: translator\n  tags: [reverse_lookup]\n",
+            "reverse_lookup:\n  dictionary: test\n  target: translator\n  tags: [reverse_lookup]\n  prefix: \"r\"\n  tips: \"反查提示\"\n",
+            1,
+        ),
+        "minimal_reverse_completion_comment": MINIMAL_REVERSE_SCHEMA.replace(
+            "reverse_lookup:\n  dictionary: test\n  target: translator\n  tags: [reverse_lookup]\n",
+            "reverse_lookup:\n  dictionary: test\n  target: compare\n  tags: [reverse_lookup]\n  enable_completion: true\n",
+            1,
+        ),
         # W1.7 increment 5：`reverse_lookup_filter` 引擎组件（同源方案加
         # filter，反查候选补注释）。
         "minimal_reverse_filter": MINIMAL_REVERSE_SCHEMA.replace(

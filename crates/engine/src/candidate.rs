@@ -185,6 +185,17 @@ impl ShadowCandidate {
     pub fn item(&self) -> &CandidatePtr {
         &self.item
     }
+
+    /// 替换内层候选，保留外层类型/文本/注释/继承设置。
+    pub fn with_item(&self, item: CandidatePtr) -> Self {
+        Self {
+            item,
+            candidate_type: self.candidate_type.clone(),
+            text: self.text.clone(),
+            comment: self.comment.clone(),
+            inherit_comment: self.inherit_comment,
+        }
+    }
 }
 
 impl Candidate for ShadowCandidate {
@@ -279,6 +290,15 @@ impl UniquifiedCandidate {
 
     pub fn items(&self) -> &[CandidatePtr] {
         &self.items
+    }
+
+    /// 替换指定位置的成员，保留其余成员与外层字段。
+    pub fn with_replaced_item(&self, index: usize, item: CandidatePtr) -> Self {
+        let mut next = self.clone();
+        if let Some(slot) = next.items.get_mut(index) {
+            *slot = item;
+        }
+        next
     }
 }
 
@@ -656,7 +676,7 @@ impl Candidate for PhraseCandidate {
 
 /// Sentence 候选，`Phrase` 的扩展，额外记录组成词条与
 /// 各词占用的输入长度；`extend` 同步累加文本与编码，`offset` 平移起止。
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SentenceCandidate {
     entry: PhraseEntry,
     start: usize,
@@ -664,6 +684,7 @@ pub struct SentenceCandidate {
     quality: f64,
     components: Vec<PhraseEntry>,
     word_lengths: Vec<usize>,
+    code_string: Option<String>,
     syllabifier: Option<Arc<dyn PhraseSyllabifier>>,
 }
 
@@ -736,6 +757,10 @@ impl SentenceCandidate {
         self.syllabifier = Some(syllabifier);
     }
 
+    pub fn set_code_string(&mut self, code: impl Into<String>) {
+        self.code_string = Some(code.into());
+    }
+
     pub fn spans(&self) -> Spans {
         match &self.syllabifier {
             Some(syllabifier) => syllabifier.syllabify(PhraseSyllabifyView {
@@ -776,6 +801,10 @@ impl Candidate for SentenceCandidate {
 
     fn preedit(&self) -> String {
         self.entry.preedit.clone()
+    }
+
+    fn code(&self) -> Option<&str> {
+        self.code_string.as_deref()
     }
 
     fn as_any(&self) -> &dyn Any {

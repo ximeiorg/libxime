@@ -37,7 +37,7 @@ fn option_toggled_by_key_binder_reaches_prediction() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - predictor\n    - ascii_composer\n    - recognizer\n    - key_binder\n    - speller\n    - punctuator\n    - selector\n    - navigator\n    - express_editor\nkey_binder:\n  bindings:\n    - { when: always, accept: Control+p, toggle: prediction }\ntranslator:\n  dictionary: test\n",
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - predictor\n    - ascii_composer\n    - recognizer\n    - key_binder\n    - speller\n    - punctuator\n    - selector\n    - navigator\n    - express_editor\n  translators:\n    - predict_translator\nkey_binder:\n  bindings:\n    - { when: always, accept: Control+p, toggle: prediction }\ntranslator:\n  dictionary: test\n",
     )
     .unwrap();
     std::fs::write(

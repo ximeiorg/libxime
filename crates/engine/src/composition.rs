@@ -148,30 +148,7 @@ impl Composition {
     }
 
     pub fn get_script_text(&self, keep_selection: bool) -> String {
-        let mut result = String::new();
-        let mut end = 0usize;
-        for segment in self.segments() {
-            let candidate = segment.get_selected_candidate();
-            let start = end;
-            end = candidate.as_ref().map_or(segment.end, |c| c.end());
-            if keep_selection
-                && let Some(candidate) = &candidate
-                && !candidate.text().is_empty()
-                && segment.status >= SegmentStatus::Selected
-            {
-                result.push_str(candidate.text());
-            } else if let Some(candidate) = &candidate
-                && !candidate.preedit().is_empty()
-            {
-                result.push_str(&candidate.preedit().replace('\t', ""));
-            } else if !segment.has_tag("phony") {
-                result.push_str(slice(self.input(), start, end));
-            }
-        }
-        if self.input().len() > end {
-            result.push_str(slice(self.input(), end, self.input().len()));
-        }
-        result
+        script_text(&self.segmentation, keep_selection)
     }
 
     pub fn get_debug_text(&self) -> String {
@@ -238,6 +215,33 @@ impl Composition {
         }
         preview
     }
+}
+
+pub fn script_text(segmentation: &Segmentation, keep_selection: bool) -> String {
+    let mut result = String::new();
+    let mut end = 0usize;
+    for segment in segmentation.segments() {
+        let candidate = segment.get_selected_candidate();
+        let start = end;
+        end = candidate.as_ref().map_or(segment.end, |c| c.end());
+        if keep_selection
+            && let Some(candidate) = &candidate
+            && !candidate.text().is_empty()
+            && segment.status >= SegmentStatus::Selected
+        {
+            result.push_str(candidate.text());
+        } else if let Some(candidate) = &candidate
+            && !candidate.preedit().is_empty()
+        {
+            result.push_str(&candidate.preedit().replace('\t', ""));
+        } else if !segment.has_tag("phony") {
+            result.push_str(slice(segmentation.input(), start, end));
+        }
+    }
+    if segmentation.input().len() > end {
+        result.push_str(slice(segmentation.input(), end, segmentation.input().len()));
+    }
+    result
 }
 
 /// 组合的提交文本。

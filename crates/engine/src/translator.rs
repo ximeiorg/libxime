@@ -24,6 +24,11 @@ pub trait Translator: Send {
     ) -> Option<Box<dyn Translation>> {
         self.translate(input, segmentation)
     }
+
+    /// 翻译器在本段设置的提示文本（如反查前缀 `tips`），由引擎写回 segment。
+    fn take_prompt(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// 把每个输入段原样作为候选。

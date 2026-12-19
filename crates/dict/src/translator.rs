@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use algo::algebra::Projection;
 use algo::syllabifier::Syllabifier;
 use config::Config;
 use engine::candidate::{
@@ -17,7 +18,7 @@ use engine::candidate::{
 use engine::charset_filter::{CharsetFilterTranslation, filter_text};
 use engine::context::Context;
 use engine::contextual::ContextualTranslation;
-use engine::poet::{Grammar, Poet, WordGraph};
+use engine::poet::{CompareStyle, Grammar, Poet, WordGraph};
 use engine::segmentation::Segmentation;
 use engine::spans::Spans;
 use engine::syllable::{SpellingType, SyllableGraph};
@@ -75,6 +76,7 @@ pub struct ScriptTranslator {
     initial_quality: f64,
     enable_completion: bool,
     strict_spelling: bool,
+    canonicalizer: Option<Projection>,
     delimiters: String,
     max_homophones: usize,
     spelling_hints: usize,
@@ -97,14 +99,22 @@ pub struct ScriptTranslator {
     sentence_cutoff_threshold: f64,
     /// W1.7：用户词典/语法共享资源（部署期工厂注入）。
     resources: Option<Arc<SharedResources>>,
+    /// 学习词长上限（0 不限；`ScriptTranslator::max_word_length`）。
+    max_word_length: i32,
+    /// 核心词长分段上限（0 关闭；`ScriptTranslator::core_word_length`）。
+    core_word_length: i32,
     /// 无主翻译命中时是否回退造句。
     enable_sentence: bool,
     /// 主翻译为补全词时，句候选插到补全前而不是替换。
     sentence_over_completion: bool,
     /// 主翻译/造句按 charset 过滤扩展 CJK（C++ `enable_charset_filter`）。
     enable_charset_filter: bool,
+    /// 允许近邻纠错音节边（C++ `enable_correction`）。
+    enable_correction: bool,
     /// 本轮翻译的 `extended_charset` 选项快照（`translate_in` 刷新）。
     extended_charset: bool,
+    /// 句首 grammar 上下文（`contextual_suggestions` 时取 preceding）。
+    preceding_text: String,
     /// 词级补全开关（默认随 enable_completion）。
     enable_word_completion: bool,
     /// 创建实例的 namespace（无 `@` 时为 `translator`），仅用于自省/测试。
@@ -162,6 +172,7 @@ impl ScriptTranslator {
             initial_quality: 0.0,
             enable_completion: true,
             strict_spelling: false,
+            canonicalizer: None,
             delimiters: " ".to_string(),
             max_homophones: 1,
             spelling_hints: 0,
@@ -179,10 +190,14 @@ impl ScriptTranslator {
             max_sentences: 1,
             sentence_cutoff_threshold: 0.1,
             resources: None,
+            max_word_length: 0,
+            core_word_length: 0,
             enable_sentence: true,
             sentence_over_completion: false,
             enable_charset_filter: false,
+            enable_correction: false,
             extended_charset: false,
+            preceding_text: String::new(),
             enable_word_completion: true,
             name_space: "translator".to_string(),
         })
@@ -223,8 +238,18 @@ impl ScriptTranslator {
         let key = |field: &str| format!("{namespace}/{field}");
         let get_int = |field: &str, default: i64| config.get_int(&key(field)).unwrap_or(default);
         self.initial_quality = config.get_double(&key("initial_quality")).unwrap_or(0.0);
+        self.max_word_length = get_int("max_word_length", 0) as i32;
+        self.core_word_length = get_int("core_word_length", 0) as i32;
         self.enable_completion = config.get_bool(&key("enable_completion")).unwrap_or(true);
         self.strict_spelling = config.get_bool(&key("strict_spelling")).unwrap_or(false);
+        self.enable_correction = config.get_bool(&key("enable_correction")).unwrap_or(false);
+        self.canonicalizer = None;
+        if let Some(rules) = config.get_list(&key("canonicalize")) {
+            let mut projection = Projection::new();
+            if projection.load(rules) {
+                self.canonicalizer = Some(projection);
+            }
+        }
         self.max_homophones = get_int("max_homophones", 1).max(1) as usize;
         self.spelling_hints = get_int("spelling_hints", 0).max(0) as usize;
         self.always_show_comments = config
@@ -392,7 +417,7 @@ impl ScriptTranslator {
                     String::new()
                 };
                 let comment = if decoded.len() <= self.spelling_hints {
-                    let spelling = code.clone();
+                    let spelling = decoded.join(&delimiter.to_string());
                     if !spelling.is_empty() && (self.always_show_comments || spelling != preedit) {
                         spelling
                     } else {
@@ -435,9 +460,33 @@ impl ScriptTranslator {
         self.max_homophones
     }
 
+    pub fn max_word_length(&self) -> i32 {
+        self.max_word_length
+    }
+
+    pub fn core_word_length(&self) -> i32 {
+        if self.max_word_length > 0 {
+            self.core_word_length.min(self.max_word_length)
+        } else {
+            self.core_word_length
+        }
+    }
+
     /// 取当前段文本与偏移；无命中 tag 的段返回 None。
     fn effective_input(&self, input: &str, segmentation: &Segmentation) -> Option<(String, usize)> {
-        if segmentation.is_empty() || input.len() != segmentation.input().len() {
+        if segmentation.is_empty() {
+            return Some((input.to_string(), 0));
+        }
+        if input.len() != segmentation.input().len() {
+            if !segmentation.input().is_empty() {
+                let tags: Vec<&str> = self.tags.iter().map(String::as_str).collect();
+                if let Some(segment) = segmentation.segments().iter().find(|segment| {
+                    segment.status < engine::segmentation::SegmentStatus::Guess
+                        && segment.has_any_tag_in(&tags)
+                }) {
+                    return Some((input.to_string(), segment.start));
+                }
+            }
             return Some((input.to_string(), 0));
         }
         let segment = segmentation.segments().iter().find(|segment| {
@@ -549,7 +598,7 @@ impl ScriptTranslator {
             .resources
             .as_ref()
             .and_then(|resources| resources.grammar());
-        let Some(mut sentence) = make_sentence_candidate(
+        let Some(mut sentence) = make_sentence_candidate_with_context(
             &self.dictionary,
             input,
             &graph,
@@ -558,6 +607,12 @@ impl ScriptTranslator {
             &self.preedit_format,
             &self.delimiters,
             filter_charset,
+            &self.preceding_text,
+            CompareStyle::LeftAssociate,
+            Some(&self.blacklist),
+            0,
+            false,
+            &[],
         ) else {
             return Vec::new();
         };
@@ -929,8 +984,11 @@ impl Translator for ScriptTranslator {
             &self.delimiters,
             self.enable_completion,
             self.strict_spelling,
-            None,
+            self.canonicalizer.as_mut(),
         );
+        if self.enable_correction {
+            syllabifier.enable_correction(algo::corrector::NearSearchCorrector::new());
+        }
         let mut graph = SyllableGraph::default();
         let consumed = syllabifier.build_syllable_graph(input, &self.prism, &mut graph);
         if consumed == 0 {
@@ -967,22 +1025,49 @@ impl Translator for ScriptTranslator {
         // 引擎组件链都有，Session 影子翻译器（lookup API/引擎兜底）无资源、
         // 保持纯词流。
         let mut sentences: Vec<CandidatePtr> = Vec::new();
+        // 脚本翻译器恒造句；`enable_sentence` 仅码表翻译器读取。
         if self.resources.is_some()
-            && self.enable_sentence
             && graph.edges.len() >= 2
             && !has_reliable_phrase
             && !has_reliable_user_phrase
         {
             let grammar = self.resources.as_ref().and_then(|r| r.grammar());
-            if let Some(sentence) = make_sentence_candidate(
+            let grammar = grammar.as_ref().map(|g| &**g as &dyn Grammar);
+            if self.max_sentences > 1 {
+                for sentence in make_sentence_candidates(
+                    &self.dictionary,
+                    input,
+                    &graph,
+                    grammar,
+                    self.max_homophones,
+                    &self.preedit_format,
+                    &self.delimiters,
+                    false,
+                    self.max_sentences as usize,
+                    self.sentence_cutoff_threshold,
+                    &self.preceding_text,
+                    Some(&self.blacklist),
+                    self.spelling_hints,
+                    self.always_show_comments,
+                    &self.comment_format,
+                ) {
+                    sentences.push(Arc::new(sentence));
+                }
+            } else if let Some(sentence) = make_sentence_candidate_with_context(
                 &self.dictionary,
                 input,
                 &graph,
-                grammar.as_ref().map(|g| &**g as &dyn Grammar),
+                grammar,
                 self.max_homophones,
                 &self.preedit_format,
                 &self.delimiters,
                 false,
+                &self.preceding_text,
+                CompareStyle::Weight,
+                Some(&self.blacklist),
+                self.spelling_hints,
+                self.always_show_comments,
+                &self.comment_format,
             ) {
                 // 句候选 quality 保持默认 0：`Extend` 只累加 entry weight，
                 // 不设 quality。
@@ -1021,7 +1106,32 @@ impl Translator for ScriptTranslator {
         context: &Context,
     ) -> Option<Box<dyn Translation>> {
         self.extended_charset = context.get_option("extended_charset");
-        let translation = self.translate(input, segmentation)?;
+        let preceding = if self.contextual_suggestions {
+            let tags: Vec<&str> = self.tags.iter().map(String::as_str).collect();
+            match segmentation
+                .segments()
+                .iter()
+                .find(|segment| segment.has_any_tag_in(&tags))
+            {
+                Some(segment) if segment.start > 0 => {
+                    Some(context.composition().get_text_before(segment.start))
+                }
+                Some(_) => Some(
+                    context
+                        .commit_history()
+                        .last()
+                        .map(|record| record.text.clone())
+                        .unwrap_or_default(),
+                ),
+                None => None,
+            }
+        } else {
+            Some(String::new())
+        };
+        self.preceding_text = preceding.clone().unwrap_or_default();
+        let translation = self.translate(input, segmentation);
+        self.preceding_text.clear();
+        let translation = translation?;
         if !self.contextual_suggestions {
             return Some(translation);
         }
@@ -1032,20 +1142,7 @@ impl Translator for ScriptTranslator {
         else {
             return Some(translation);
         };
-        let tags: Vec<&str> = self.tags.iter().map(String::as_str).collect();
-        let segment = segmentation
-            .segments()
-            .iter()
-            .find(|segment| segment.has_any_tag_in(&tags))?;
-        let preceding = if segment.start > 0 {
-            context.composition().get_text_before(segment.start)
-        } else {
-            context
-                .commit_history()
-                .last()
-                .map(|record| record.text.clone())
-                .unwrap_or_default()
-        };
+        let preceding = preceding?;
         if preceding.is_empty() {
             return Some(translation);
         }
@@ -1145,22 +1242,15 @@ pub fn sentence_preedit(
     apply_format(rules, &out)
 }
 
-/// 音节图 + 词典词条构造 WordGraph，
-/// Poet 造句；单词或空文本不出候选。
-#[allow(clippy::too_many_arguments)]
-pub fn make_sentence_candidate(
+/// 音节图 + 词典词条构造 Poet 使用的 WordGraph。
+fn poet_word_graph(
     dictionary: &Dictionary,
     input: &str,
     graph: &Arc<SyllableGraph>,
-    grammar: Option<&dyn Grammar>,
     max_homophones: usize,
-    preedit_rules: &[(Regex, String)],
-    delimiters: &str,
     filter_charset: bool,
-) -> Option<SentenceCandidate> {
-    if input.len() < 2 {
-        return None;
-    }
+    blacklist: Option<&HashSet<String>>,
+) -> WordGraph {
     let mut word_graph = WordGraph::new();
     for start in 0..input.len() {
         if !graph.vertices.contains_key(&start) {
@@ -1178,20 +1268,34 @@ pub fn make_sentence_candidate(
                 .or_default()
                 .entry(end)
                 .or_default();
-            for entry in entries.into_iter().take(max_homophones) {
-                if filter_charset && !filter_text(&entry.text) {
-                    continue;
-                }
+            for entry in entries
+                .into_iter()
+                .filter(|entry| {
+                    !blacklist.is_some_and(|blacklist| blacklist.contains(&entry.text))
+                        && !(filter_charset && !filter_text(&entry.text))
+                })
+                .take(max_homophones)
+            {
                 let phrase_entry = PhraseEntry::from(&entry);
                 target.push(phrase_entry);
             }
         }
     }
-    let poet = Poet::new();
-    // 与参考实现一致：造句时排除「一条词覆盖整句」；目标长度取音节图已
-    // 解释长度（C++ `interpreted_length`），未解释完的残余不参与造句。
-    let sentence =
-        poet.make_sentence_with_options(&word_graph, graph.interpreted_length, grammar, true)?;
+    word_graph
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sentence_candidate_from_poet(
+    sentence: &engine::poet::Sentence,
+    input: &str,
+    graph: &Arc<SyllableGraph>,
+    preedit_rules: &[(Regex, String)],
+    delimiters: &str,
+    code_string: String,
+    spelling_hints: usize,
+    always_show_comments: bool,
+    comment_format: &[(Regex, String)],
+) -> Option<SentenceCandidate> {
     if sentence.word_lengths.len() <= 1 || sentence.text.is_empty() {
         return None;
     }
@@ -1209,9 +1313,174 @@ pub fn make_sentence_candidate(
         candidate.extend(component.clone(), end, sentence.weight);
     }
     candidate.set_quality(0.0);
+    let preedit_text = preedit.clone();
     candidate.set_preedit(preedit);
+    let tokens: Vec<&str> = code_string.split_whitespace().collect();
+    let delimiter = delimiters.chars().next().unwrap_or(' ').to_string();
+    let spelling = tokens.join(&delimiter);
+    let comment = if !tokens.is_empty()
+        && tokens.len() <= spelling_hints
+        && (always_show_comments || spelling != preedit_text)
+    {
+        apply_format(comment_format, &spelling)
+    } else {
+        String::new()
+    };
+    candidate.set_comment(comment);
+    candidate.set_code_string(code_string);
     candidate.set_syllabifier(Arc::new(GraphSyllabifier::new(Arc::clone(graph), 0)));
     Some(candidate)
+}
+
+fn sentence_code_string(dictionary: &Dictionary, sentence: &engine::poet::Sentence) -> String {
+    let mut syllables = Vec::new();
+    for component in &sentence.components {
+        syllables.extend(dictionary.decode(&component.code));
+    }
+    syllables.join(" ")
+}
+
+/// 音节图 + 词典词条构造 WordGraph，
+/// Poet 造句；单词或空文本不出候选。
+#[allow(clippy::too_many_arguments)]
+pub fn make_sentence_candidate(
+    dictionary: &Dictionary,
+    input: &str,
+    graph: &Arc<SyllableGraph>,
+    grammar: Option<&dyn Grammar>,
+    max_homophones: usize,
+    preedit_rules: &[(Regex, String)],
+    delimiters: &str,
+    filter_charset: bool,
+) -> Option<SentenceCandidate> {
+    make_sentence_candidate_with_context(
+        dictionary,
+        input,
+        graph,
+        grammar,
+        max_homophones,
+        preedit_rules,
+        delimiters,
+        filter_charset,
+        "",
+        CompareStyle::Weight,
+        None,
+        0,
+        false,
+        &[],
+    )
+}
+
+/// 带 grammar preceding 上下文的单句造句。
+#[allow(clippy::too_many_arguments)]
+pub fn make_sentence_candidate_with_context(
+    dictionary: &Dictionary,
+    input: &str,
+    graph: &Arc<SyllableGraph>,
+    grammar: Option<&dyn Grammar>,
+    max_homophones: usize,
+    preedit_rules: &[(Regex, String)],
+    delimiters: &str,
+    filter_charset: bool,
+    preceding_text: &str,
+    compare: CompareStyle,
+    blacklist: Option<&HashSet<String>>,
+    spelling_hints: usize,
+    always_show_comments: bool,
+    comment_format: &[(Regex, String)],
+) -> Option<SentenceCandidate> {
+    if input.len() < 2 {
+        return None;
+    }
+    let word_graph = poet_word_graph(
+        dictionary,
+        input,
+        graph,
+        max_homophones,
+        filter_charset,
+        blacklist,
+    );
+    let poet = Poet::new();
+    // 与参考实现一致：造句时排除「一条词覆盖整句」；目标长度取音节图已
+    // 解释长度（C++ `interpreted_length`），未解释完的残余不参与造句。
+    let sentence = poet.make_sentence_with_context_and_compare(
+        &word_graph,
+        graph.interpreted_length,
+        preceding_text,
+        grammar,
+        true,
+        compare,
+    )?;
+    let code = sentence_code_string(dictionary, &sentence);
+    sentence_candidate_from_poet(
+        &sentence,
+        input,
+        graph,
+        preedit_rules,
+        delimiters,
+        code,
+        spelling_hints,
+        always_show_comments,
+        comment_format,
+    )
+}
+
+/// 多句候选（`max_sentences > 1`）：Beam 搜索取 top-k，按
+/// `sentence_cutoff_threshold` 逐条截断。
+#[allow(clippy::too_many_arguments)]
+pub fn make_sentence_candidates(
+    dictionary: &Dictionary,
+    input: &str,
+    graph: &Arc<SyllableGraph>,
+    grammar: Option<&dyn Grammar>,
+    max_homophones: usize,
+    preedit_rules: &[(Regex, String)],
+    delimiters: &str,
+    filter_charset: bool,
+    max_sentences: usize,
+    cutoff_threshold: f64,
+    preceding_text: &str,
+    blacklist: Option<&HashSet<String>>,
+    spelling_hints: usize,
+    always_show_comments: bool,
+    comment_format: &[(Regex, String)],
+) -> Vec<SentenceCandidate> {
+    if input.len() < 2 || max_sentences == 0 {
+        return Vec::new();
+    }
+    let word_graph = poet_word_graph(
+        dictionary,
+        input,
+        graph,
+        max_homophones,
+        filter_charset,
+        blacklist,
+    );
+    let poet = Poet::new();
+    poet.make_sentences_with_grammar(
+        &word_graph,
+        graph.interpreted_length,
+        preceding_text,
+        max_sentences,
+        cutoff_threshold,
+        grammar,
+    )
+    .iter()
+    .filter_map(|sentence| {
+        let code = sentence_code_string(dictionary, sentence);
+        sentence_candidate_from_poet(
+            sentence,
+            input,
+            graph,
+            preedit_rules,
+            delimiters,
+            code,
+            spelling_hints,
+            always_show_comments,
+            comment_format,
+        )
+    })
+    .collect()
 }
 
 /// 并集近似：系统词按终点分组、用户词按终点倒序、句候选置顶，按「长者

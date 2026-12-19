@@ -28,7 +28,7 @@ const XK_LEFT: u32 = 0xff51;
 const XK_RIGHT: u32 = 0xff53;
 const XK_HOME: u32 = 0xff50;
 const XK_END: u32 = 0xff57;
-const XK_DELETE: u32 = 0xff9f;
+const XK_DELETE: u32 = 0xffff;
 
 fn alphabet(config: &Config) -> String {
     config
@@ -603,22 +603,35 @@ impl Processor for Speller {
         let finals = config.get_string("speller/finals").unwrap_or_default();
         let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
         let ch = char::from_u32(code).unwrap_or('\0');
-        if ch != ' ' && !alphabet.contains(ch) && !delimiters.contains(ch) {
+        if !alphabet.contains(ch) && !delimiters.contains(ch) {
             return ProcessResult::Noop;
         }
         let caret = context.caret_pos();
-        let expecting_an_initial = if caret == 0 {
-            true
-        } else {
-            let previous = context
-                .input()
-                .get(..caret)
-                .and_then(|prefix| prefix.chars().next_back())
-                .unwrap_or('\0');
-            finals.contains(previous) || !alphabet.contains(previous)
-        };
+        let expecting_an_initial =
+            if caret == 0 || caret == context.composition().get_current_start_position() {
+                true
+            } else {
+                let previous = context
+                    .input()
+                    .get(..caret)
+                    .and_then(|prefix| prefix.chars().next_back())
+                    .unwrap_or('\0');
+                finals.contains(previous) || !alphabet.contains(previous)
+            };
         if !initials.contains(ch) && expecting_an_initial {
             return ProcessResult::Noop;
+        }
+        // `Speller::ProcessKeyEvent` 在写入新键前处理 `max_length`/`manual`
+        // 模式下的无候选清理；`auto` 在写入并尝试自动上屏后处理。
+        let auto_clear = config.get_string("speller/auto_clear").unwrap_or_default();
+        if matches!(auto_clear.as_str(), "max_length" | "manual") && context.menu().is_none() {
+            let max_code_length = config.get_int("speller/max_code_length").unwrap_or(0);
+            if auto_clear == "manual"
+                || max_code_length <= 0
+                || context.input().len() >= max_code_length as usize
+            {
+                context.clear();
+            }
         }
         context.push_input(&ch.to_string());
         // 编辑输入前标记之前的选中段。
@@ -651,22 +664,22 @@ impl Processor for Selector {
         {
             return ProcessResult::Noop;
         }
-        let Some(ch) = char::from_u32(key.keycode()) else {
-            return ProcessResult::Noop;
-        };
+        let keycode = key.keycode();
+        let ch = char::from_u32(keycode);
         let select_keys = config
             .get_string("menu/alternative_select_keys")
             .unwrap_or_default();
         let index = if !select_keys.is_empty() && !key.ctrl() {
-            select_keys.chars().position(|candidate| candidate == ch)
+            ch.and_then(|ch| select_keys.chars().position(|candidate| candidate == ch))
         } else {
-            None
-        }
-        .or_else(|| match ch {
-            '1'..='9' => Some(ch as usize - '1' as usize),
-            '0' => Some(9),
-            _ => None,
-        });
+            match keycode {
+                0x31..=0x39 => Some((keycode - 0x31) as usize),
+                0x30 => Some(9),
+                0xffb1..=0xffb9 => Some((keycode - 0xffb1) as usize),
+                0xffb0 => Some(9),
+                _ => None,
+            }
+        };
         let Some(index) = index else {
             return ProcessResult::Noop;
         };
@@ -700,17 +713,23 @@ impl Processor for Navigator {
         if key.ctrl() {
             // Navigator: Ctrl+Left/Right 按音节移动光标（先标记编辑）。
             if code == XK_LEFT {
-                context.begin_editing();
                 let caret = context.caret_pos();
                 let target = previous_syllable_start(context, caret);
-                context.set_caret_pos(target);
+                if target != caret {
+                    context.begin_editing();
+                    context.set_caret_pos(target);
+                    context.notify_update();
+                }
                 return ProcessResult::Accepted;
             }
             if code == XK_RIGHT {
-                context.begin_editing();
                 let caret = context.caret_pos();
                 let target = next_syllable_end(context, caret);
-                context.set_caret_pos(target);
+                if target != caret {
+                    context.begin_editing();
+                    context.set_caret_pos(target);
+                    context.notify_update();
+                }
                 return ProcessResult::Accepted;
             }
         }
@@ -739,15 +758,56 @@ impl Processor for Navigator {
                 context.highlight(next);
                 ProcessResult::Accepted
             }
-            XK_HOME => {
+            XK_HOME | 0xff95 => {
                 context.begin_editing();
                 context.set_caret_pos(0);
+                context.notify_update();
                 ProcessResult::Accepted
             }
-            XK_END => {
+            XK_END | 0xff9c => {
                 context.begin_editing();
                 let end = context.input().len();
                 context.set_caret_pos(end);
+                context.notify_update();
+                ProcessResult::Accepted
+            }
+            0xff96 | 0xff97 => {
+                let caret = context.caret_pos();
+                if let Some(previous) = context
+                    .input()
+                    .get(..caret)
+                    .and_then(|prefix| prefix.char_indices().next_back())
+                    .map(|(index, _)| index)
+                {
+                    context.begin_editing();
+                    context.clear_menu();
+                    context.set_caret_pos(previous);
+                    context.notify_update();
+                } else if caret == 0 && !context.input().is_empty() {
+                    let end = context.input().len();
+                    context.begin_editing();
+                    context.set_caret_pos(end);
+                    context.notify_update();
+                }
+                ProcessResult::Accepted
+            }
+            0xff98 | 0xff99 => {
+                let caret = context.caret_pos();
+                if let Some(next) = context
+                    .input()
+                    .get(caret..)
+                    .and_then(|tail| tail.chars().next())
+                    .map(|ch| caret + ch.len_utf8())
+                {
+                    context.begin_editing();
+                    context.clear_menu();
+                    context.set_caret_pos(next);
+                    context.notify_update();
+                } else if caret > 0 {
+                    context.begin_editing();
+                    context.set_caret_pos(0);
+                    context.notify_update();
+                }
                 ProcessResult::Accepted
             }
             _ => ProcessResult::Noop,
@@ -887,7 +947,15 @@ fn modifier_mask(key: &KeyEvent) -> i32 {
 pub struct ExpressEditor {
     loaded: bool,
     fluid: bool,
+    char_handler: EditorCharHandler,
     bindings: Vec<((u32, i32), EditorAction)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditorCharHandler {
+    DirectCommit,
+    AddToInput,
+    Noop,
 }
 
 impl ExpressEditor {
@@ -896,6 +964,7 @@ impl ExpressEditor {
         Self {
             loaded: false,
             fluid: true,
+            char_handler: EditorCharHandler::AddToInput,
             bindings: default_fluid_editor_bindings(),
         }
     }
@@ -910,23 +979,30 @@ impl ExpressEditor {
         } else {
             default_editor_bindings()
         };
-        let Some(map) = config.get_map("editor/bindings") else {
-            return;
-        };
-        for (key_name, value) in map.iter() {
-            let Some(action) = value
-                .as_value()
-                .and_then(|value| EditorAction::parse(value.to_string_value().as_str()))
-            else {
-                continue;
+        if let Some(handler) = config.get_string("editor/char_handler") {
+            self.char_handler = match handler.as_str() {
+                "direct_commit" => EditorCharHandler::DirectCommit,
+                "add_to_input" => EditorCharHandler::AddToInput,
+                "noop" => EditorCharHandler::Noop,
+                _ => self.char_handler,
             };
-            let mut key = KeyEvent::default();
-            if !key.parse(key_name) {
-                continue;
+        }
+        if let Some(map) = config.get_map("editor/bindings") {
+            for (key_name, value) in map.iter() {
+                let Some(action) = value
+                    .as_value()
+                    .and_then(|value| EditorAction::parse(value.to_string_value().as_str()))
+                else {
+                    continue;
+                };
+                let mut key = KeyEvent::default();
+                if !key.parse(key_name) {
+                    continue;
+                }
+                let binding = (key.keycode(), modifier_mask(&key));
+                self.bindings.retain(|(existing, _)| *existing != binding);
+                self.bindings.push((binding, action));
             }
-            let binding = (key.keycode(), modifier_mask(&key));
-            self.bindings.retain(|(existing, _)| *existing != binding);
-            self.bindings.push((binding, action));
         }
     }
 
@@ -936,6 +1012,18 @@ impl ExpressEditor {
                 // 与参考实现 `Editor::Confirm` 一致：先确认**当前高亮**的候选，
                 // 没有候选菜单才把整串编码原样上屏。原来写死选第 0 个，
                 // 用方向键移动高亮之后按空格就会上屏错的候选。
+                if self.fluid
+                    && context.menu().is_some()
+                    && context
+                        .composition()
+                        .back()
+                        .and_then(|segment| segment.get_selected_candidate())
+                        .is_some()
+                {
+                    context.clear_menu();
+                    context.request_confirm_selection();
+                    return ProcessResult::Accepted;
+                }
                 if context.menu().is_some() {
                     let index = context.highlighted_index();
                     if context.select_menu_candidate(index) {
@@ -950,30 +1038,51 @@ impl ExpressEditor {
                 ProcessResult::Accepted
             }
             EditorAction::CommitComment => {
-                let Some(comment) = context
+                let comment = context
                     .menu_mut()
                     .and_then(|menu| menu.get_candidate_at(0))
                     .map(|candidate| candidate.comment())
-                    .filter(|comment| !comment.is_empty())
-                else {
-                    return ProcessResult::Noop;
-                };
-                context.request_commit(comment, "raw");
-                context.set_input("");
-                context.clear_menu();
+                    .filter(|comment| !comment.is_empty());
+                if let Some(comment) = comment {
+                    context.request_sink_text(comment);
+                }
                 ProcessResult::Accepted
             }
-            EditorAction::CommitRawInput | EditorAction::CommitScriptText => {
+            EditorAction::CommitRawInput => {
                 if context.input().is_empty() {
                     return ProcessResult::Noop;
+                }
+                if context.is_composing() {
+                    context.clear_non_confirmed_composition();
+                    context.request_commit_composition();
+                    return ProcessResult::Accepted;
                 }
                 let input = context.input().to_string();
                 context.request_commit(input, "raw");
                 ProcessResult::Accepted
             }
+            EditorAction::CommitScriptText => {
+                if context.input().is_empty() {
+                    return ProcessResult::Noop;
+                }
+                context.request_script_commit();
+                ProcessResult::Accepted
+            }
             EditorAction::CommitComposition => {
                 // 参考实现 `Editor::CommitComposition`：有高亮候选就确认它，
                 // 否则提交整串输入。
+                if self.fluid
+                    && context.menu().is_some()
+                    && context
+                        .composition()
+                        .back()
+                        .and_then(|segment| segment.get_selected_candidate())
+                        .is_some()
+                {
+                    context.request_confirm_selection();
+                    context.request_commit_composition();
+                    return ProcessResult::Accepted;
+                }
                 if context.menu().is_some() {
                     let index = context.highlighted_index();
                     if context.select_menu_candidate(index) {
@@ -1016,6 +1125,8 @@ impl ExpressEditor {
                 }
                 let popped = pop_input_by_syllable(context) || context.pop_input(1);
                 if popped {
+                    let input = context.input().to_string();
+                    context.composition_mut().reset(&input);
                     context.reopen_previous_segment();
                     ProcessResult::Accepted
                 } else {
@@ -1023,24 +1134,29 @@ impl ExpressEditor {
                 }
             }
             EditorAction::DeleteChar => {
-                if context.delete_input(1) {
-                    ProcessResult::Accepted
-                } else {
-                    ProcessResult::Noop
-                }
+                context.delete_input(1);
+                ProcessResult::Accepted
             }
             EditorAction::DeleteCandidate => {
-                if context.delete_current_selection() {
-                    ProcessResult::Accepted
-                } else {
-                    ProcessResult::Noop
-                }
+                context.request_delete_candidate();
+                ProcessResult::Accepted
             }
             EditorAction::ToggleSelection => {
                 if !context.reopen_previous_segment() {
                     if context.menu().is_some() {
-                        let index = context.highlighted_index();
-                        let _ = context.select_menu_candidate(index);
+                        if self.fluid
+                            && context
+                                .composition()
+                                .back()
+                                .and_then(|segment| segment.get_selected_candidate())
+                                .is_some()
+                        {
+                            context.clear_menu();
+                            context.request_confirm_selection();
+                        } else {
+                            let index = context.highlighted_index();
+                            let _ = context.select_menu_candidate(index);
+                        }
                     } else {
                         context.request_confirm_selection();
                     }
@@ -1068,6 +1184,7 @@ impl Default for ExpressEditor {
         Self {
             loaded: false,
             fluid: false,
+            char_handler: EditorCharHandler::DirectCommit,
             bindings: default_editor_bindings(),
         }
     }
@@ -1092,7 +1209,7 @@ impl Processor for ExpressEditor {
         }
 
         let caret = context.caret_pos();
-        match key.keycode() {
+        let result = match key.keycode() {
             XK_LEFT => {
                 if key.ctrl() {
                     let start = previous_syllable_start(context, caret);
@@ -1100,6 +1217,7 @@ impl Processor for ExpressEditor {
                         return ProcessResult::Noop;
                     }
                     context.set_caret_pos(start);
+                    context.notify_update();
                     return ProcessResult::Accepted;
                 }
                 let Some(previous) = context
@@ -1120,6 +1238,7 @@ impl Processor for ExpressEditor {
                         return ProcessResult::Noop;
                     }
                     context.set_caret_pos(end);
+                    context.notify_update();
                     return ProcessResult::Accepted;
                 }
                 let Some(next) = context
@@ -1148,13 +1267,37 @@ impl Processor for ExpressEditor {
                 ProcessResult::Accepted
             }
             _ => ProcessResult::Noop,
+        };
+        if result != ProcessResult::Noop {
+            return result;
         }
+        let code = key.keycode();
+        if !key.ctrl() && !key.alt() && !key.super_key() && (0x21..0x7f).contains(&code) {
+            match self.char_handler {
+                EditorCharHandler::AddToInput => {
+                    if let Some(ch) = char::from_u32(code) {
+                        context.push_input(&ch.to_string());
+                        context.begin_editing();
+                        return ProcessResult::Accepted;
+                    }
+                }
+                EditorCharHandler::DirectCommit => {
+                    if context.is_composing() {
+                        context.request_commit_composition();
+                        return ProcessResult::Rejected;
+                    }
+                }
+                EditorCharHandler::Noop => {}
+            }
+        }
+        ProcessResult::Noop
     }
 }
 
 /// 带配置的标点分段器（Engine 的 Segmentor 工厂无法传 Config）。
 pub struct PunctSegmentorWithConfig {
     shapes: Vec<(String, ConfigMapClone)>,
+    digit_separators: String,
 }
 
 type ConfigMapClone = config::ConfigMap;
@@ -1167,7 +1310,13 @@ impl PunctSegmentorWithConfig {
                 shapes.push((shape.to_string(), map.clone()));
             }
         }
-        Self { shapes }
+        let digit_separators = config
+            .get_string("punctuator/digit_separators")
+            .unwrap_or_else(|| ".:".to_string());
+        Self {
+            shapes,
+            digit_separators,
+        }
     }
 
     fn definition(&self, shape: &str, key: &str) -> Option<&ConfigItem> {
@@ -1198,7 +1347,13 @@ impl Segmentor for PunctSegmentorWithConfig {
             return true;
         }
         let mut segment = Segment::new(start, start + 1);
-        segment.tags.insert("punct".to_string());
+        let tag =
+            if start == 0 && self.digit_separators.contains(ch) && is_after_digit_number(context) {
+                "punct_number"
+            } else {
+                "punct"
+            };
+        segment.tags.insert(tag.to_string());
         segmentation.add_segment(segment);
         false
     }
@@ -1211,10 +1366,10 @@ pub struct PunctTranslator {
 
 impl PunctTranslator {
     pub fn from_config(config: &Config) -> Self {
-        PunctSegmentorWithConfig::from_config(config)
-            .shapes
-            .clone()
-            .into()
+        let segmentor = PunctSegmentorWithConfig::from_config(config);
+        Self {
+            shapes: segmentor.shapes,
+        }
     }
 }
 
@@ -1246,17 +1401,57 @@ impl engine::translator::Translator for PunctTranslator {
         } else {
             "half_shape"
         };
-        let segment = segmentation
-            .segments()
-            .iter()
-            .rev()
-            .find(|segment| segment.has_tag("punct"))?;
+        let full_input = input == context.input();
+        let find_tag = |tag: &str| {
+            if full_input {
+                segmentation
+                    .segments()
+                    .iter()
+                    .rev()
+                    .find(|segment| segment.has_tag(tag))
+            } else {
+                segmentation.segments().iter().find(|segment| {
+                    segment.has_tag(tag)
+                        && context.input().get(segment.start..segment.end) == Some(input)
+                })
+            }
+        };
+        if let Some(segment) = find_tag("punct_number") {
+            let key = if full_input {
+                input
+                    .get(segment.start..segment.end)
+                    .unwrap_or(input)
+                    .to_string()
+            } else {
+                input.to_string()
+            };
+            if key.is_empty() {
+                return None;
+            }
+            let one_key = segment.end.saturating_sub(segment.start) == 1;
+            let candidate = engine::candidate::SimpleCandidate::new(
+                "punct",
+                segment.start,
+                segment.end,
+                key.clone(),
+            )
+            .with_comment(punct_comment(&key))
+            .with_preedit(if one_key { key } else { String::new() });
+            let mut translation = engine::translation::FifoTranslation::new();
+            translation.append(std::sync::Arc::new(candidate));
+            return Some(Box::new(translation));
+        }
+        let segment = find_tag("punct")?;
         // `translate_segments` 传入的是段文本（绝对 start 不一定从 0 起），
         // `install_context_menu_fallback` 传入的是完整输入；两种口径都要能取到段文本。
-        let key = input
-            .get(segment.start..segment.end)
-            .filter(|text| !text.is_empty())
-            .unwrap_or(input);
+        let key = if full_input {
+            input
+                .get(segment.start..segment.end)
+                .filter(|text| !text.is_empty())
+                .unwrap_or(input)
+        } else {
+            input
+        };
         let item = punct_definition_in(&self.shapes, shape, key)?;
         let values = punct_values(item);
         if values.is_empty() {
@@ -1422,6 +1617,17 @@ fn punct_comment(punct: &str) -> String {
     }
 }
 
+fn is_after_digit_number(context: &Context) -> bool {
+    context.commit_history().last().is_some_and(|record| {
+        (record.commit_type == "thru" || record.commit_type == "raw")
+            && record
+                .text
+                .as_bytes()
+                .last()
+                .is_some_and(u8::is_ascii_digit)
+    })
+}
+
 fn punct_values(item: &ConfigItem) -> Vec<String> {
     match item {
         ConfigItem::Value(value) => vec![value.to_string_value()],
@@ -1464,33 +1670,46 @@ impl Processor for Punctuator {
         let Some(ch) = char::from_u32(code) else {
             return ProcessResult::Noop;
         };
-        if ch == ' ' {
-            // 标点候选菜单：空格确认当前候选。高亮下标可能停留在上一轮菜单位置，
-            // 先夹到当前菜单范围内。
-            let index = context.highlighted_index().min(
-                context
-                    .menu_mut()
-                    .map(|menu| menu.candidate_count().saturating_sub(1))
-                    .unwrap_or(0),
-            );
-            let candidate = context
-                .menu_mut()
-                .and_then(|menu| menu.get_candidate_at(index));
-            let punct_menu = candidate
-                .as_ref()
-                .is_some_and(|candidate| candidate.genuine_type() == "punct");
-            if punct_menu
-                && let Some(text) = candidate.map(|candidate| candidate.text().to_string())
-            {
-                context.request_commit(text, "punct");
-                context.set_input("");
-                context.clear_menu();
-                return ProcessResult::Accepted;
+        let use_space = config.get_bool("punctuator/use_space").unwrap_or(false);
+        let digit_separators = config
+            .get_string("punctuator/digit_separators")
+            .unwrap_or_else(|| ".:".to_string());
+        if digit_separators.contains(ch)
+            && context.input() == ch.to_string()
+            && context
+                .composition()
+                .segments()
+                .first()
+                .is_some_and(|segment| segment.has_tag("punct_number"))
+        {
+            if let Some(segment) = context.composition_mut().segments_mut().first_mut() {
+                segment.tags.remove("punct_number");
+                segment.tags.insert("punct".to_string());
+                segment.status = engine::segmentation::SegmentStatus::Void;
             }
-            // 组合中按空格是「选词」，不是标点。
-            if !context.input().is_empty() {
-                return ProcessResult::Noop;
-            }
+            context.reopen_previous_segment();
+            return ProcessResult::Accepted;
+        }
+        if (ch.is_ascii_digit() || ch == ' ')
+            && context
+                .composition()
+                .segments()
+                .first()
+                .is_some_and(|segment| {
+                    segment.has_tag("punct_number")
+                        && segment.end.saturating_sub(segment.start) == context.input().len()
+                })
+        {
+            let combined = format!("{}{}", context.input(), ch);
+            context.abort_composition();
+            context.push_input(&combined);
+            context.request_commit_composition();
+            return ProcessResult::Accepted;
+        }
+        // 组合中空格是选词/确认键，交给 selector/editor；只有 use_space
+        // 才让空格作为普通标点键继续处理。
+        if ch == ' ' && !use_space && context.is_composing() {
+            return ProcessResult::Noop;
         }
         let shape = if context.get_option("full_shape") {
             "full_shape"
@@ -1498,6 +1717,29 @@ impl Processor for Punctuator {
             "half_shape"
         };
         let key_text = ch.to_string();
+        let separator_commit = config
+            .get_string("punctuator/digit_separator_action")
+            .is_some_and(|action| action == "commit");
+        if separator_commit
+            && digit_separators.contains(ch)
+            && context.composition().is_empty()
+            && is_after_digit_number(context)
+            && punct_definition(config, shape, &key_text).is_some()
+        {
+            context.push_input(&key_text);
+            context.request_commit(key_text, "punct");
+            return ProcessResult::Accepted;
+        }
+        if !separator_commit
+            && digit_separators.contains(ch)
+            && context.composition().is_empty()
+            && is_after_digit_number(context)
+            && punct_definition(config, shape, &key_text).is_some()
+        {
+            context.push_input(&key_text);
+            context.request_digit_separator_forward();
+            return ProcessResult::Accepted;
+        }
         // 未定义就放行给应用（否则 `-`、`=` 这类没配的符号会被吞掉，打不出来）。
         let Some(item) = punct_definition(config, shape, &key_text) else {
             self.pending_pair = None;
@@ -1508,14 +1750,18 @@ impl Processor for Punctuator {
             self.pending_pair = None;
             return ProcessResult::Noop;
         }
+        if ch == ' ' && use_space && !context.input().is_empty() {
+            // 组合中已存在词典段：空格仅追加输入，交由后续重组/选词。
+            context.push_input(&key_text);
+            return ProcessResult::Accepted;
+        }
         let prefix = composition_prefix(context, config, shape);
         // 成对符号：同一个键再按一次，补上右半边（`PairPunct`）。
         if let Some((pending_key, closing)) = self.pending_pair.clone() {
             self.pending_pair = None;
             if pending_key == code {
-                context.request_commit(format!("{prefix}{closing}"), "punct");
-                context.set_input("");
-                context.clear_menu();
+                context.push_input(&key_text);
+                context.request_commit_selected(format!("{prefix}{closing}"), "punct");
                 return ProcessResult::Accepted;
             }
         }
@@ -1527,12 +1773,11 @@ impl Processor for Punctuator {
                 .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
                 .collect();
             if let Some(opening) = marks.first() {
-                context.request_commit(format!("{prefix}{opening}"), "punct");
+                context.push_input(&key_text);
+                context.request_commit_selected(format!("{prefix}{opening}"), "punct");
                 if let Some(closing) = marks.get(1) {
                     self.pending_pair = Some((code, closing.clone()));
                 }
-                context.set_input("");
-                context.clear_menu();
                 return ProcessResult::Accepted;
             }
         }
@@ -1542,9 +1787,21 @@ impl Processor for Punctuator {
             || matches!(item, ConfigItem::Map(map) if map.get_value("commit").is_some());
         if commit_immediately {
             let symbol = values[0].clone();
-            context.request_commit(format!("{prefix}{symbol}"), "punct");
-            context.set_input("");
-            context.clear_menu();
+            let unique_value = matches!(item, ConfigItem::Value(_));
+            let pushed_input = unique_value
+                || matches!(item, ConfigItem::Map(map) if map.get_value("commit").is_some());
+            if pushed_input {
+                context.push_input(&key_text);
+            }
+            if unique_value {
+                context.request_commit_selected(format!("{prefix}{symbol}"), "punct");
+            } else {
+                context.request_commit(format!("{prefix}{symbol}"), "punct");
+            }
+            if !pushed_input {
+                context.set_input("");
+                context.clear_menu();
+            }
             return ProcessResult::Accepted;
         }
         // 候选列表：同一个键再按一次换下一个候选（参考实现 `AlternatePunct`），
@@ -1556,7 +1813,7 @@ impl Processor for Punctuator {
             .unwrap_or(0);
         if context.input().ends_with(&key_text) && menu_count > 1 {
             let next = (context.highlighted_index() + 1) % menu_count;
-            context.highlight(next);
+            context.highlight_silent(next);
             return ProcessResult::Accepted;
         }
         self.pending_pair = None;
@@ -1587,10 +1844,22 @@ impl Processor for Recognizer {
         let Some(patterns) = config.get_map("recognizer/patterns") else {
             return ProcessResult::Noop;
         };
+        if code == 0x20 && !config.get_bool("recognizer/use_space").unwrap_or(false) {
+            return ProcessResult::Noop;
+        }
         let Some(ch) = char::from_u32(code) else {
             return ProcessResult::Noop;
         };
         let input = format!("{}{}", context.input(), ch);
+        let confirmed = context.composition().get_confirmed_position();
+        let active = input.get(confirmed..).unwrap_or(&input);
+        let current_end = context.composition().get_current_end_position();
+        let segment_starts: Vec<usize> = context
+            .composition()
+            .segments()
+            .iter()
+            .map(|segment| segment.start)
+            .collect();
         for (_, value) in patterns.iter() {
             let Some(value) = value.as_value().map(|value| value.to_string_value()) else {
                 continue;
@@ -1598,12 +1867,12 @@ impl Processor for Recognizer {
             let Ok(pattern) = Regex::new(&value) else {
                 continue;
             };
-            if pattern.is_match(&input).unwrap_or(false)
-                && pattern
-                    .find(&input)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|m| m.end() == input.len())
+            let Some(found) = pattern.find(active).ok().flatten() else {
+                continue;
+            };
+            let start = confirmed + found.start();
+            if found.end() == active.len()
+                && (start == current_end || segment_starts.contains(&start))
             {
                 context.push_input(&ch.to_string());
                 return ProcessResult::Accepted;
@@ -1617,14 +1886,20 @@ impl Processor for Recognizer {
 #[derive(Default)]
 pub struct KeyBinder;
 
-fn binding_condition_matches(when: &str, context: &mut Context) -> bool {
+fn binding_condition_matches(when: &str, context: &Context) -> bool {
     match when {
-        "composing" => !context.input().is_empty(),
-        "has_menu" | "paging" => context.menu().is_some(),
+        "composing" => context.is_composing(),
+        "has_menu" => context.has_menu() && !context.get_option("ascii_mode"),
+        "paging" => context
+            .composition()
+            .segments()
+            .last()
+            .is_some_and(|segment| segment.has_tag("paging")),
         "predicting" => context
-            .menu_mut()
-            .and_then(|menu| menu.get_candidate_at(0))
-            .is_some_and(|candidate| candidate.candidate_type() == "prediction"),
+            .composition()
+            .segments()
+            .last()
+            .is_some_and(|segment| segment.has_tag("prediction")),
         "always" => true,
         _ => false,
     }

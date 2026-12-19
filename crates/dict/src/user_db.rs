@@ -21,7 +21,12 @@ impl UserDbValue {
     }
 
     pub fn pack(&self) -> String {
-        format!("c={} d={} t={}", self.commits, self.dee, self.tick)
+        format!(
+            "c={} d={} t={}",
+            self.commits,
+            format_cpp_double(self.dee),
+            self.tick
+        )
     }
 
     /// 解析 `c=16 d=9.88131e-324 t=1449225`。
@@ -48,6 +53,50 @@ impl UserDbValue {
             }
         }
         true
+    }
+}
+
+/// C++ `ostream << double` 默认精度 6 的有效数字输出（近似 `%.6g`）。
+fn format_cpp_double(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    if !value.is_finite() {
+        return value.to_string();
+    }
+    let exponent = value.abs().log10().floor() as i32;
+    if !(-4..6).contains(&exponent) {
+        let scientific = format!("{value:.5e}");
+        let Some((mantissa, exponent)) = scientific.split_once('e') else {
+            return scientific;
+        };
+        let mut mantissa = mantissa.to_string();
+        if mantissa.contains('.') {
+            while mantissa.ends_with('0') {
+                mantissa.pop();
+            }
+            if mantissa.ends_with('.') {
+                mantissa.pop();
+            }
+        }
+        let exponent: i32 = exponent.parse().unwrap_or(0);
+        let sign = if exponent < 0 { '-' } else { '+' };
+        return format!("{mantissa}e{sign}{:02}", exponent.abs());
+    }
+    let decimals = (5 - exponent).max(0) as usize;
+    let mut fixed = format!("{value:.decimals$}");
+    if fixed.contains('.') {
+        while fixed.ends_with('0') {
+            fixed.pop();
+        }
+        if fixed.ends_with('.') {
+            fixed.pop();
+        }
+    }
+    if fixed == "-0" {
+        "0".to_string()
+    } else {
+        fixed
     }
 }
 
@@ -387,4 +436,32 @@ fn repair_current_file(path: &Path) -> bool {
         return false;
     };
     std::fs::write(path.join("CURRENT"), format!("{manifest}\n")).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UserDbValue, format_cpp_double};
+
+    #[test]
+    fn format_cpp_double_matches_default_ostream_precision() {
+        assert_eq!(format_cpp_double(0.0), "0");
+        assert_eq!(format_cpp_double(1.0), "1");
+        assert_eq!(format_cpp_double(0.1), "0.1");
+        assert_eq!(format_cpp_double(1.0950124791926823), "1.09501");
+        assert_eq!(format_cpp_double(0.9950124791926823), "0.995012");
+        assert_eq!(format_cpp_double(123_456.0), "123456");
+        assert_eq!(format_cpp_double(1_000_000.0), "1e+06");
+        assert_eq!(format_cpp_double(0.0001), "0.0001");
+        assert_eq!(format_cpp_double(0.000099), "9.9e-05");
+    }
+
+    #[test]
+    fn user_db_value_pack_uses_cpp_double_format() {
+        let value = UserDbValue {
+            commits: 1,
+            dee: 1.0950124791926823,
+            tick: 2,
+        };
+        assert_eq!(value.pack(), "c=1 d=1.09501 t=2");
+    }
 }

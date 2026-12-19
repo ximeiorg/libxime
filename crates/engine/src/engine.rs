@@ -363,8 +363,14 @@ impl Engine {
                 let Some(translator) = self.translator_instances[t_index].as_mut() else {
                     continue;
                 };
-                if let Some(translation) =
-                    translator.translate_in(&segment_input, segmentation, &self.context)
+                let translation =
+                    translator.translate_in(&segment_input, segmentation, &self.context);
+                if let Some(prompt) = translator.take_prompt()
+                    && let Some(segment) = segmentation.segments_mut().get_mut(index)
+                {
+                    segment.prompt = prompt;
+                }
+                if let Some(translation) = translation
                     && !translation.exhausted()
                 {
                     // 非空翻译才挂入菜单。
@@ -421,11 +427,20 @@ impl Engine {
 
     /// 按键选词走原生提交：候选按整串输入确认（保持旧键盘路径直接上屏）。
     pub fn select_covering_input(&mut self, index: usize) -> bool {
+        if !self.select_covering_input_deferred(index) {
+            return false;
+        }
+        self.context.notify_select();
+        true
+    }
+
+    /// `select_covering_input` 的延后 select 通知版本：调用方在完成
+    /// 预测刷新/学习收尾后自行 `notify_select`。
+    pub fn select_covering_input_deferred(&mut self, index: usize) -> bool {
         if !self.context.set_selected_candidate_covering_input(index) {
             return false;
         }
         self.on_select();
-        self.context.notify_select();
         self.sync_composition();
         true
     }
@@ -692,7 +707,9 @@ impl Engine {
                 ProcessResult::Noop => {}
             }
         }
-        context.notify_unhandled_key(key);
+        if !context.has_pending_commit_composition() {
+            context.notify_unhandled_key(key);
+        }
         false
     }
 }

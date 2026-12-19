@@ -25,18 +25,9 @@ impl NearSearchCorrector {
             if let Some(value) = prism.get_value(prefix) {
                 results.insert((len, value), ());
             }
-            for position in 0..len {
-                let mut variant = prefix.to_vec();
-                let original = variant[position];
-                for &replacement in keyboard_neighbors(original) {
-                    variant[position] = replacement;
-                    if let Some(value) = prism.get_value(&variant) {
-                        results.insert((len, value), ());
-                    }
-                }
-                variant[position] = original;
-            }
             if len >= 2 {
+                let mut variant = Vec::with_capacity(len);
+                collect_variants(prefix, 0, 0, 5, &mut variant, prism, &mut results);
                 for position in 0..len - 1 {
                     let mut variant = prefix.to_vec();
                     variant.swap(position, position + 1);
@@ -54,8 +45,74 @@ impl NearSearchCorrector {
     }
 }
 
+fn collect_variants(
+    prefix: &[u8],
+    position: usize,
+    distance: usize,
+    max_distance: usize,
+    variant: &mut Vec<u8>,
+    prism: &Prism<'_>,
+    results: &mut BTreeMap<(usize, i32), ()>,
+) {
+    if position == prefix.len() {
+        if distance > 0
+            && let Some(value) = prism.get_value(variant)
+        {
+            results.insert((prefix.len(), value), ());
+        }
+        return;
+    }
+    let original = prefix[position];
+    variant.push(original);
+    collect_variants(
+        prefix,
+        position + 1,
+        distance,
+        max_distance,
+        variant,
+        prism,
+        results,
+    );
+    variant.pop();
+    if distance < max_distance {
+        for &replacement in keyboard_neighbors(original) {
+            variant.push(replacement);
+            collect_variants(
+                prefix,
+                position + 1,
+                distance + 1,
+                max_distance,
+                variant,
+                prism,
+                results,
+            );
+            variant.pop();
+        }
+    }
+}
+
 fn keyboard_neighbors(ch: u8) -> &'static [u8] {
     match ch {
+        b'1' => b"2qw",
+        b'2' => b"13qwe",
+        b'3' => b"24wer",
+        b'4' => b"35ert",
+        b'5' => b"46rty",
+        b'6' => b"57tyu",
+        b'7' => b"68yui",
+        b'8' => b"79uio",
+        b'9' => b"80iop",
+        b'0' => b"9-op[",
+        b'-' => b"0=p[]",
+        b'=' => b"-[]\\",
+        b'[' => b"p]",
+        b']' => b"[\\",
+        b'\\' => b"]",
+        b';' => b"l'",
+        b'\'' => b";",
+        b',' => b"m.",
+        b'.' => b",/",
+        b'/' => b".",
         b'q' => b"w",
         b'w' => b"qe",
         b'e' => b"wr",

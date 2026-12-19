@@ -65,6 +65,26 @@ fn highlight_clamps_to_candidate_count() {
 }
 
 #[test]
+fn highlight_silent_updates_segment_without_update_notification() {
+    let mut context = Context::new();
+    let menu = context.ensure_menu();
+    for text in ["a", "b", "c"] {
+        menu.add_candidate(std::sync::Arc::new(
+            engine::candidate::SimpleCandidate::new("phrase", 0, 1, text),
+        ));
+    }
+    context.composition_mut().reset("a");
+    let mut segment = engine::segmentation::Segment::new(0, 1);
+    segment.selected_index = 0;
+    context.composition_mut().segments_mut().push(segment);
+    let serial = context.update_serial();
+    assert!(context.highlight_silent(2));
+    assert_eq!(context.highlighted_index(), 2);
+    assert_eq!(context.update_serial(), serial);
+    assert_eq!(context.composition().segments()[0].selected_index, 2);
+}
+
+#[test]
 fn context_byte_positions_and_methods() {
     use std::cell::RefCell;
     use std::sync::Arc;

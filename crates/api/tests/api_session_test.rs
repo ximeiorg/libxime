@@ -1982,7 +1982,7 @@ fn predictor_adds_candidates_after_commit() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - predictor\n    - ascii_composer\n    - recognizer\n    - key_binder\n    - speller\n    - punctuator\n    - selector\n    - navigator\n    - express_editor\ntranslator:\n  dictionary: test\n",
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - predictor\n    - ascii_composer\n    - recognizer\n    - key_binder\n    - speller\n    - punctuator\n    - selector\n    - navigator\n    - express_editor\n  translators:\n    - predict_translator\ntranslator:\n  dictionary: test\n",
     )
     .unwrap();
     std::fs::write(
@@ -2046,7 +2046,7 @@ fn backspace_clears_prediction_candidates() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - predictor\n    - ascii_composer\n    - recognizer\n    - key_binder\n    - speller\n    - punctuator\n    - selector\n    - navigator\n    - express_editor\ntranslator:\n  dictionary: test\n",
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - predictor\n    - ascii_composer\n    - recognizer\n    - key_binder\n    - speller\n    - punctuator\n    - selector\n    - navigator\n    - express_editor\n  translators:\n    - predict_translator\ntranslator:\n  dictionary: test\n",
     )
     .unwrap();
     std::fs::write(
@@ -2062,8 +2062,8 @@ fn backspace_clears_prediction_candidates() {
     api.set_option("prediction", true);
     api.commit_text(id, "你");
     assert!(!api.get_context(id).unwrap().candidates.is_empty());
-    // Predictor 清空预测但返回 kNoop；空组合的 BackSpace 最终走 notifier。
-    assert!(!api.process_key(id, 0xff08, 0));
+    // Predictor 消费 BackSpace：清空占位预测段并 accepted。
+    assert!(api.process_key(id, 0xff08, 0));
     assert!(api.get_context(id).unwrap().candidates.is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -2886,7 +2886,7 @@ fn grammar_reranks_prediction_candidates() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - predictor\n    - ascii_composer\n    - recognizer\n    - key_binder\n    - speller\n    - punctuator\n    - selector\n    - navigator\n    - express_editor\ngrammar:\n  language: zh\ntranslator:\n  dictionary: test\n",
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - predictor\n    - ascii_composer\n    - recognizer\n    - key_binder\n    - speller\n    - punctuator\n    - selector\n    - navigator\n    - express_editor\n  translators:\n    - predict_translator\ngrammar:\n  language: zh\ntranslator:\n  dictionary: test\n",
     )
     .unwrap();
     std::fs::write(
@@ -2950,7 +2950,7 @@ fn dollar_key_predicts_at_session_start() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - predictor\n",
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - predictor\n  translators:\n    - predict_translator\n",
     )
     .unwrap();
     write_predict_db_multi(&dir, "$", &["你好"]);
@@ -3285,7 +3285,7 @@ fn selecting_prediction_does_not_learn_empty_code() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - predictor\n    - ascii_composer\n    - recognizer\n    - key_binder\n    - speller\n    - punctuator\n    - selector\n    - navigator\n    - express_editor\ntranslator:\n  dictionary: test\n",
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - predictor\n    - ascii_composer\n    - recognizer\n    - key_binder\n    - speller\n    - punctuator\n    - selector\n    - navigator\n    - express_editor\n  translators:\n    - predict_translator\ntranslator:\n  dictionary: test\n",
     )
     .unwrap();
     std::fs::write(
@@ -4770,7 +4770,10 @@ fn speller_auto_clears_at_max_length_without_candidates() {
     assert!(api.switch_schema(id, "xime"));
     assert!(api.process_key(id, u32::from(b'z'), 0));
     assert!(api.process_key(id, u32::from(b'z'), 0));
-    assert_eq!(api.get_context(id).unwrap().composition, "");
+    // 前两次按键保留到最长码；下一次按键前才清空旧输入再写入新键。
+    assert_eq!(api.get_context(id).unwrap().composition, "zz");
+    assert!(api.process_key(id, u32::from(b'z'), 0));
+    assert_eq!(api.get_context(id).unwrap().composition, "z");
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -75,12 +75,16 @@ impl Filter for SingleCharFilter {
         let mut rest = Vec::new();
         let mut in_table_run = true;
         for candidate in pulled {
-            let genuine = candidate
-                .genuine()
-                .unwrap_or_else(|| std::sync::Arc::clone(&candidate));
-            let table_candidate = matches!(genuine.candidate_type(), "table" | "user_table");
+            let genuine = crate::candidate::get_genuine_candidate(Some(&candidate));
+            let table_candidate = genuine.as_ref().is_some_and(|genuine| {
+                genuine
+                    .as_any()
+                    .downcast_ref::<crate::candidate::PhraseCandidate>()
+                    .is_some()
+                    && matches!(genuine.candidate_type(), "table" | "user_table")
+            });
             if in_table_run && table_candidate {
-                if genuine.text().chars().count() == 1 {
+                if candidate.text().chars().count() == 1 {
                     top.push(candidate);
                 } else {
                     bottom.push(candidate);

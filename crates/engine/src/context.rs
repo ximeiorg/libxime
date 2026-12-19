@@ -132,6 +132,11 @@ pub struct Context {
     /// 本次提交是否静默：直接落历史 + sink，不经 `Context::Commit`，
     /// 不发 commit/select 通知，也不学习/编码/刷新预测。
     pending_commit_silent: bool,
+    pending_commit_composition: bool,
+    pending_script_commit: bool,
+    pending_sink_text: Option<String>,
+    pending_delete_candidate: bool,
+    pending_digit_separator_forward: bool,
     /// Processor 请求走 Engine 原生选择的候选下标；由 `select_menu_candidate` 写入。
     pending_select_index: Option<usize>,
     /// Processor 请求确认当前选择（select 通知效果）；由 Engine 在按键
@@ -491,7 +496,24 @@ impl Context {
             return false;
         }
         self.highlighted_index = index;
+        if let Some(segment) = self.composition.segments_mut().last_mut() {
+            segment.selected_index = index;
+        }
         self.notify_update();
+        true
+    }
+
+    /// 仅移动高亮并同步末段选中下标，不发 update（处理器的纯视觉切换）。
+    pub fn highlight_silent(&mut self, index: usize) -> bool {
+        let count = self.menu.as_ref().map_or(0, Menu::candidate_count);
+        if count == 0 {
+            return false;
+        }
+        let index = index.min(count - 1);
+        self.highlighted_index = index;
+        if let Some(segment) = self.composition.segments_mut().last_mut() {
+            segment.selected_index = index;
+        }
         true
     }
 
@@ -821,6 +843,56 @@ impl Context {
         self.pending_commit_code = None;
         self.pending_commit_select = false;
         self.pending_commit_silent = false;
+    }
+
+    /// 确认选中候选后的提交请求（补 `select` 通知）。
+    pub fn request_commit_selected(&mut self, text: impl Into<String>, commit_type: &str) {
+        self.request_commit(text, commit_type);
+        self.pending_commit_select = true;
+    }
+
+    pub fn request_commit_composition(&mut self) {
+        self.pending_commit_composition = true;
+    }
+
+    pub fn take_pending_commit_composition(&mut self) -> bool {
+        std::mem::take(&mut self.pending_commit_composition)
+    }
+
+    pub fn has_pending_commit_composition(&self) -> bool {
+        self.pending_commit_composition
+    }
+
+    pub fn request_script_commit(&mut self) {
+        self.pending_script_commit = true;
+    }
+
+    pub fn take_pending_script_commit(&mut self) -> bool {
+        std::mem::take(&mut self.pending_script_commit)
+    }
+
+    pub fn request_sink_text(&mut self, text: impl Into<String>) {
+        self.pending_sink_text = Some(text.into());
+    }
+
+    pub fn take_pending_sink_text(&mut self) -> Option<String> {
+        self.pending_sink_text.take()
+    }
+
+    pub fn request_delete_candidate(&mut self) {
+        self.pending_delete_candidate = true;
+    }
+
+    pub fn take_pending_delete_candidate(&mut self) -> bool {
+        std::mem::take(&mut self.pending_delete_candidate)
+    }
+
+    pub fn request_digit_separator_forward(&mut self) {
+        self.pending_digit_separator_forward = true;
+    }
+
+    pub fn take_pending_digit_separator_forward(&mut self) -> bool {
+        std::mem::take(&mut self.pending_digit_separator_forward)
     }
 
     pub fn request_commit_with_input(

@@ -765,6 +765,33 @@ impl UserDictionary {
         Some(result)
     }
 
+    /// 计算 `UpdateEntry` 将写入的完整内存/LevelDB 键（`code\ttext`）。
+    pub fn raw_key(&self, entry: &DictEntry) -> Option<String> {
+        let mut code_str = entry.custom_code.clone();
+        if code_str.is_empty() {
+            code_str = self.translate_code(&entry.code)?;
+        } else if !code_str.ends_with(' ') {
+            code_str.push(' ');
+        }
+        Some(format!("{code_str}\t{}", entry.text))
+    }
+
+    /// 读取当前内存条目的打包值（回滚后用于恢复 LevelDB）。
+    pub fn packed_entry(&self, key: &str) -> Option<String> {
+        self.entries
+            .lock()
+            .expect("user dictionary")
+            .get(key)
+            .map(|entry| {
+                UserDbValue {
+                    commits: entry.commits,
+                    dee: entry.dee,
+                    tick: entry.tick,
+                }
+                .pack()
+            })
+    }
+
     /// 更新用户词；`commits` >0 上屏，0 仅衰减，<0 删除。
     pub fn update_entry(&mut self, entry: &DictEntry, commits: i32) -> bool {
         self.update_entry_with_prefix(entry, commits, "")

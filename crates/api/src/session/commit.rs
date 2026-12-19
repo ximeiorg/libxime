@@ -1,5 +1,5 @@
 use super::Session;
-use crate::userdb::{UserDbWriter, sync_tabledb};
+use crate::userdb::{UserDbOp, UserDbWriter, sync_tabledb};
 use crate::*;
 
 impl Session {
@@ -27,7 +27,7 @@ impl Session {
         self.sync_commit_history();
     }
 
-    fn sync_commit_history(&self) {
+    pub(crate) fn sync_commit_history(&self) {
         let texts: Vec<String> = self
             .engine
             .context()
@@ -60,6 +60,56 @@ impl Session {
         }
         if let Some(writer) = self.user_db.as_mut() {
             writer.push(user_dict.take_dirty_entries());
+        }
+    }
+
+    /// 丢弃最近一次提交事务：恢复内存快照，并把写线程里已落盘的改动
+    /// 逆转为旧值（删除新增键/写回恢复后的旧值）。
+    pub(crate) fn revert_user_dict_transaction(
+        &mut self,
+        entries: &[dict::user_dictionary::DictEntry],
+    ) {
+        let keys: Vec<String> = {
+            let Some(user_dict) = &self.user_dict else {
+                return;
+            };
+            entries
+                .iter()
+                .filter_map(|entry| user_dict.raw_key(entry))
+                .collect()
+        };
+        let reverted = self
+            .user_dict
+            .as_mut()
+            .is_some_and(|user_dict| user_dict.revert_recent_transaction());
+        if !reverted {
+            return;
+        }
+        if self.user_db_tabledb {
+            self.persist_user_dict();
+            return;
+        }
+        let Some(path) = self.user_db_path.clone() else {
+            return;
+        };
+        if self.user_db.is_none() {
+            self.user_db = UserDbWriter::spawn(&path);
+        }
+        let ops: Vec<UserDbOp> = keys
+            .into_iter()
+            .map(|key| {
+                match self
+                    .user_dict
+                    .as_ref()
+                    .and_then(|user_dict| user_dict.packed_entry(&key))
+                {
+                    Some(value) => UserDbOp::Update(key, value),
+                    None => UserDbOp::Delete(key),
+                }
+            })
+            .collect();
+        if let Some(writer) = self.user_db.as_ref() {
+            writer.push_ops(ops);
         }
     }
 
@@ -204,10 +254,34 @@ impl Session {
         text: &str,
         code: Option<&str>,
         candidate_type: &str,
+        components: Option<&[engine::candidate::PhraseEntry]>,
     ) {
-        if !self.user_dict_enabled || candidate_type == "prediction" || candidate_type == "sentence"
-        {
+        if !self.user_dict_enabled || candidate_type == "prediction" {
             return;
+        }
+        if let Some(user_dict) = &mut self.user_dict {
+            user_dict.commit_pending_transaction();
+            user_dict.new_transaction();
+        }
+        if let Some(components) = components
+            && components.len() > 1
+            && components.iter().any(|component| component.code.len() > 1)
+        {
+            let mut touched = Vec::new();
+            for component in components {
+                let entry = dict::user_dictionary::DictEntry {
+                    text: component.text.clone(),
+                    code: component.code.clone(),
+                    custom_code: component.custom_code.clone(),
+                    ..dict::user_dictionary::DictEntry::default()
+                };
+                if let Some(user_dict) = &mut self.user_dict
+                    && user_dict.update_entry(&entry, 0)
+                {
+                    touched.push(entry);
+                }
+            }
+            self.learned_entries.extend(touched);
         }
         if self.enable_encoder
             && text.chars().count() > 1
@@ -227,6 +301,14 @@ impl Session {
         let Some(code) = code.filter(|code| !code.is_empty()) else {
             return;
         };
+        let max_word_length = self
+            .translators
+            .first()
+            .map(|translator| translator.max_word_length())
+            .unwrap_or(0);
+        if max_word_length > 0 && code.split_whitespace().count() > max_word_length as usize {
+            return;
+        }
         let path = self.user_db_path.clone();
         let entry = dict::user_dictionary::DictEntry {
             text: text.to_string(),
@@ -255,6 +337,13 @@ impl Session {
         let text = candidate.text().to_string();
         let candidate_code = candidate.code().map(str::to_string);
         let candidate_type = candidate.candidate_type().to_string();
+        let components =
+            engine::candidate::get_genuine_candidate(Some(&candidate)).and_then(|genuine| {
+                genuine
+                    .as_any()
+                    .downcast_ref::<engine::candidate::SentenceCandidate>()
+                    .map(|sentence| sentence.components().to_vec())
+            });
         if candidate_type == "switch"
             && let Some(option) = candidate_code.clone()
         {
@@ -280,7 +369,13 @@ impl Session {
             // 余下输入按新串重新组合。
             self.engine.set_input("");
             // 部分选择路径没有 `commit_composition` 预推，Context 同步照推。
-            self.finish_selected_candidate(&text, candidate_code.as_deref(), &candidate_type, true);
+            self.finish_selected_candidate(
+                &text,
+                candidate_code.as_deref(),
+                &candidate_type,
+                true,
+                components.as_deref(),
+            );
             if let Some(remainder) = remainder.filter(|remainder| !remainder.is_empty()) {
                 self.set_input(&remainder);
             } else {
@@ -296,6 +391,7 @@ impl Session {
             candidate_code.as_deref(),
             &candidate_type,
             before_commit_serial,
+            components.as_deref(),
         );
         true
     }
@@ -313,8 +409,54 @@ impl Session {
         let text = candidate.text().to_string();
         let candidate_code = candidate.code().map(str::to_string);
         let candidate_type = candidate.candidate_type().to_string();
+        let components =
+            engine::candidate::get_genuine_candidate(Some(&candidate)).and_then(|genuine| {
+                genuine
+                    .as_any()
+                    .downcast_ref::<engine::candidate::SentenceCandidate>()
+                    .map(|sentence| sentence.components().to_vec())
+            });
+        if self.engine.context().composition().segments().len() > 1 {
+            let earlier = self
+                .engine
+                .context()
+                .composition()
+                .segments()
+                .iter()
+                .take(self.engine.context().composition().segments().len() - 1)
+                .filter_map(|segment| segment.get_selected_candidate())
+                .map(|candidate| {
+                    let components = engine::candidate::get_genuine_candidate(Some(&candidate))
+                        .and_then(|genuine| {
+                            genuine
+                                .as_any()
+                                .downcast_ref::<engine::candidate::SentenceCandidate>()
+                                .map(|sentence| sentence.components().to_vec())
+                        });
+                    (
+                        candidate.text().to_string(),
+                        candidate.code().map(str::to_string),
+                        candidate.candidate_type().to_string(),
+                        components,
+                    )
+                })
+                .collect::<Vec<_>>();
+            if !self.engine.select(index) {
+                return false;
+            }
+            for (text, code, kind, components) in earlier {
+                self.learn_selected_entry(&text, code.as_deref(), &kind, components.as_deref());
+            }
+            self.last_committed = Some(self.engine.committed_text().to_string());
+            self.last_commit_type = Some(candidate_type);
+            self.commit_serial = self.commit_serial.wrapping_add(1);
+            self.sync_commit_history();
+            self.encode_commit_history();
+            self.refresh_prediction();
+            return true;
+        }
         let before_commit_serial = self.engine.commit_serial();
-        if !self.engine.select_covering_input(index) {
+        if !self.engine.select_covering_input_deferred(index) {
             return false;
         }
         self.complete_full_selection(
@@ -322,7 +464,9 @@ impl Session {
             candidate_code.as_deref(),
             &candidate_type,
             before_commit_serial,
+            components.as_deref(),
         );
+        self.engine.context_mut().notify_select();
         true
     }
 
@@ -332,6 +476,7 @@ impl Session {
         candidate_code: Option<&str>,
         candidate_type: &str,
         before_commit_serial: u64,
+        components: Option<&[engine::candidate::PhraseEntry]>,
     ) {
         // `OnSelect` 可能在 `select`/`select_covering_input` 内已按
         // `_auto_commit` 提交组合（`commit_composition` 已写入 Context）。
@@ -354,20 +499,22 @@ impl Session {
             candidate_code,
             candidate_type,
             !composition_committed,
+            components,
         );
         self.encode_commit_history();
         self.refresh_prediction();
     }
 
     /// 原生选择后的会话收尾：学习、Lua 通知、提交历史与记忆。
-    fn finish_selected_candidate(
+    pub(crate) fn finish_selected_candidate(
         &mut self,
         text: &str,
         candidate_code: Option<&str>,
         candidate_type: &str,
         sync_context: bool,
+        components: Option<&[engine::candidate::PhraseEntry]>,
     ) {
-        self.learn_selected_entry(text, candidate_code, candidate_type);
+        self.learn_selected_entry(text, candidate_code, candidate_type, components);
         self.run_lua_select();
         self.last_committed = Some(text.to_string());
         self.last_commit_type = Some(candidate_type.to_string());

@@ -1091,5 +1091,1043 @@
       "a"
     ],
     "reset_user": true
+  },
+  {
+    "name": "multi-sentence-baidusileba",
+    "schema": "minimal_multi_sentence",
+    "keys": [
+      "b",
+      "a",
+      "i",
+      "d",
+      "u",
+      "s",
+      "i",
+      "l",
+      "e",
+      "b",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "multi-sentence-nihaoshijie",
+    "schema": "minimal_multi_sentence",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "s",
+      "h",
+      "i",
+      "j",
+      "i",
+      "e"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "table-compare-tie-abc",
+    "schema": "minimal_table_compare",
+    "keys": [
+      "a",
+      "b",
+      "c"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "script-compare-tie-abc",
+    "schema": "minimal_script_compare",
+    "keys": [
+      "a",
+      "b",
+      "c"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "history-translator-recall",
+    "schema": "minimal_history",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "h",
+      "a",
+      "o",
+      "space",
+      "h",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "echo-translator-raw",
+    "schema": "minimal_echo",
+    "keys": [
+      "x",
+      "y",
+      "z"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "echo-translator-suppressed",
+    "schema": "minimal_echo",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "script-sentence-ignores-enable-sentence",
+    "schema": "minimal_script_sentence_off",
+    "keys": [
+      "b",
+      "a",
+      "i",
+      "d"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "reverse-filter-namespace-dictionary",
+    "schema": "minimal_reverse_filter_ns",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "script-canonicalize-ni",
+    "schema": "minimal_canonicalize",
+    "keys": [
+      "n",
+      "i",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "script-spelling-hints-delimiter",
+    "schema": "minimal_spelling_delimiter",
+    "keys": [
+      "h",
+      "a",
+      "h",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "script-sentence-excludes-blacklisted",
+    "schema": "minimal_script_exclude",
+    "keys": [
+      "j",
+      "i",
+      "a",
+      "y",
+      "i",
+      "b",
+      "i",
+      "n",
+      "g"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "predict-translator-after-commit",
+    "schema": "minimal_predict_translator",
+    "keys": [
+      "n",
+      "i",
+      "space"
+    ],
+    "reset_user": true,
+    "options": {
+      "prediction": true
+    }
+  },
+  {
+    "name": "predict-translator-backspace",
+    "schema": "minimal_predict_translator",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "BackSpace"
+    ],
+    "reset_user": true,
+    "options": {
+      "prediction": true
+    }
+  },
+  {
+    "name": "predict-translator-space-select",
+    "schema": "minimal_predict_translator",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "space"
+    ],
+    "options": {
+      "prediction": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "predict-translator-digit-select",
+    "schema": "minimal_predict_translator",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "1"
+    ],
+    "options": {
+      "prediction": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "predict-binder-predicting",
+    "schema": "minimal_predict_binder",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "Control+r"
+    ],
+    "options": {
+      "prediction": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "predict-binder-composing",
+    "schema": "minimal_predict_binder",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "Control+t"
+    ],
+    "options": {
+      "prediction": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "binder-has-menu-ascii",
+    "schema": "minimal_has_menu_ascii_binder",
+    "keys": [
+      "n",
+      "Control+a",
+      "Control+r"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "binder-paging-before",
+    "schema": "minimal_paging_binder",
+    "keys": [
+      "n",
+      "Control+r"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "binder-paging-after",
+    "schema": "minimal_paging_binder",
+    "keys": [
+      "n",
+      "Page_Down",
+      "Control+r"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "learn-max-word-length-skips-long",
+    "schema": "minimal_max_word_length",
+    "keys": [
+      "h",
+      "a",
+      "h",
+      "a",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "speller-auto-select-max-code",
+    "schema": "minimal_speller_auto",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "speller-auto-clear-no-candidate",
+    "schema": "minimal_auto_clear_auto",
+    "keys": [
+      "z",
+      "z"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "speller-auto-clear-max-length",
+    "schema": "minimal_auto_clear_max_length",
+    "keys": [
+      "z",
+      "z",
+      "z"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "speller-auto-select-pattern-full-match",
+    "schema": "minimal_speller_auto_pattern",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "speller-auto-clear-manual",
+    "schema": "minimal_auto_clear_manual",
+    "keys": [
+      "z",
+      "z"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "speller-max-code-confirms-before-next",
+    "schema": "minimal_speller_max_length_no_auto",
+    "keys": [
+      "n",
+      "i",
+      "h"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "speller-auto-select-previous-match",
+    "schema": "minimal_speller_auto_prev",
+    "keys": [
+      "n",
+      "i",
+      "h"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "speller-auto-select-earlier-match",
+    "schema": "minimal_speller_auto_prev",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "z"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "reverse-filter-instances-append",
+    "schema": "minimal_reverse_filter_multi",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "spelling-hints-learn-user-phrase",
+    "schema": "minimal_spelling_delimiter",
+    "keys": [
+      "h",
+      "a",
+      "h",
+      "a",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "spelling-hints-user-phrase-comment",
+    "schema": "minimal_spelling_delimiter",
+    "keys": [
+      "h",
+      "a",
+      "h",
+      "a"
+    ],
+    "reset_user": false
+  },
+  {
+    "name": "reverse-prefix-tips-prompt",
+    "schema": "minimal_reverse_meta",
+    "keys": [
+      "r",
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "reverse-completion-entry-comment",
+    "schema": "minimal_reverse_completion_comment",
+    "keys": [
+      "n"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "reverse-completion-entry-comment-h",
+    "schema": "minimal_reverse_completion_comment",
+    "keys": [
+      "h"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "learn-phrase-component-before-sentence",
+    "schema": "minimal_spelling_delimiter",
+    "keys": [
+      "h",
+      "a",
+      "h",
+      "a",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sentence-spelling-comment-user-phrase",
+    "schema": "minimal_spelling_delimiter",
+    "keys": [
+      "h",
+      "a",
+      "h",
+      "a",
+      "n",
+      "i"
+    ],
+    "reset_user": false
+  },
+  {
+    "name": "learn-sentence-updates-components",
+    "schema": "minimal_spelling_delimiter",
+    "keys": [
+      "h",
+      "a",
+      "h",
+      "a",
+      "n",
+      "i",
+      "space"
+    ],
+    "reset_user": false
+  },
+  {
+    "name": "learn-core-word-duplicate-save",
+    "schema": "minimal_core_word_length",
+    "keys": [
+      "n",
+      "i",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "user-dict-off-learn-skipped",
+    "schema": "minimal_user_dict_off",
+    "keys": [
+      "n",
+      "i",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "user-dict-on-seed-for-off",
+    "schema": "minimal_spelling_delimiter",
+    "keys": [
+      "h",
+      "a",
+      "h",
+      "a",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "user-dict-off-hides-learned",
+    "schema": "minimal_user_dict_off",
+    "keys": [
+      "h",
+      "a",
+      "h",
+      "a"
+    ],
+    "reset_user": false
+  },
+  {
+    "name": "script-no-completion-prefix",
+    "schema": "minimal_script_no_completion",
+    "keys": [
+      "b"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "script-no-completion-full",
+    "schema": "minimal_script_no_completion",
+    "keys": [
+      "b",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "script-no-completion-hides-user-predictive",
+    "schema": "minimal_script_no_completion",
+    "keys": [
+      "h",
+      "a",
+      "h"
+    ],
+    "reset_user": false
+  },
+  {
+    "name": "speller-use-space-not-delimiter",
+    "schema": "minimal_speller_use_space",
+    "keys": [
+      "n",
+      "i",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "cjk-minifier-ha",
+    "schema": "minimal_cjk_minifier",
+    "keys": [
+      "h",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "cjk-minifier-ha2",
+    "schema": "minimal_cjk_minifier",
+    "keys": [
+      "h",
+      "a",
+      "h",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-space-alone",
+    "schema": "minimal_punct_space",
+    "keys": [
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-space-composing",
+    "schema": "minimal_punct_space",
+    "keys": [
+      "n",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-pair-quote-once",
+    "schema": "minimal_punct_pair_quote",
+    "keys": [
+      "'"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-pair-quote-twice",
+    "schema": "minimal_punct_pair_quote",
+    "keys": [
+      "'",
+      "'"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-unique-value-period",
+    "schema": "minimal_punct_value",
+    "keys": [
+      "."
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-punct-period-twice",
+    "schema": "minimal",
+    "keys": [
+      ".",
+      "."
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "min-punct-period-space",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      ".",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-digit-separator-commit",
+    "schema": "minimal_digit_separator",
+    "keys": [
+      "1",
+      ".",
+      "2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "table-homographs-shi",
+    "schema": "minimal_table_homographs",
+    "keys": [
+      "s",
+      "h",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "binder-send-sequence-ni",
+    "schema": "minimal_binder_sequence",
+    "keys": [
+      "F1"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "binder-send-single-a",
+    "schema": "minimal_binder_sequence",
+    "keys": [
+      "F2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-digit-separator-forward",
+    "schema": "minimal",
+    "keys": [
+      "1",
+      ".",
+      "2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-digit-separator-reconvert",
+    "schema": "minimal",
+    "keys": [
+      "1",
+      ".",
+      "."
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "recognizer-space-ignored-without-use-space",
+    "schema": "minimal_recognizer_space",
+    "keys": [
+      "n",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "select-keypad-digit",
+    "schema": "minimal",
+    "keys": [
+      "b",
+      "KP_2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "navigator-keypad-home",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "KP_Home"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "navigator-keypad-left",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "KP_Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "select-alternative-keys-disable-digits",
+    "schema": "minimal_select_alt",
+    "keys": [
+      "b",
+      "2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "editor-char-handler-noop-keeps-composition",
+    "schema": "minimal_editor_char_noop",
+    "keys": [
+      "b",
+      ";"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "recognizer-rejects-mid-token-match",
+    "schema": "minimal_recognizer_tail",
+    "keys": [
+      "n",
+      "i",
+      ";"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-adds-unbound-char",
+    "schema": "minimal_fluid",
+    "keys": [
+      "b",
+      ";"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-space-confirm",
+    "schema": "minimal_fluid",
+    "keys": [
+      "b",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-second-segment",
+    "schema": "minimal_fluid",
+    "keys": [
+      "b",
+      "space",
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-enter-commit",
+    "schema": "minimal_fluid",
+    "keys": [
+      "b",
+      "space",
+      "n",
+      "i",
+      "Return"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-core-word-multi-confirmed",
+    "schema": "minimal_fluid_core",
+    "keys": [
+      "b",
+      "space",
+      "n",
+      "i",
+      "Return"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-backspace-after-confirm",
+    "schema": "minimal_fluid",
+    "keys": [
+      "b",
+      "space",
+      "BackSpace"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-ctrl-return-raw",
+    "schema": "minimal_fluid",
+    "keys": [
+      "b",
+      "space",
+      "n",
+      "i",
+      "Control+Return"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-shift-return-script",
+    "schema": "minimal_fluid",
+    "keys": [
+      "b",
+      "space",
+      "n",
+      "i",
+      "Shift+Return"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-commit-comment",
+    "schema": "minimal_fluid",
+    "keys": [
+      "b",
+      "space",
+      "n",
+      "i",
+      "Control+Shift+Return"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-escape-after-confirm",
+    "schema": "minimal_fluid",
+    "keys": [
+      "b",
+      "space",
+      "n",
+      "i",
+      "Escape"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-ctrl-backspace-syllable",
+    "schema": "minimal_fluid",
+    "keys": [
+      "b",
+      "space",
+      "n",
+      "i",
+      "Control+BackSpace"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-control-delete-candidate",
+    "schema": "minimal_fluid",
+    "keys": [
+      "b",
+      "Control+Delete"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-delete-at-end",
+    "schema": "minimal_fluid",
+    "keys": [
+      "b",
+      "Delete"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "script-correction-near-neighbor-o",
+    "schema": "minimal_script_correction",
+    "keys": [
+      "n",
+      "o"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "script-correction-first-letter-neighbor",
+    "schema": "minimal_script_correction",
+    "keys": [
+      "b",
+      "o"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "recognizer-space-consumed-with-use-space",
+    "schema": "minimal_recognizer_space_on",
+    "keys": [
+      "n",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "navigator-keypad-right-wraps",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "KP_Right"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "navigator-keypad-left-wraps",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "KP_Home",
+      "KP_Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "editor-home-delete-char",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "Home",
+      "Delete"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "editor-control-left-syllable",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "Control+Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-commit-comment-text",
+    "schema": "minimal_fluid_hints",
+    "keys": [
+      "b",
+      "space",
+      "n",
+      "i",
+      "Control+Shift+Return"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "editor-control-right-syllable",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "Control+Right"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "editor-control-left-at-start",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "KP_Home",
+      "Control+Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "editor-control-right-syllable-step",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "KP_Home",
+      "Control+Right"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-direct-char-override",
+    "schema": "minimal_fluid_direct_char",
+    "keys": [
+      "b",
+      ";"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-toggle-selection-f5",
+    "schema": "minimal_fluid_toggle_f5",
+    "keys": [
+      "b",
+      "F5"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "express-editor-toggle-selection-f5",
+    "schema": "minimal_express_toggle_f5",
+    "keys": [
+      "b",
+      "F5"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "express-editor-commit-raw-f5",
+    "schema": "minimal_express_raw_f5",
+    "keys": [
+      "b",
+      "F5"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "express-editor-commit-script-f5",
+    "schema": "minimal_express_script_f5",
+    "keys": [
+      "b",
+      "F5"
+    ],
+    "reset_user": true
   }
 ]

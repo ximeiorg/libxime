@@ -5,7 +5,7 @@ use engine::candidate::SimpleCandidate;
 use engine::context::Context;
 use engine::key_event::KeyEvent;
 use engine::processor::Processor;
-use gears::{AsciiComposer, ExpressEditor, Selector, Speller};
+use gears::{AsciiComposer, ExpressEditor, Navigator, Selector, Speller};
 
 fn context_with_candidate(text: &str) -> Context {
     let mut context = Context::new();
@@ -254,6 +254,7 @@ fn speller_rejects_non_initial_after_syllable_boundary() {
 #[test]
 fn speller_use_space_appends_space() {
     let mut config = Config::default();
+    config.set_string("speller/delimiter", " '");
     config.set_bool("speller/use_space", true);
     let mut context = Context::new();
     context.set_input("a");
@@ -263,6 +264,78 @@ fn speller_use_space_appends_space() {
         engine::processor::ProcessResult::Accepted
     );
     assert_eq!(context.input(), "a ");
+}
+
+#[test]
+fn speller_use_space_still_requires_space_in_delimiter() {
+    let mut config = Config::default();
+    config.set_string("speller/delimiter", "'");
+    config.set_bool("speller/use_space", true);
+    let mut context = Context::new();
+    context.set_input("a");
+    let mut speller = Speller;
+    assert_eq!(
+        speller.process_key(&KeyEvent::new(0x20, 0), &mut context, &config),
+        engine::processor::ProcessResult::Noop
+    );
+    assert_eq!(context.input(), "a");
+}
+
+#[test]
+fn speller_expects_initial_at_current_segment_start() {
+    let mut config = Config::default();
+    config.set_string("speller/alphabet", "zb");
+    config.set_string("speller/initials", "z");
+    let mut context = Context::new();
+    context.set_input("zb");
+    context.set_caret_pos(2);
+    context
+        .composition_mut()
+        .segments_mut()
+        .push(engine::segmentation::Segment::new(2, 2));
+    let mut speller = Speller;
+    assert_eq!(
+        speller.process_key(&KeyEvent::new(u32::from(b'b'), 0), &mut context, &config),
+        engine::processor::ProcessResult::Noop
+    );
+    assert_eq!(context.input(), "zb");
+    assert_eq!(
+        speller.process_key(&KeyEvent::new(u32::from(b'z'), 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+}
+
+#[test]
+fn selector_keypad_digit_selects_candidate() {
+    let config = Config::default();
+    let mut context = Context::new();
+    let menu = context.ensure_menu();
+    for text in ["a", "b", "c"] {
+        menu.add_candidate(std::sync::Arc::new(
+            engine::candidate::SimpleCandidate::new("phrase", 0, 1, text),
+        ));
+    }
+    let mut selector = Selector;
+    assert_eq!(
+        selector.process_key(&KeyEvent::new(0xffb2, 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.take_pending_select_index(), Some(1));
+}
+
+#[test]
+fn navigator_keypad_moves_caret_and_notifies_update() {
+    let config = Config::default();
+    let mut context = Context::new();
+    context.set_input("ni");
+    let serial = context.update_serial();
+    let mut navigator = Navigator;
+    assert_eq!(
+        navigator.process_key(&KeyEvent::new(0xff96, 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.caret_pos(), 1);
+    assert!(context.update_serial() > serial);
 }
 
 #[test]
@@ -367,34 +440,19 @@ fn editor_toggle_selection_reopens_trailing_empty_segment() {
 }
 
 #[test]
-fn editor_delete_candidate_emits_delete_notification() {
-    use engine::segmentation::Segment;
-
+fn editor_delete_candidate_requests_session_delete() {
     let mut context = Context::new();
-    context.set_input("ni");
-    let mut segment = Segment::new(0, 2);
-    let candidate = Arc::new(SimpleCandidate::new("phrase", 0, 2, "甲"));
-    let mut seg_menu = engine::menu::Menu::new();
-    seg_menu.add_candidate(candidate);
-    segment.menu = Some(std::cell::RefCell::new(seg_menu));
-    segment.status = engine::segmentation::SegmentStatus::Selected;
-    context.composition_mut().segments_mut().push(segment);
-    let deletes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = Arc::clone(&deletes);
-    context.connect_delete(move |_| {
-        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    });
     let config = Config::default();
     let mut editor = ExpressEditor::default();
     assert_eq!(
         editor.process_key(
-            &KeyEvent::new(0xff9f, engine::key_table::CONTROL_MASK),
+            &KeyEvent::new(0xffff, engine::key_table::CONTROL_MASK),
             &mut context,
             &config
         ),
         engine::processor::ProcessResult::Accepted
     );
-    assert_eq!(deletes.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(context.take_pending_delete_candidate());
 }
 
 #[test]
