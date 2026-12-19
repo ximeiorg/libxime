@@ -647,3 +647,62 @@
 - 背景：D-084 为 fluid Shift+Return CommitScriptText 实现 script_text sink/clear；需覆盖 express 自定义 commit_script_text 对单段 guess 的 preedit 文本上屏。
 - 结果：新增 minimal_express_script_f5（F5 commit_script_text）与 express-editor-commit-script-f5（b,F5）：commit字段 b、input/preedit空、history空、通知[update]、files空；oracle/Rust 全字段0差，无需业务代码修改。
 - 验证：全量191 cases /0未解释 /36条已登记 /0过期，golden191行，check_golden rc=0；1052 passed /0 failed /17 ignored，fmt/clippy通过。未提交git。
+
+## D-109 W2.6/W2.8：OpenCC 官方 MARISA ocd2 读取、词级多形式与 simplifier 过滤顺序（2026-12-19）
+
+- 背景：ferrous-opencc 只提供整串 convert 且不读官方 OPENCC_MARISA_0.2.5 ocd2；t2s 因内置数据相同未暴露，s2t 多值词典（发→發/髮、后→後/后）Rust 仅出单形式，且 Session 在 simplifier 展开后再次套 UniquifiedTranslation 把不同繁体原文简体化后的同形候选误合并（menu.count 2→1）。
+- 决定：新增 gears/src/opencc_dict.rs 最小读取层（rsmarisa 读 MARISA trie，解析 OpenCC SerializedValues，支持 group short_circuit/union、Match/MatchPrefix、ConvertWord、ConvertText），Opencc::from_file 对 JSON 配置优先使用；attach_simplifier 优先 data_dir/opencc；Session set_input 仅在 shadow_path 或无启用 simplifier 时做最终 uniquifier。夹具加入官方 s2t 配置及 ocd2 资产、simp 词典并建立 16 个 simplifier 差分用例。
+- 验证：217 cases / 0 未解释 / 36 条已登记 / 0 过期，golden 217 行，check_golden rc=0；全量 1061 passed / 0 failed / 17 ignored，fmt/clippy 通过。未提交 git。
+
+## D-110 W2.2：纠错候选上限 4 差分探针（2026-12-19）
+
+- 新增 corr_many 词典与 minimal_script_correction_many（enable_correction + page_size10）；输入 bo：oracle/Rust 菜单均 波(normal)+诺/你/比/窝 4 个纠错候选，微/哦不出现；输入 vi：微+波/比/窝 0 差。确认当前 Script 候选路径在上限观测形状上与 C++ 一致，无需业务代码改动；保留夹具防回归。
+- 验证：全量217 cases /0未解释 /36条已登记 /0过期，golden217行，check_golden rc=0；1061 passed /0 failed /17 ignored，fmt/clippy通过。未提交git。
+
+## D-111 W2.4：Table 用户词典短语并入 Poet 造句词图（2026-12-19）
+
+- 背景：C++ TableTranslator::MakeSentence 从 user_dict、encoder、主 dict 依次填充 WordGraph 的 start→end 桶（user 优先，桶满 max_homographs 后 dict 不再填），Poet 基于含用户词的图造句。Rust 原 make_table_sentence 只调用主 dictionary 构造 Poet 词图，用户词只出现在生成后的 prefix_entry_candidates。
+- 决定：新增 table_word_graph，对音节图可达顶点执行 user_dict.lookup_phrases（非预测、enable_user_dict/disable pattern 门控、charset filter），转 PhraseEntry 后先填桶，再以剩余 max_homographs 追加主词典条目；make_table_sentence 使用该图调用 Poet（LeftAssociate）并沿用 sentence_candidate_from_poet。
+- 验证：新增 table_sentence_test::user_phrase_participates_in_table_sentence_graph（系统句 你好吗 → 注入用户词 泥好 后 泥好吗），原有4条通过；全量1062 passed /0 failed /17 ignored，fmt/clippy通过；合成差分217 cases /0未解释 /36条已登记 /0过期，golden217行 cmp=0。未提交git。
+
+## D-112 W2.8：OpenCC RandomConvertText 逐前缀独立随机（2026-12-19）
+
+- 背景：旧 Opencc::random_convert 只从 convert_word 最终 forms 随机选；官方链多前缀转换（发后→發/髮 × 後/后）无法产生各位置独立组合，偏离 C++ RandomConvertText 对每个 MatchPrefix 的 rand()%NumValues。
+- 决定：DictNode::convert_text_with 接收 pick(form_count)；OpenccChain::random_convert_text 沿每个前缀匹配点独立调用 pick 选值；Opencc::random_convert_text_with_seed 用 xorshift64 可复现驱动，生产 Converter::random_convert 以时间 seed 调用，非 MARISA 文本/内置路径保持旧 forms 逻辑。
+- 验证：新增 opencc_random_test（s2t 发后，64 seeds 输出均在四种合法组合且覆盖>1种）；全量1063 passed /0 failed /17 ignored，fmt/clippy通过；合成差分217 cases /0未解释 /36条已登记 /0过期，golden217行 cmp=0。未提交git。
+
+## D-113 W2.2/W2.7：纠错上限 4 真正限流与 Switcher page_down_cycle/懒菜单（2026-12-19）
+
+- 背景：D-110 仅在 page 快照下未暴露上限；oracle-diff 对活跃 .default Switcher 改采 raw menu 后，script-correction-limit-four 显示 C++ 5 / Rust 7（Rust ScriptTranslator 无 max_corrections 跳过）。Switcher NextPage 未读 menu/page_down_cycle，也未 Prepare 下一页；Rust Switcher 菜单一次暴露全部 candidate_count，与 C++ Menu 懒 Prepare 5→10 不同。
+- 决定：ScriptTranslator 逐候选用 graph path props.is_correction 判纠错并在第5个起 continue。SwitcherSettings 增 page_down_cycle；NextPage 先 menu.prepare(page_start+page_size)，末页 cycle=true 回卷0并打 paging；Context Switcher menu 改 FifoTranslation 并在 refresh 后 prepare(page_size)。oracle-diff 仅对 status.schema_id==".default" 读 raw active menu（其他保持 page 快照）。
+- 验证：新增 switcher-page-down-cycle（F4,Page_Down raw count 5→10、selected_index0、paging）与 near_correction_limited_to_four_candidates；全量220 cases /0未解释 /36条已登记 /0过期，golden218行，check_golden rc=0；1064 passed /0 failed /17 ignored，fmt/clippy通过。未提交git。
+
+## D-114 W2.7：Switcher .default 初始方案恢复（CreateSchema）（2026-12-19）
+
+- 背景：C++ Switcher::CreateSchema 在引擎 schema 为 `.default` 时按 user_config var/previously_selected_schema（非 fix_schema_list_order 且仍在 schema_list）或首项选择实际方案；Rust switch_schema 原仅接受显式方案 id，`.default` 无 schema 文件直接切成默认空方案。
+- 决定：UserConfig 增 get_string；Session::create_default_schema_id 依 settings.fix_schema_list_order、user_config previous 与 bind 时已按 case 过滤的 switcher_schema_entries 解析；deploy::switch_schema 检测 `.default` 递归切到解析方案。会话创建仍由调用方显式切或传 `.default`（不改变既有 create_session 测试语义）。
+- 验证：新增 w2_7_switcher_test::default_schema_restores_previous_or_schema_list_first（alt→alt；fix_order→minimal）；全量1065 passed /0 failed /17 ignored，fmt/clippy通过；合成差分220 cases /0未解释 /36条已登记 /0过期，golden218行 cmp=0。未提交git。
+
+## D-115 W2.7：Switcher alternative_select_keys 自定义选词键（2026-12-19）
+
+- 背景：Switcher 内部使用默认 Selector 键位；C++ Selector 当 menu/alternative_select_keys 非空且非 ctrl 时只按该串字符查下标，否则才 1..9/0 数字。Rust Switcher 之前仅支持数字/KP 数字。
+- 决定：SwitcherSettings 读 menu/alternative_select_keys；switcher_selector_key 非空且非 ctrl、可打印 keycode 时查字符位置作为选词下标（无匹配返回 false，不回退数字），空时保留 (digit+9)%10 映射含 KP_0..9。
+- 验证：新增 w2_7_switcher_test::switcher_alternative_select_keys_replace_digits（asdf 下数字2无效保持 .default，f=位置3选中 third）；全量1066 passed /0 failed /17 ignored，fmt/clippy通过；合成差分220 cases /0未解释 /36条已登记 /0过期，golden218行 cmp=0。未提交git。
+
+## D-116 W2.8：OpenCC normalization 归一化阶段（2026-12-19）
+
+- 背景：OpenCC JSON 的 normalization 数组在 C++ ConfigBasedConverter 中先于主 conversion_chain 执行（如 t2s 兼容表意文字 U+F900→豈→岂）；librime Opencc::ConvertWord/RandomConvertText 直接取 GetConversionChain() 不含 normalization。Rust 自研 OpenccChain 原忽略 normalization。
+- 决定：OpenccChain 增 normalization: Vec<DictNode>，from_file 解析顶层 normalization，convert_text 先 normalization 后主链；convert_word 与 random_convert_text 仅主链。
+- 验证：新增 opencc_normalization_test（官方 t2s：\u{F900}\u{FA0C}→岂兀）；全量1067 passed /0 failed /17 ignored，fmt/clippy通过；合成差分220 cases /0未解释 /36条已登记 /0过期，golden218行 cmp=0。未提交git。
+
+## D-117 W2.8：OpenCC normalization 差分夹具验证（2026-12-19）
+
+- 背景：D-116 为 normalization 仅做 Rust 单测；需 oracle 差分确认 C++ ConvertText 对兼容表意字先归一化再转简体。
+- 结果：新增 compat.dict.yaml（豈 kao、兀 wu）、minimal_simplifier_compat 与 simplifier-normalization-compat-kao/wu；oracle/Rust 全字段0差（岂/兀 simplified + 原字注释〔豈〕/〔兀〕）。
+- 验证：220 cases /0未解释 /36条已登记 /0过期，golden220行，check_golden rc=0；1067 passed /0 failed /17 ignored，fmt/clippy通过。未提交git。
+
+## D-118 W2.4：Table UnityTableEncoder 派生词进入 Poet 词图（2026-12-19）
+
+- 背景：C++ TableTranslator::MakeSentence 在 user_dict 后、dict 前，若 encoder_ loaded 则对 homographs 为空的桶通过 UnityTableEncoder::LookupPhrases（key 前缀 \x7fenc\x1f）填充规则编码派生用户词；Rust table_word_graph 仅查普通用户短语与主词典，忽略 Session learning 写入的 \x7fenc\x1f 条目。
+- 决定：UserDictionary 增 lookup_encoded_phrases 通过 lookup_phrases_with_key_prefix 复用 DFS；ScriptTranslator 增 enable_encoder 配置；table_word_graph 在普通用户短语之后对 enable_encoder 且对应桶空时查 encoded phrases 并填桶，主词典续填余量。
+- 验证：新增 encoded_user_phrase_participates_in_table_sentence_graph（仅 encoded key 泥好，nihaoma 首选 泥好吗）；全量1068 passed /0 failed /17 ignored，fmt/clippy通过；合成差分220 cases /0未解释 /36条已登记 /0过期，golden220行 cmp=0。未提交git。

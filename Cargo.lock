@@ -506,6 +506,8 @@ dependencies = [
  "fancy-regex",
  "ferrous-opencc",
  "regex",
+ "rsmarisa",
+ "serde_json",
  "storage",
 ]
 

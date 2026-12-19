@@ -111,6 +111,8 @@ pub struct ScriptTranslator {
     enable_charset_filter: bool,
     /// 允许近邻纠错音节边（C++ `enable_correction`）。
     enable_correction: bool,
+    /// 启用规则编码器派生词查询（`enable_encoder`）。
+    enable_encoder: bool,
     /// 本轮翻译的 `extended_charset` 选项快照（`translate_in` 刷新）。
     extended_charset: bool,
     /// 句首 grammar 上下文（`contextual_suggestions` 时取 preceding）。
@@ -196,6 +198,7 @@ impl ScriptTranslator {
             sentence_over_completion: false,
             enable_charset_filter: false,
             enable_correction: false,
+            enable_encoder: false,
             extended_charset: false,
             preceding_text: String::new(),
             enable_word_completion: true,
@@ -243,6 +246,7 @@ impl ScriptTranslator {
         self.enable_completion = config.get_bool(&key("enable_completion")).unwrap_or(true);
         self.strict_spelling = config.get_bool(&key("strict_spelling")).unwrap_or(false);
         self.enable_correction = config.get_bool(&key("enable_correction")).unwrap_or(false);
+        self.enable_encoder = config.get_bool(&key("enable_encoder")).unwrap_or(false);
         self.canonicalizer = None;
         if let Some(rules) = config.get_list(&key("canonicalize")) {
             let mut projection = Projection::new();
@@ -386,11 +390,20 @@ impl ScriptTranslator {
         let phrase_syllabifier: Arc<dyn engine::candidate::PhraseSyllabifier> =
             Arc::new(GraphSyllabifier::new(Arc::clone(graph), offset));
         let mut candidates = Vec::new();
+        let mut correction_count = 0usize;
         for (end, entries) in groups {
             for entry in entries {
                 // dictionary_exclude 的词被排除。
                 if self.blacklist.contains(&entry.text) {
                     continue;
+                }
+                if self.enable_correction
+                    && is_correction_path(graph, &entry.code, end.max(0) as usize)
+                {
+                    correction_count += 1;
+                    if correction_count > 4 {
+                        continue;
+                    }
                 }
                 // 脚本翻译器：
                 //   quality = exp(weight) + initial_quality + quality_len / full_code_length
@@ -598,22 +611,49 @@ impl ScriptTranslator {
             .resources
             .as_ref()
             .and_then(|resources| resources.grammar());
-        let Some(mut sentence) = make_sentence_candidate_with_context(
+        let user_dict = if self.enable_user_dict && !self.user_dict_disabled_for(input) {
+            self.resources
+                .as_ref()
+                .and_then(|resources| resources.user_dict())
+        } else {
+            None
+        };
+        let word_graph = table_word_graph(
             &self.dictionary,
             input,
             &graph,
-            grammar.as_ref().map(|grammar| &**grammar as &dyn Grammar),
             self.max_homographs.max(1),
-            &self.preedit_format,
-            &self.delimiters,
             filter_charset,
-            &self.preceding_text,
-            CompareStyle::LeftAssociate,
-            Some(&self.blacklist),
-            0,
-            false,
-            &[],
-        ) else {
+            &self.blacklist,
+            user_dict.as_ref(),
+            &self.delimiters,
+            self.enable_encoder,
+        );
+        let poet = Poet::new();
+        let Some(mut sentence) = poet
+            .make_sentence_with_context_and_compare(
+                &word_graph,
+                graph.interpreted_length,
+                &self.preceding_text,
+                grammar.as_ref().map(|grammar| &**grammar as &dyn Grammar),
+                true,
+                CompareStyle::LeftAssociate,
+            )
+            .and_then(|sentence| {
+                let code = sentence_code_string(&self.dictionary, &sentence);
+                sentence_candidate_from_poet(
+                    &sentence,
+                    input,
+                    &graph,
+                    &self.preedit_format,
+                    &self.delimiters,
+                    code,
+                    0,
+                    false,
+                    &[],
+                )
+            })
+        else {
             return Vec::new();
         };
         // 同 `SentenceTranslation::PrepareSentence`：段偏移、`☯` 注释、
@@ -1205,6 +1245,36 @@ fn syllabify_path(
     dfs(&path, 0, 0, out)
 }
 
+/// 判断候选编码路径上是否含近邻纠错音节边（C++ `ScriptSyllabifier::IsCorrection`）。
+fn is_correction_path(graph: &SyllableGraph, code: &[i32], target: usize) -> bool {
+    fn dfs(
+        graph: &SyllableGraph,
+        code: &[i32],
+        depth: usize,
+        pos: usize,
+        target: usize,
+    ) -> Option<bool> {
+        if depth == code.len() {
+            return (pos == target).then_some(false);
+        }
+        let edges = graph.edges.get(&pos)?;
+        for (&end, spellings) in edges.iter().rev() {
+            let end_pos = end;
+            if end_pos > target {
+                continue;
+            }
+            let Some(props) = spellings.get(&code[depth]) else {
+                continue;
+            };
+            if let Some(found) = dfs(graph, code, depth + 1, end_pos, target) {
+                return Some(props.is_correction || found);
+            }
+        }
+        None
+    }
+    dfs(graph, code, 0, 0, target).unwrap_or(false)
+}
+
 /// 沿图路径切音节切片，音节间
 /// 补分隔符，再过 preedit_format 规则。
 pub fn sentence_preedit(
@@ -1243,6 +1313,121 @@ pub fn sentence_preedit(
 }
 
 /// 音节图 + 词典词条构造 Poet 使用的 WordGraph。
+#[allow(clippy::too_many_arguments)]
+fn table_word_graph(
+    dictionary: &Dictionary,
+    input: &str,
+    graph: &Arc<SyllableGraph>,
+    max_homographs: usize,
+    filter_charset: bool,
+    blacklist: &HashSet<String>,
+    user_dict: Option<&UserDictionary>,
+    delimiters: &str,
+    encode_phrases: bool,
+) -> WordGraph {
+    let mut word_graph = WordGraph::new();
+    let limit = max_homographs.max(1);
+    if let Some(user_dict) = user_dict {
+        for &start in graph.vertices.keys() {
+            let matches = user_dict.lookup_phrases(graph, input, start, 0, 0, delimiters);
+            for (end, entries) in matches {
+                if end <= start {
+                    continue;
+                }
+                let bucket = word_graph
+                    .entry(start as i32)
+                    .or_default()
+                    .entry(end as i32)
+                    .or_default();
+                for entry in entries
+                    .into_iter()
+                    .filter(|entry| !(filter_charset && !filter_text(&entry.text)))
+                    .take(limit.saturating_sub(bucket.len()))
+                {
+                    bucket.push(PhraseEntry {
+                        text: entry.text.clone(),
+                        code: entry.code_ids.clone(),
+                        custom_code: entry.code.trim_end().to_string(),
+                        weight: entry.weight,
+                        quality_len: entry.quality_len,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        if encode_phrases {
+            for &start in graph.vertices.keys() {
+                let matches =
+                    user_dict.lookup_encoded_phrases(graph, input, start, 0, 0, delimiters);
+                for (end, entries) in matches {
+                    if end <= start {
+                        continue;
+                    }
+                    if word_graph
+                        .get(&(start as i32))
+                        .and_then(|buckets| buckets.get(&(end as i32)))
+                        .is_some_and(|bucket| !bucket.is_empty())
+                    {
+                        continue;
+                    }
+                    let bucket = word_graph
+                        .entry(start as i32)
+                        .or_default()
+                        .entry(end as i32)
+                        .or_default();
+                    for entry in entries
+                        .into_iter()
+                        .filter(|entry| !(filter_charset && !filter_text(&entry.text)))
+                        .take(limit.saturating_sub(bucket.len()))
+                    {
+                        bucket.push(PhraseEntry {
+                            text: entry.text.clone(),
+                            code: entry.code_ids.clone(),
+                            custom_code: entry.code.trim_end().to_string(),
+                            weight: entry.weight,
+                            quality_len: entry.quality_len,
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+    }
+    for start in 0..input.len() {
+        if !graph.vertices.contains_key(&start) {
+            continue;
+        }
+        let Some(buckets) = dictionary.lookup(graph, start, None) else {
+            continue;
+        };
+        for (end, entries) in buckets {
+            if end <= start as i32 {
+                continue;
+            }
+            let bucket = word_graph
+                .entry(start as i32)
+                .or_default()
+                .entry(end)
+                .or_default();
+            let remain = limit.saturating_sub(bucket.len());
+            if remain == 0 {
+                continue;
+            }
+            for entry in entries
+                .into_iter()
+                .filter(|entry| {
+                    !blacklist.contains(&entry.text)
+                        && !(filter_charset && !filter_text(&entry.text))
+                })
+                .take(remain)
+            {
+                bucket.push(PhraseEntry::from(&entry));
+            }
+        }
+    }
+    word_graph
+}
+
 fn poet_word_graph(
     dictionary: &Dictionary,
     input: &str,

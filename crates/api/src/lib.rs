@@ -26,6 +26,7 @@ mod rerank;
 pub(crate) mod session;
 mod settings;
 mod types;
+mod user_config;
 mod userdb;
 
 pub mod c_api;

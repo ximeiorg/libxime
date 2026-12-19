@@ -4,6 +4,7 @@ pub mod simplifier;
 pub use simplifier::{Converter, Simplifier};
 
 pub mod opencc;
+mod opencc_dict;
 pub use opencc::Opencc;
 
 pub mod chord_composer;

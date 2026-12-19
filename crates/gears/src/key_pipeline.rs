@@ -1033,6 +1033,19 @@ impl ExpressEditor {
                 if context.input().is_empty() {
                     return ProcessResult::Noop;
                 }
+                // 参考实现 `Editor::Confirm`：`ConfirmCurrentSelection() ||
+                // Commit()`。fluid 下首次空格已确认候选并 `forward()` 出空尾段，
+                // 再次空格对空尾段确认失败，应提交整个 composition（含已确认候选，
+                // 并走学习链路），而不是把整串编码当 raw 上屏。
+                // express_editor 首次空格即 `_auto_commit` 提交，不会留空尾段；
+                // 无 translator 的纯输入方案末段是 raw 段（end != start），
+                // 两者都不受影响。
+                if context.composition().back().is_some_and(|segment| {
+                    segment.end == segment.start && segment.get_selected_candidate().is_none()
+                }) {
+                    context.request_commit_composition();
+                    return ProcessResult::Accepted;
+                }
                 let input = context.input().to_string();
                 context.request_commit(input, "raw");
                 ProcessResult::Accepted

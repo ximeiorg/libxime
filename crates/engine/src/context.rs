@@ -328,6 +328,19 @@ impl Context {
         self.options.contains(option)
     }
 
+    /// 与 [`Context::set_option`] 相同的选项记录与通知口径，但不刷新未确认段。
+    /// Switcher 自有 Context 用：C++ 的未确认段刷新由 `ConcreteEngine` 对附加
+    /// 引擎的 context 发起，独立 Switcher Context 设 `_fold_options` 不会触发。
+    pub fn set_option_without_refresh(&mut self, option: &str, value: bool) {
+        self.bump_composition_epoch();
+        if value {
+            self.options.insert(option.to_string());
+        } else {
+            self.options.remove(option);
+        }
+        self.notify_option(option);
+    }
+
     pub fn set_property(&mut self, name: &str, value: &str) {
         self.properties.insert(name.to_string(), value.to_string());
         self.notify_property(name);
@@ -1109,5 +1122,58 @@ impl Context {
 
     pub(crate) fn set_menu(&mut self, menu: Option<Menu>) {
         self.menu = menu;
+    }
+
+    fn switcher_menu_from(candidates: &[crate::candidate::CandidatePtr]) -> Menu {
+        let mut menu = Menu::new();
+        let mut translation = FifoTranslation::new();
+        for candidate in candidates {
+            translation.append(candidate.clone());
+        }
+        menu.add_translation(Box::new(translation));
+        menu
+    }
+
+    /// 方案切换器（Switcher）专用：把组合重置为单个 `0..0` 提示段，
+    /// 并把候选同时装入上下文菜单与段菜单（对齐 C++ `Switcher::RefreshMenu`
+    /// 与 `Context::GetPreedit` 的口径）。
+    pub fn set_switcher_prompt(
+        &mut self,
+        prompt: &str,
+        candidates: Vec<crate::candidate::CandidatePtr>,
+    ) {
+        self.input.clear();
+        self.caret_pos = 0;
+        self.highlighted_index = 0;
+        self.pending_select_index = None;
+        let mut segment = Segment::new(0, 0);
+        segment.prompt = prompt.to_string();
+        segment.menu = Some(std::cell::RefCell::new(Self::switcher_menu_from(
+            &candidates,
+        )));
+        let mut composition = Segmentation::default();
+        composition.segments_mut().push(segment);
+        self.composition = composition;
+        self.menu = Some(Self::switcher_menu_from(&candidates));
+    }
+
+    /// 方案切换器：仅替换候选（保留末段的选中下标/标签/提示，对齐
+    /// C++ `Switcher::RefreshMenu` 在已有组合段上的行为）。
+    pub fn replace_switcher_menu(&mut self, candidates: Vec<crate::candidate::CandidatePtr>) {
+        self.menu = Some(Self::switcher_menu_from(&candidates));
+        if let Some(segment) = self.composition.segments_mut().last_mut() {
+            segment.menu = Some(std::cell::RefCell::new(Self::switcher_menu_from(
+                &candidates,
+            )));
+        }
+    }
+
+    /// 方案切换器：直接设置末段选中下标（同 C++ `Context::Select` 的选中口径）。
+    pub fn set_segment_selected_index(&mut self, index: usize) -> bool {
+        let Some(segment) = self.composition.segments_mut().last_mut() else {
+            return false;
+        };
+        segment.selected_index = index;
+        true
     }
 }

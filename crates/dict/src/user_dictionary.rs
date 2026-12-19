@@ -505,6 +505,50 @@ impl UserDictionary {
         predict_from_depth: usize,
         delimiters: &str,
     ) -> BTreeMap<usize, Vec<UserPhraseMatch>> {
+        self.lookup_phrases_with_key_prefix(
+            graph,
+            input,
+            start_pos,
+            depth_limit,
+            predict_from_depth,
+            delimiters,
+            "",
+        )
+    }
+
+    /// 查询 UnityTableEncoder 写入的 `\x7fenc\x1f` 前缀派生词。
+    #[allow(clippy::too_many_arguments)]
+    pub fn lookup_encoded_phrases(
+        &self,
+        graph: &engine::syllable::SyllableGraph,
+        input: &str,
+        start_pos: usize,
+        depth_limit: usize,
+        predict_from_depth: usize,
+        delimiters: &str,
+    ) -> BTreeMap<usize, Vec<UserPhraseMatch>> {
+        self.lookup_phrases_with_key_prefix(
+            graph,
+            input,
+            start_pos,
+            depth_limit,
+            predict_from_depth,
+            delimiters,
+            "\u{7f}enc\u{1f}",
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lookup_phrases_with_key_prefix(
+        &self,
+        graph: &engine::syllable::SyllableGraph,
+        input: &str,
+        start_pos: usize,
+        depth_limit: usize,
+        predict_from_depth: usize,
+        delimiters: &str,
+        key_prefix: &str,
+    ) -> BTreeMap<usize, Vec<UserPhraseMatch>> {
         let mut result: BTreeMap<usize, Vec<UserPhraseMatch>> = BTreeMap::new();
         let present_tick = self.tick() + 1;
         let entries = self.entries.lock().expect("user dictionary");
@@ -512,7 +556,7 @@ impl UserDictionary {
         let Some(syllabary) = syllabary.as_ref() else {
             return result;
         };
-        let mut prefix = String::new();
+        let mut prefix = key_prefix.to_string();
         let mut spans: Vec<(usize, usize)> = Vec::new();
         let mut code_ids: Vec<i32> = Vec::new();
         Self::lookup_phrases_dfs(

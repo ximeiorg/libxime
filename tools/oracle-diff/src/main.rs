@@ -554,7 +554,7 @@ impl NotifSink {
 /// 与 oracle trace 同口径采集一个 step（不含 key/notifications，由调用方追加）。
 fn capture_step(session: &mut api::Session, status: &api::XimeStatus, commit: &str) -> Value {
     if std::env::var_os("XIME_DIFF_DEBUG").is_some() {
-        let ctx = session.engine().context();
+        let ctx = session.active_context();
         eprintln!(
             "[capture] input={:?} segments={} has_menu={} menu_candidates={} session_history={} ctx_history={}",
             ctx.input(),
@@ -580,8 +580,7 @@ fn capture_step(session: &mut api::Session, status: &api::XimeStatus, commit: &s
 
     // options（显式设置的名称）
     let options: Vec<String> = session
-        .engine()
-        .context()
+        .active_context()
         .option_names()
         .iter()
         .cloned()
@@ -590,13 +589,13 @@ fn capture_step(session: &mut api::Session, status: &api::XimeStatus, commit: &s
 
     // properties
     let mut properties = serde_json::Map::new();
-    for (name, value) in session.engine().context().properties() {
+    for (name, value) in session.active_context().properties() {
         properties.insert(name.clone(), json!(value));
     }
     step["properties"] = Value::Object(properties);
 
     // segments
-    let segs = session.engine().context().composition().segments();
+    let segs = session.active_context().composition().segments();
     let mut segments = Vec::new();
     for seg in segs {
         let status_name = match seg.status {
@@ -617,28 +616,41 @@ fn capture_step(session: &mut api::Session, status: &api::XimeStatus, commit: &s
     }
     step["segments"] = json!({ "count": segments.len(), "items": segments });
 
-    // menu 候选全字段（CreatePage(5, 0) 后只吐当前页）
+    // menu 候选全字段：普通会话沿用页面快照；Switcher 方案菜单与 C++
+    // `menu->candidate_count()` 原始菜单同口径（Selector NextPage 会 Prepare 更大页）。
     let mut candidates = Vec::new();
-    if let Some(menu) = session.engine_mut().context_mut().menu_mut()
+    let mut push_candidate = |cand: &engine::candidate::CandidatePtr| {
+        let mut c = json!({
+            "text": cand.text(),
+            "comment": cand.comment(),
+            "preedit": cand.preedit(),
+            "type": cand.candidate_type(),
+            "quality": cand.quality(),
+            "start": cand.start(),
+            "end": cand.end(),
+        });
+        if let Some(genuine) = cand.genuine()
+            && !Arc::ptr_eq(&genuine, cand)
+        {
+            c["genuine_text"] = json!(genuine.text());
+            c["genuine_type"] = json!(genuine.genuine_type());
+        }
+        candidates.push(c);
+    };
+    if status.schema_id == ".default" {
+        if let Some(menu) = session.active_context_mut().menu_mut() {
+            let count = menu.candidate_count();
+            for index in 0..count {
+                if let Some(cand) = menu.get_candidate_at(index) {
+                    push_candidate(&cand);
+                }
+            }
+        }
+    } else if let Some(menu) = session.active_context_mut().menu_mut()
         && let Some(page) = menu.create_page(5, 0)
     {
-        for cand in &page.candidates {
-            let mut c = json!({
-                "text": cand.text(),
-                "comment": cand.comment(),
-                "preedit": cand.preedit(),
-                "type": cand.candidate_type(),
-                "quality": cand.quality(),
-                "start": cand.start(),
-                "end": cand.end(),
-            });
-            if let Some(genuine) = cand.genuine()
-                && !Arc::ptr_eq(&genuine, cand)
-            {
-                c["genuine_text"] = json!(genuine.text());
-                c["genuine_type"] = json!(genuine.genuine_type());
-            }
-            candidates.push(c);
+        for cand in page.candidates {
+            push_candidate(&cand);
         }
     }
     step["menu"] = json!({ "count": candidates.len(), "candidates": candidates });
@@ -664,7 +676,7 @@ fn reset_user_data(dir: &Path, schema: &str) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.contains(".userdb") || name == "installation.yaml" {
+        if name.contains(".userdb") || name == "installation.yaml" || name == "user.yaml" {
             let path = entry.path();
             if path.is_dir() {
                 let _ = std::fs::remove_dir_all(&path);
@@ -766,6 +778,10 @@ fn run_case(api: &mut api::XimeApi, dir: &Path, case: &Value) -> Value {
         // 这里同进程连跑，必须一并清掉常驻内存缓存，否则前面用例学到的
         // 用户词会泄漏到后面的用例里。
         api.reset_user_dict_cache();
+    }
+
+    if let Some(user_yaml) = case.get("user_yaml").and_then(Value::as_str) {
+        let _ = std::fs::write(dir.join("user.yaml"), user_yaml);
     }
 
     let sid = api.create_session();

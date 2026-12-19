@@ -473,8 +473,8 @@ impl Session {
     }
 
     pub fn attach_simplifier(&mut self, option: &str, data_dir: &Path, config: &str) {
-        let mut converter = gears::opencc::Opencc::from_named(config, data_dir)
-            .or_else(|| gears::opencc::Opencc::from_named(config, data_dir.join("opencc")));
+        let mut converter = gears::opencc::Opencc::from_named(config, data_dir.join("opencc"))
+            .or_else(|| gears::opencc::Opencc::from_named(config, data_dir));
         if converter.is_none() {
             let fallback = if config.contains("s2tw") {
                 Some("s2tw.json")
@@ -501,8 +501,17 @@ impl Session {
                 .unwrap_or_default();
             let simplifier_config =
                 gears::simplifier::SimplifierConfig::from_schema(schema_config, option);
+            // C++ `Simplifier` 用 `{ns}/option_name` 门控（缺省 `simplification`）；
+            // `legacy` 是 Rust 侧旧接入路径的既有开关名，保留兼容。
+            let gate = if option == "legacy" {
+                "legacy".to_string()
+            } else if simplifier_config.option_name.is_empty() {
+                "simplification".to_string()
+            } else {
+                simplifier_config.option_name.clone()
+            };
             self.simplifiers.push((
-                option.to_string(),
+                gate,
                 tags,
                 gears::simplifier::Simplifier::new(converter).with_config(simplifier_config),
             ));

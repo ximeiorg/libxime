@@ -6,8 +6,11 @@ use std::path::Path;
 use ferrous_opencc::OpenCC;
 use ferrous_opencc::config::BuiltinConfig;
 
+use crate::opencc_dict::OpenccChain;
+
 pub struct Opencc {
     inner: Option<OpenCC>,
+    chain: Option<OpenccChain>,
     text_entries: Vec<(String, String)>,
     name: String,
 }
@@ -20,6 +23,7 @@ impl Opencc {
             .to_ascii_lowercase();
         OpenCC::from_config(config).ok().map(|inner| Self {
             inner: Some(inner),
+            chain: None,
             text_entries: Vec::new(),
             name,
         })
@@ -27,10 +31,15 @@ impl Opencc {
 
     /// 按名称加载：内置配置（`s2t` / `s2t.json`）或数据目录下的自定义 JSON。
     pub fn from_named(name: &str, data_dir: impl AsRef<Path>) -> Option<Self> {
+        // C++ `SimplifierComponent` 先在 `user_data_dir/opencc`、`shared_data_dir/opencc`
+        // 找配置文件，没有「内置配置」一说；文件存在时优先用文件。
+        let path = data_dir.as_ref().join(name);
+        if path.is_file() {
+            return Self::from_file(&path);
+        }
         if let Ok(config) = BuiltinConfig::from_filename(name) {
             return Self::from_builtin(config);
         }
-        let path = data_dir.as_ref().join(name);
         Self::from_file(path)
     }
 
@@ -44,8 +53,19 @@ impl Opencc {
             .and_then(|stem| stem.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("json")
+            && let Some(chain) = OpenccChain::from_file(path)
+        {
+            return Some(Self {
+                inner: None,
+                chain: Some(chain),
+                text_entries: Vec::new(),
+                name,
+            });
+        }
         OpenCC::new(path).ok().map(|inner| Self {
             inner: Some(inner),
+            chain: None,
             text_entries: Vec::new(),
             name,
         })
@@ -75,6 +95,7 @@ impl Opencc {
         text_entries.sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
         Some(Self {
             inner: None,
+            chain: None,
             text_entries,
             name: path
                 .file_stem()
@@ -93,10 +114,13 @@ impl Opencc {
     }
 
     fn convert_text_inner(&self, text: &str) -> Option<String> {
-        let mut converted = self
-            .inner
-            .as_ref()
-            .map_or_else(|| text.to_string(), |inner| inner.convert(text));
+        let mut converted = if let Some(chain) = &self.chain {
+            chain.convert_text(text)
+        } else {
+            self.inner
+                .as_ref()
+                .map_or_else(|| text.to_string(), |inner| inner.convert(text))
+        };
         for (key, value) in &self.text_entries {
             if converted.contains(key) {
                 converted = converted.replace(key, value);
@@ -113,7 +137,26 @@ impl Opencc {
         self.convert_word_inner(text)
     }
 
+    /// 按 C++ `Opencc::RandomConvertText` 对每个最长前缀匹配独立随机取一形式。
+    pub fn random_convert_text_with_seed(&self, text: &str, seed: u64) -> Option<String> {
+        let chain = self.chain.as_ref()?;
+        let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
+        if state == 0 {
+            state = 1;
+        }
+        let converted = chain.random_convert_text(text, || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as usize
+        });
+        (converted != text).then_some(converted)
+    }
+
     fn convert_word_inner(&self, text: &str) -> Option<Vec<String>> {
+        if let Some(chain) = &self.chain {
+            return chain.convert_word(text);
+        }
         if let Some((_, value)) = self
             .text_entries
             .iter()
@@ -141,5 +184,26 @@ impl crate::simplifier::Converter for Opencc {
 
     fn convert_text(&mut self, text: &str) -> Option<String> {
         self.convert_text_inner(text)
+    }
+
+    fn random_convert(&mut self, text: &str) -> Option<String> {
+        if self.chain.is_some() {
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos() as u64)
+                .unwrap_or(1);
+            return self.random_convert_text_with_seed(text, seed);
+        }
+        // 非官方 MARISA 配置：对整串转换形式做选择；单形式退化为文本转换。
+        let forms = self.convert_word_inner(text)?;
+        if forms.len() == 1 {
+            return forms.into_iter().next();
+        }
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as usize)
+            .unwrap_or(0)
+            ^ (text.len() * 2654435761);
+        forms.get(seed % forms.len()).cloned()
     }
 }

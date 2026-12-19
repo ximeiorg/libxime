@@ -171,3 +171,64 @@ fn user_prefix_bucket_precedes_table() {
         "{shots:?}"
     );
 }
+
+#[test]
+fn user_phrase_participates_in_table_sentence_graph() {
+    let seq = NEXT.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("xime-tug-{}-{}", std::process::id(), seq));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: by_weight\n...\n\
+         你\tni\t100\n好\thao\t90\n吗\tma\t80\n",
+    )
+    .unwrap();
+    let table = dir.join("test.table.bin");
+    let prism = dir.join("test.prism.bin");
+    DictCompiler::compile(&[&dir.join("test.dict.yaml")], &table, &prism).unwrap();
+    let mut translator = ScriptTranslator::open_table(&table, &prism).unwrap();
+    let config =
+        Config::from_yaml_str("speller:\n  delimiter: \" \"\ntranslator:\n  dictionary: test\n")
+            .unwrap();
+    translator.configure(&config);
+    assert_eq!(shots(&mut translator, "nihaoma")[0].text, "你好吗");
+
+    let mut user = UserDictionary::new();
+    user.set_syllabary(vec!["hao".to_string(), "ma".to_string(), "ni".to_string()]);
+    assert!(user.add_raw("ni hao \t泥好", "c=20 d=1 t=1"));
+    user.reload();
+    let resources = Arc::new(SharedResources::new());
+    resources.set_user_dict(&user);
+    translator.set_resources(resources);
+    assert_eq!(shots(&mut translator, "nihaoma")[0].text, "泥好吗");
+}
+
+#[test]
+fn encoded_user_phrase_participates_in_table_sentence_graph() {
+    let seq = NEXT.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("xime-tue-{}-{}", std::process::id(), seq));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: by_weight\n...\n\
+         你\tni\t100\n好\thao\t90\n吗\tma\t80\n",
+    )
+    .unwrap();
+    let table = dir.join("test.table.bin");
+    let prism = dir.join("test.prism.bin");
+    DictCompiler::compile(&[&dir.join("test.dict.yaml")], &table, &prism).unwrap();
+    let mut translator = ScriptTranslator::open_table(&table, &prism).unwrap();
+    let config = Config::from_yaml_str(
+        "speller:\n  delimiter: \" \"\ntranslator:\n  dictionary: test\n  enable_encoder: true\n",
+    )
+    .unwrap();
+    translator.configure(&config);
+    let mut user = UserDictionary::new();
+    user.set_syllabary(vec!["hao".to_string(), "ma".to_string(), "ni".to_string()]);
+    assert!(user.add_raw("\u{7f}enc\u{1f}ni hao \t泥好", "c=20 d=1 t=1"));
+    user.reload();
+    let resources = Arc::new(SharedResources::new());
+    resources.set_user_dict(&user);
+    translator.set_resources(resources);
+    assert_eq!(shots(&mut translator, "nihaoma")[0].text, "泥好吗");
+}

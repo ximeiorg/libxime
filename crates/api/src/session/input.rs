@@ -488,7 +488,12 @@ impl Session {
         if filtered.size() > 0 || (shadow_path && !self.lua_filters.is_empty()) {
             // 去重是挂在 Menu 上的懒过滤：菜单拉多少就检查多少，深处重复
             // 不会把首页候选包成 uniquified。
-            let mut translation: Box<dyn Translation> = if self.uniquifier {
+            // 引擎路径的 uniquifier 已在 filters 链中先于 simplifier 执行；
+            // Session 再做 opencc 展开后不能再次合并，否则不同繁体原文
+            // 简体化后的同形候选会被错误压成一条。
+            let final_uniquifier =
+                self.uniquifier && (shadow_path || enabled_simplifiers.is_empty());
+            let mut translation: Box<dyn Translation> = if final_uniquifier {
                 Box::new(engine::translation::UniquifiedTranslation::new(Box::new(
                     filtered,
                 )))
@@ -578,6 +583,12 @@ impl Session {
     /// processor 链（ascii_composer/speller/punctuator/selector/navigator/
     /// express_editor），最后统一重建组合或执行上屏。
     pub fn process_key(&mut self, keycode: u32, modifier: i32) -> bool {
+        // C++ `ConcreteEngine` 把 Switcher 常驻在处理器链最前（`processors_[0]`），
+        // 热键唤出/激活态按键都由它先消费。
+        let switcher_key = engine::key_event::KeyEvent::new(keycode, modifier);
+        if self.process_switcher_key(&switcher_key) {
+            return true;
+        }
         const RELEASE_MASK: i32 = 1 << 30;
         let is_release = modifier & RELEASE_MASK != 0;
         if is_release && !self.chord_enabled && !self.ascii_switch_enabled {
@@ -865,50 +876,9 @@ impl Session {
                     return true;
                 }
                 // `FindEarlierMatch`：上一个候选不可整串自动上屏时，逐字符
-                // 缩短输入，查找更早的可自动上屏 table/Simple 候选。
-                for end in ((previous.start() + 1)..previous.end()).rev() {
-                    let Some(prefix) = after.get(..end) else {
-                        continue;
-                    };
-                    self.set_input(prefix);
-                    if self
-                        .engine
-                        .context()
-                        .menu()
-                        .is_none_or(|menu| menu.candidate_count() == 0)
-                    {
-                        break;
-                    }
-                    let index = self.engine.context().highlighted_index();
-                    let Some(candidate) = self
-                        .engine
-                        .context_mut()
-                        .menu_mut()
-                        .and_then(|menu| menu.get_candidate_at(index))
-                    else {
-                        break;
-                    };
-                    let has_delimiter = prefix
-                        .get(candidate.start()..)
-                        .is_some_and(|tail| tail.chars().any(|ch| delimiters.contains(ch)));
-                    if candidate.end() == end
-                        && !has_delimiter
-                        && speller_candidate_auto_selectable(&candidate)
-                    {
-                        let rest = after.get(end..).unwrap_or_default().to_string();
-                        let selected_text = candidate.text().to_string();
-                        let selected_type = candidate.candidate_type().to_string();
-                        if self.engine.commit_composition() {
-                            self.last_committed = Some(selected_text);
-                            self.last_commit_type = Some(selected_type);
-                            self.set_input(&rest);
-                            self.engine.context_mut().notify_update();
-                            self.engine.context_mut().notify_update();
-                            return true;
-                        }
-                    }
-                }
-                self.set_input(&after);
+                // 缩短输入，查找更早的可自动上屏 table/Simple 候选；命中提交
+                // 后余串无菜单时递归继续拆分（见 `find_earlier_match`）。
+                let _ = self.find_earlier_match(previous.start(), previous.end(), &delimiters);
             }
             let _ = self.maybe_auto_select();
             return true;
@@ -936,6 +906,89 @@ impl Session {
             self.on_unhandled_key(&key_event);
         }
         accepted
+    }
+
+    /// 对齐 C++ `Speller::FindEarlierMatch(ctx, start, end)`：从 `end-1`
+    /// 向 `start+1` 逐字节缩短当前输入，每段都 `set_input` 重建菜单；命中
+    /// 可整串自动上屏的候选即提交，随后若余串仍无菜单，则按其组合当前段
+    /// 的起止递归继续拆分（一次按键可提交多段）。C++ 在 `_auto_commit` 下
+    /// 提交后把局部 `end` 归零，递归条件为 `next_start == end`（即 0），
+    /// 这里以 `next_start == 0` 对应。
+    ///
+    /// `delimiters` 为 `speller/delimiter`；返回是否至少提交过一次。
+    fn find_earlier_match(&mut self, start: usize, mut end: usize, delimiters: &str) -> bool {
+        if end <= start + 1 {
+            return false;
+        }
+        let input = self.engine.context().input().to_string();
+        while end > start + 1 {
+            end -= 1;
+            let Some(converted) = input.get(..end) else {
+                continue;
+            };
+            // C++ `ctx->set_input(converted)`：清组合 + 写输入 + 重组，发一次 update。
+            self.set_input(converted);
+            if self
+                .engine
+                .context()
+                .menu()
+                .is_none_or(|menu| menu.candidate_count() == 0)
+            {
+                break;
+            }
+            let index = self.engine.context().highlighted_index();
+            let Some(candidate) = self
+                .engine
+                .context_mut()
+                .menu_mut()
+                .and_then(|menu| menu.get_candidate_at(index))
+            else {
+                break;
+            };
+            let has_delimiter = converted
+                .get(candidate.start()..)
+                .is_some_and(|tail| tail.chars().any(|ch| delimiters.contains(ch)));
+            if candidate.end() != end
+                || has_delimiter
+                || !speller_candidate_auto_selectable(&candidate)
+            {
+                continue;
+            }
+            let rest = input.get(end..).unwrap_or_default().to_string();
+            let selected_text = candidate.text().to_string();
+            let selected_type = candidate.candidate_type().to_string();
+            if !self.engine.commit_composition() {
+                continue;
+            }
+            // C++ 的 commit 缓冲在一次按键内累积：递归再提交时把文本追加到
+            // 已提交文本之后（如 `ni` 提「你」+ `h` 提「哈」→「你哈」）。
+            match self.last_committed.as_mut() {
+                Some(committed) => committed.push_str(&selected_text),
+                None => self.last_committed = Some(selected_text),
+            }
+            self.last_commit_type = Some(selected_type);
+            // C++ 在提交后 `ctx->set_input(rest)`，余串若无菜单则递归拆分。
+            self.set_input(&rest);
+            let no_menu = self
+                .engine
+                .context()
+                .menu()
+                .is_none_or(|menu| menu.candidate_count() == 0);
+            let (next_start, next_end) = {
+                let composition = self.engine.context().composition();
+                (
+                    composition.get_current_start_position(),
+                    composition.get_current_end_position(),
+                )
+            };
+            if no_menu && next_start == 0 {
+                let _ = self.find_earlier_match(next_start, next_end, delimiters);
+            }
+            return true;
+        }
+        // C++ 循环未命中时 `ctx->set_input(input)` 恢复整串。
+        self.set_input(&input);
+        false
     }
 
     /// 把末段的段菜单同步到 context 菜单（整条翻译流原样搬运）。

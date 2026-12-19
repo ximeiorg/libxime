@@ -91,6 +91,65 @@ sort: original
 你哈\tniha\t5
 """
 
+# W2.5 FindEarlierMatch 递归分支：首次缩到 `ni` 提交「你」后余串 `hz`
+# 无菜单，但 `h` 命中表类「哈」，递归再提交一次（一次按键两段上屏）。
+AUTO_RECURSE_DICT = """---
+name: auto_recurse
+version: "1"
+sort: original
+...
+你\tni\t20
+你哈\tniha\t5
+哈\th\t10
+"""
+
+TRAD_DICT = """---
+name: trad
+version: "1"
+sort: original
+...
+裡	li	10
+裏	li	8
+體	ti	10
+電話	dianhua	10
+臺	tai	10
+"""
+
+SIMP_DICT = """---
+name: simp
+version: "1"
+sort: original
+...
+发	fa	10
+后	hou	10
+干	gan	10
+里	li	10
+头发	toufa	10
+"""
+
+COMPAT_DICT = """---
+name: compat
+version: "1"
+sort: original
+...
+豈	kao	10
+兀	wu	10
+"""
+
+CORR_MANY_DICT = """---
+name: corr_many
+version: "1"
+sort: by_weight
+...
+波	bo	100
+诺	no	90
+你	ni	80
+比	bi	70
+窝	vo	60
+微	vi	50
+哦	ob	40
+"""
+
 GRAMMAR_CONFIG = (
     "grammar:\n"
     "  language: zh\n"
@@ -220,6 +279,51 @@ recognizer:
     )
 
 
+def simplifier_schema(schema_id: str, name: str, extra: str) -> str:
+    return (
+        minimal_schema(schema_id, name, "script_translator")
+        .replace(
+            "  filters:\n    - uniquifier\n",
+            "  filters:\n    - uniquifier\n    - simplifier@simplifier\n",
+            1,
+        )
+        .replace("translator:\n  dictionary: test\n", "translator:\n  dictionary: trad\n", 1)
+        + "simplifier:\n  opencc_config: t2s.json\n"
+        + extra
+    )
+
+
+def simplifier_s2t_schema(schema_id: str, name: str, extra: str = "  tips: all\n") -> str:
+    return (
+        minimal_schema(schema_id, name, "script_translator")
+        .replace(
+            "  filters:\n    - uniquifier\n",
+            "  filters:\n    - uniquifier\n    - simplifier@simplifier\n",
+            1,
+        )
+        .replace("translator:\n  dictionary: test\n", "translator:\n  dictionary: simp\n", 1)
+        + "simplifier:\n  opencc_config: s2t.json\n"
+        + extra
+    )
+
+
+def simplifier_t2s_dict_schema(schema_id: str, name: str, dictionary: str) -> str:
+    return (
+        minimal_schema(schema_id, name, "script_translator")
+        .replace(
+            "  filters:\n    - uniquifier\n",
+            "  filters:\n    - uniquifier\n    - simplifier@simplifier\n",
+            1,
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            f"translator:\n  dictionary: {dictionary}\n",
+            1,
+        )
+        + "simplifier:\n  opencc_config: t2s.json\n  tips: all\n"
+    )
+
+
 def build_synthetic(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     write(out / "test.dict.yaml", DICT)
@@ -227,6 +331,18 @@ def build_synthetic(out: Path) -> None:
     write(out / "exclude.dict.yaml", EXCLUDE_DICT)
     write(out / "auto.dict.yaml", AUTO_DICT)
     write(out / "auto_multi.dict.yaml", AUTO_MULTI_DICT)
+    write(out / "auto_recurse.dict.yaml", AUTO_RECURSE_DICT)
+    write(out / "trad.dict.yaml", TRAD_DICT)
+    write(out / "simp.dict.yaml", SIMP_DICT)
+    write(out / "corr_many.dict.yaml", CORR_MANY_DICT)
+    write(out / "compat.dict.yaml", COMPAT_DICT)
+    # W2.8-O：OpenCC 夹具数据（t2s 配置 + 官方 ocd2，约 104KB）。
+    opencc_src = Path(__file__).parent / "opencc"
+    opencc_dst = out / "opencc"
+    opencc_dst.mkdir(exist_ok=True)
+    for item in opencc_src.iterdir():
+        if item.is_file():
+            (opencc_dst / item.name).write_bytes(item.read_bytes())
     cmd = [
         "cargo",
         "run",
@@ -242,6 +358,95 @@ def build_synthetic(out: Path) -> None:
 
     schemas = {
         "minimal": minimal_schema("minimal", "最小脚本方案", "script_translator"),
+        # W2.7-S：单选开关组（`options` 形态），供 Switcher radio 归一/持久化差分。
+        "minimal_radio": minimal_schema(
+            "minimal_radio", "开关单选方案", "script_translator"
+        ).replace(
+            """switches:
+  - name: ascii_mode
+    reset: 0
+    states: [中文, 英文]
+  - name: full_shape
+    states: [半角, 全角]
+  - name: ascii_punct
+    reset: 0
+    states: [中文标点, 英文标点]
+""",
+            """switches:
+  - options: [zh, en]
+    states: [中文, 英文]
+    abbrev: [中, 英]
+""",
+            1,
+        ),
+        # W2.8-O：simplifier + OpenCC 差分（t2s.json + 繁体词典）。
+        "minimal_simplifier": minimal_schema(
+            "minimal_simplifier", "简体化试验方案", "script_translator"
+        )
+        .replace(
+            "  filters:\n    - uniquifier\n",
+            "  filters:\n    - uniquifier\n    - simplifier@simplifier\n",
+            1,
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: trad\n",
+            1,
+        )
+        + "simplifier:\n  opencc_config: t2s.json\n  tips: all\n",
+        "minimal_simplifier_none": simplifier_schema(
+            "minimal_simplifier_none", "简体化无提示方案", "  tips: none\n"
+        ),
+        "minimal_simplifier_char": simplifier_schema(
+            "minimal_simplifier_char", "简体化单字提示方案", "  tips: char\n"
+        ),
+        "minimal_simplifier_comment": simplifier_schema(
+            "minimal_simplifier_comment",
+            "简体化原文保留注释方案",
+            "  tips: all\n  show_in_comment: true\n",
+        ),
+        "minimal_simplifier_format": simplifier_schema(
+            "minimal_simplifier_format",
+            "简体化注释格式方案",
+            "  tips: all\n  comment_format:\n"
+            "    - xform/^(.*)$/<$1>/\n",
+        ),
+        "minimal_simplifier_excluded": simplifier_schema(
+            "minimal_simplifier_excluded",
+            "简体化排除短语方案",
+            "  tips: all\n  excluded_types: [phrase]\n",
+        ),
+        "minimal_simplifier_option": simplifier_schema(
+            "minimal_simplifier_option",
+            "简体化自定义选项方案",
+            "  tips: all\n  option_name: simp_x\n",
+        ),
+        "minimal_simplifier_s2t": simplifier_s2t_schema(
+            "minimal_simplifier_s2t", "繁体化多译方案"
+        ),
+        "minimal_simplifier_compat": simplifier_t2s_dict_schema(
+            "minimal_simplifier_compat", "兼容字归一化方案", "compat"
+        ),
+        "minimal_simplifier_inherit_on": simplifier_s2t_schema(
+            "minimal_simplifier_inherit_on",
+            "繁体化保留原注释方案",
+            "  tips: none\n  inherit_comment: true\n",
+        ).replace(
+            "translator:\n  dictionary: simp\n",
+            "translator:\n  dictionary: simp\n"
+            "  spelling_hints: 1\n  always_show_comments: true\n",
+            1,
+        ),
+        "minimal_simplifier_inherit_off": simplifier_s2t_schema(
+            "minimal_simplifier_inherit_off",
+            "繁体化丢弃原注释方案",
+            "  tips: none\n  inherit_comment: false\n",
+        ).replace(
+            "translator:\n  dictionary: simp\n",
+            "translator:\n  dictionary: simp\n"
+            "  spelling_hints: 1\n  always_show_comments: true\n",
+            1,
+        ),
         "minimal_table": minimal_schema(
             "minimal_table",
             "最小码表方案",
@@ -380,6 +585,15 @@ def build_synthetic(out: Path) -> None:
             "translator:\n  dictionary: test\n  enable_correction: true\n",
             1,
         ),
+        "minimal_script_correction_many": minimal_schema(
+            "minimal_script_correction_many",
+            "脚本近邻纠错多候选限流方案",
+            "script_translator",
+        ).replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: corr_many\n  enable_correction: true\n",
+            1,
+        ).replace("menu:\n  page_size: 5\n", "menu:\n  page_size: 10\n", 1),
         "minimal_fluid_hints": minimal_schema(
             "minimal_fluid_hints",
             "句式流全注释方案",
@@ -937,6 +1151,27 @@ translator:
             "translator:\n  dictionary: auto_multi\n",
             1,
         ),
+        # W2.5：FindEarlierMatch 递归分支——余串无菜单但更短前缀可自动上屏。
+        "minimal_speller_auto_recurse": minimal_schema(
+            "minimal_speller_auto_recurse",
+            "递归拆分自动上屏方案",
+            "table_translator",
+        )
+        .replace(
+            "speller:\n",
+            "speller:\n  auto_select: true\n",
+            1,
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: auto_recurse\n",
+            1,
+        )
+        .replace(
+            "  enable_sentence: true\n",
+            "  enable_sentence: false\n",
+            1,
+        ),
         "minimal_lua": minimal_schema(
             "minimal_lua",
             "Lua 插件最小方案",
@@ -1075,10 +1310,29 @@ key_binder:
         write(out / f"{schema_id}.schema.yaml", text)
     # 语法模型是二进制资产（Rime::Grammar/1.0），随 fixtures 一起分发。
     (out / "zh.gram").write_bytes((Path(__file__).parent / "zh.gram").read_bytes())
-    schema_list = "\n".join(f"  - schema: {sid}" for sid in schemas)
+    schema_lines = []
+    for sid in schemas:
+        if sid == "minimal_table":
+            # `case` 条件假（`mode/missing` 未定义）：Switcher 方案列表应过滤掉。
+            schema_lines.append(f"  - {{schema: {sid}, case: [mode/missing]}}")
+        elif sid == "minimal_select":
+            # `case` 条件真：仍应出现（recency 排序用例里会被排进首页）。
+            schema_lines.append(f"  - {{schema: {sid}, case: [mode/wubi]}}")
+        else:
+            schema_lines.append(f"  - schema: {sid}")
+    schema_list = "\n".join(schema_lines)
     write(
         out / "default.yaml",
-        "config_version: '1'\nschema_list:\n" + schema_list + "\nmenu:\n  page_size: 5\n",
+        "config_version: '1'\nschema_list:\n"
+        + schema_list
+        + "\nmenu:\n  page_size: 5\n  page_down_cycle: true\n"
+        + "mode:\n  wubi: true\n"
+        + "switcher:\n"
+        + "  caption: \"[方案選單]\"\n"
+        + "  hotkeys:\n    - F4\n"
+        + "  save_options:\n    - ascii_mode\n    - full_shape\n    - ascii_punct\n"
+        + "  fold_options: true\n"
+        + "  option_list_separator: \" / \"\n",
     )
     write(
         out / "lua" / "rewrite.lua",

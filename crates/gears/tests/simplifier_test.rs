@@ -23,6 +23,13 @@ impl Converter for FakeOpencc {
     fn convert_text(&mut self, _text: &str) -> Option<String> {
         self.text_result.clone()
     }
+
+    fn random_convert(&mut self, _text: &str) -> Option<String> {
+        self.word_forms
+            .first()
+            .cloned()
+            .or_else(|| self.text_result.clone())
+    }
 }
 
 fn candidate(text: &str) -> CandidatePtr {
@@ -129,7 +136,7 @@ fn tips_without_format_wraps_in_quotes() {
     let mut result = Vec::new();
     assert!(simplifier.convert(&candidate("裡"), &mut result));
     assert_eq!(result[0].text(), "里");
-    assert_eq!(result[0].comment(), "「裡」");
+    assert_eq!(result[0].comment(), "〔裡〕");
 }
 
 #[test]
@@ -166,4 +173,49 @@ fn excluded_types_skip_conversion() {
     let mut result = Vec::new();
     assert!(!simplifier.convert(&candidate("裡"), &mut result));
     assert!(result.is_empty());
+}
+
+#[test]
+fn config_tip_alias_random_and_default_option_name() {
+    use config::Config;
+    use gears::simplifier::{SimplifierConfig, TipsLevel};
+
+    let config = Config::from_yaml_str(
+        "simplifier:\n  tip: char\n  random: true\n  show_in_comment: true\n",
+    )
+    .expect("config");
+    let parsed = SimplifierConfig::from_schema(&config, "simplifier");
+    assert_eq!(parsed.tips, TipsLevel::Char, "`tip` 应作为 `tips` 别名");
+    assert!(parsed.random);
+    assert!(parsed.show_in_comment);
+    assert_eq!(
+        parsed.option_name, "simplification",
+        "缺省 option_name 应为 simplification"
+    );
+
+    let config = Config::from_yaml_str("simplifier:\n  tips: all\n  option_name: custom_switch\n")
+        .expect("config");
+    let parsed = SimplifierConfig::from_schema(&config, "simplifier");
+    assert_eq!(parsed.tips, TipsLevel::All);
+    assert_eq!(parsed.option_name, "custom_switch");
+}
+
+#[test]
+fn random_branch_uses_random_convert_and_pushes_one_form() {
+    use gears::simplifier::{SimplifierConfig, TipsLevel};
+    let mut simplifier = Simplifier::new(FakeOpencc {
+        word_forms: vec!["里".into(), "裏".into()],
+        text_result: None,
+    })
+    .with_config(SimplifierConfig {
+        tips: TipsLevel::None,
+        random: true,
+        inherit_comment: true,
+        ..SimplifierConfig::default()
+    });
+    let mut result = Vec::new();
+    assert!(simplifier.convert(&candidate("裡"), &mut result));
+    assert_eq!(result.len(), 1, "random 只产出一个转换形式");
+    assert_eq!(result[0].text(), "里");
+    assert_eq!(result[0].candidate_type(), "simplified");
 }

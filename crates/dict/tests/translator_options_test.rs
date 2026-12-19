@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use config::Config;
 use dict::dictionary::DictCompiler;
 use dict::translator::ScriptTranslator;
+use engine::segmentation::{Segment, Segmentation};
+use engine::translator::Translator;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -87,6 +89,37 @@ bar:
     assert!(!bar.contextual_suggestions());
     assert_eq!(bar.max_sentences(), 2);
     assert!((bar.sentence_cutoff_threshold() - 0.1).abs() < 1e-9);
+}
+
+#[test]
+fn near_correction_limited_to_four_candidates() {
+    let seq = NEXT.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("xime-w21-corr-{}-{}", std::process::id(), seq));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("corr_many.dict.yaml"),
+        "---\nname: corr_many\nversion: \"1\"\nsort: by_weight\n...\n\
+         波\tbo\t100\n诺\tno\t90\n你\tni\t80\n比\tbi\t70\n\
+         窝\tvo\t60\n微\tvi\t50\n哦\tob\t40\n",
+    )
+    .unwrap();
+    let table = dir.join("corr_many.table.bin");
+    let prism = dir.join("corr_many.prism.bin");
+    DictCompiler::compile(&[&dir.join("corr_many.dict.yaml")], &table, &prism).unwrap();
+    let mut translator = ScriptTranslator::open(&table, &prism).unwrap();
+    let config = Config::from_yaml_str("translator:\n  enable_correction: true\n").unwrap();
+    translator.configure(&config);
+    let mut segmentation = Segmentation::new();
+    let mut segment = Segment::new(0, 2);
+    segment.tags.insert("abc".to_string());
+    segmentation.segments_mut().push(segment);
+    let mut translation = Translator::translate(&mut translator, "bo", &segmentation).unwrap();
+    let mut texts = Vec::new();
+    while let Some(candidate) = translation.peek() {
+        texts.push(candidate.text().to_string());
+        translation.next();
+    }
+    assert_eq!(texts, vec!["波", "诺", "你", "比", "窝"]);
 }
 
 #[test]

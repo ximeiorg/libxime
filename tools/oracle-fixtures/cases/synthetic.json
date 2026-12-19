@@ -1442,6 +1442,17 @@
     "reset_user": true
   },
   {
+    "name": "speller-auto-select-recursive-match",
+    "schema": "minimal_speller_auto_recurse",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "z"
+    ],
+    "reset_user": true
+  },
+  {
     "name": "reverse-filter-instances-append",
     "schema": "minimal_reverse_filter_multi",
     "keys": [
@@ -2128,6 +2139,330 @@
       "b",
       "F5"
     ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-editor-two-space-commits",
+    "schema": "minimal_fluid",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "space",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switcher-open-folded",
+    "schema": "minimal",
+    "keys": [
+      "F4"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switcher-unfold-escape",
+    "schema": "minimal",
+    "keys": [
+      "F4",
+      "space",
+      "Escape"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switcher-select-schema",
+    "schema": "minimal",
+    "keys": [
+      "F4",
+      "Down",
+      "Down",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switcher-highlight-next-schema",
+    "schema": "minimal",
+    "keys": [
+      "F4",
+      "F4",
+      "F4",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switcher-radio-normalize",
+    "schema": "minimal_radio",
+    "keys": [
+      "F4"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switcher-toggle-option-persist",
+    "schema": "minimal",
+    "keys": [
+      "F4",
+      "2",
+      "3"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switcher-toggle-option-restored",
+    "schema": "minimal",
+    "keys": [
+      "F4",
+      "Escape"
+    ],
+    "reset_user": false
+  },
+  {
+    "name": "switcher-recency-sort",
+    "schema": "minimal",
+    "keys": [
+      "F4"
+    ],
+    "reset_user": true,
+    "user_yaml": "var:\n  schema_access_time:\n    minimal_table: 1000\n    minimal_select: 3000\n    minimal_radio: 2000\n"
+  },
+  {
+    "name": "simplifier-t2s-l-i",
+    "schema": "minimal_simplifier",
+    "keys": [
+      "l",
+      "i"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-none-li",
+    "schema": "minimal_simplifier_none",
+    "keys": [
+      "l",
+      "i"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-char-li",
+    "schema": "minimal_simplifier_char",
+    "keys": [
+      "l",
+      "i"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-char-dianhua",
+    "schema": "minimal_simplifier_char",
+    "keys": [
+      "d",
+      "i",
+      "a",
+      "n",
+      "h",
+      "u",
+      "a"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-all-dianhua",
+    "schema": "minimal_simplifier",
+    "keys": [
+      "d",
+      "i",
+      "a",
+      "n",
+      "h",
+      "u",
+      "a"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-comment-li",
+    "schema": "minimal_simplifier_comment",
+    "keys": [
+      "l",
+      "i"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-format-li",
+    "schema": "minimal_simplifier_format",
+    "keys": [
+      "l",
+      "i"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-excluded-li",
+    "schema": "minimal_simplifier_excluded",
+    "keys": [
+      "l",
+      "i"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-option-li",
+    "schema": "minimal_simplifier_option",
+    "keys": [
+      "l",
+      "i"
+    ],
+    "options": {
+      "simp_x": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-s2t-multi-fa",
+    "schema": "minimal_simplifier_s2t",
+    "keys": [
+      "f",
+      "a"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-s2t-original-hou",
+    "schema": "minimal_simplifier_s2t",
+    "keys": [
+      "h",
+      "o",
+      "u"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-s2t-word-toufa",
+    "schema": "minimal_simplifier_s2t",
+    "keys": [
+      "t",
+      "o",
+      "u",
+      "f",
+      "a"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-inherit-on-fa",
+    "schema": "minimal_simplifier_inherit_on",
+    "keys": [
+      "f",
+      "a"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-inherit-off-fa",
+    "schema": "minimal_simplifier_inherit_off",
+    "keys": [
+      "f",
+      "a"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "script-correction-limit-four",
+    "schema": "minimal_script_correction_many",
+    "keys": [
+      "b",
+      "o"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "script-correction-normal-vi",
+    "schema": "minimal_script_correction_many",
+    "keys": [
+      "v",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switcher-page-down-cycle",
+    "schema": "minimal",
+    "keys": [
+      "F4",
+      "Page_Down"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-normalization-compat-kao",
+    "schema": "minimal_simplifier_compat",
+    "keys": [
+      "k",
+      "a",
+      "o"
+    ],
+    "options": {
+      "simplification": true
+    },
+    "reset_user": true
+  },
+  {
+    "name": "simplifier-normalization-compat-wu",
+    "schema": "minimal_simplifier_compat",
+    "keys": [
+      "w",
+      "u"
+    ],
+    "options": {
+      "simplification": true
+    },
     "reset_user": true
   }
 ]

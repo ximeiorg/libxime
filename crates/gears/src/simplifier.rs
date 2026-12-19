@@ -36,24 +36,32 @@ pub struct SimplifierConfig {
     pub comment_format: Vec<(Regex, String)>,
     pub excluded_types: Vec<String>,
     pub inherit_comment: bool,
+    pub random: bool,
 }
 
 impl SimplifierConfig {
     /// 从方案配置读取 `{option}/*`。
     pub fn from_schema(config: &config::Config, option: &str) -> Self {
+        // `tip` 是 `tips` 的等价别名；缺省 option_name 取 `simplification`。
+        let tips_value = config
+            .get_string(&format!("{option}/tips"))
+            .or_else(|| config.get_string(&format!("{option}/tip")))
+            .unwrap_or_default();
         let mut result = Self {
-            option_name: option.to_string(),
-            tips: TipsLevel::parse(
-                &config
-                    .get_string(&format!("{option}/tips"))
-                    .unwrap_or_default(),
-            ),
+            option_name: config
+                .get_string(&format!("{option}/option_name"))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "simplification".to_string()),
+            tips: TipsLevel::parse(&tips_value),
             show_in_comment: config
                 .get_bool(&format!("{option}/show_in_comment"))
                 .unwrap_or(false),
             inherit_comment: config
                 .get_bool(&format!("{option}/inherit_comment"))
                 .unwrap_or(true),
+            random: config
+                .get_bool(&format!("{option}/random"))
+                .unwrap_or(false),
             ..Self::default()
         };
         if let Some(list) = config.get_list(&format!("{option}/excluded_types")) {
@@ -88,6 +96,10 @@ impl SimplifierConfig {
 pub trait Converter {
     fn convert_word(&mut self, text: &str) -> Option<Vec<String>>;
     fn convert_text(&mut self, text: &str) -> Option<String>;
+    /// C++ `Opencc::RandomConvertText`：随机选一个转换形式；缺省退化为文本转换。
+    fn random_convert(&mut self, text: &str) -> Option<String> {
+        self.convert_text(text)
+    }
 }
 
 pub struct Simplifier<C> {
@@ -143,7 +155,7 @@ impl<C: Converter> Simplifier<C> {
             let comment = self.show_tips(&source).map_or_else(String::new, |tips| {
                 let formatted = self.format(&tips);
                 if formatted == tips {
-                    format!("「{tips}」")
+                    format!("〔{tips}〕")
                 } else {
                     formatted
                 }
@@ -167,6 +179,13 @@ impl<C: Converter> Simplifier<C> {
             return false;
         }
         let text = candidate.text().to_string();
+        if self.config.random {
+            if let Some(converted) = self.converter.random_convert(&text) {
+                self.push_back(candidate, result, &converted);
+                return true;
+            }
+            return false;
+        }
         if let Some(forms) = self.converter.convert_word(&text) {
             for form in forms {
                 if form == text {

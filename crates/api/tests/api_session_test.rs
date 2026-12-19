@@ -5789,6 +5789,146 @@ fn fluid_editor_return_commits_composition() {
 }
 
 #[test]
+fn fluid_editor_two_spaces_commit_confirmed_composition() {
+    // 参考实现 `Editor::Confirm`：`ConfirmCurrentSelection() || Commit()`。
+    // fluid 下首次空格确认候选并 forward 出空尾段；再次空格对空尾段确认失败，
+    // 应提交整个 composition（「你好」）并学习用户词，而不是把原始编码上屏。
+    // schema 与词典取自合成差分夹具 minimal_fluid，保证与 oracle 同口径。
+    let dir = std::env::temp_dir().join(format!("xime-fluid-two-space-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let schema = r#"# Rime schema
+schema:
+  schema_id: xime
+  name: 句式流编辑器方案
+  version: "1"
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [中文, 英文]
+  - name: full_shape
+    states: [半角, 全角]
+  - name: ascii_punct
+    reset: 0
+    states: [中文标点, 英文标点]
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - fluid_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - script_translator
+  filters:
+    - uniquifier
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+translator:
+  dictionary: test
+  enable_user_dict: true
+  enable_sentence: true
+menu:
+  page_size: 5
+punctuator:
+  half_shape:
+    ".": ["。", "．"]
+    ",": ["，", "、"]
+    "!": ["！"]
+    "?": ["？"]
+key_binder:
+  bindings:
+    - {when: has_menu, accept: minus, send: Page_Up}
+    - {when: has_menu, accept: equal, send: Page_Down}
+    - {when: composing, accept: Tab, send: Right}
+    - {when: composing, accept: ISO_Left_Tab, send: Left}
+recognizer:
+  patterns:
+    url: "^https?://[a-z0-9./?=&_-]+$"
+    email: "^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$"
+"#;
+    std::fs::write(dir.join("xime.schema.yaml"), schema).unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        r#"---
+name: test
+version: "1"
+sort: by_weight
+...
+你	ni	100
+好	hao	90
+你好	nihao	80
+吗	ma	70
+百	bai	50
+度	du	50
+百度	baidu	80
+死	si	60
+了	le	80
+吧	ba	70
+世	shi	60
+界	jie	60
+世界	shijie	80
+哈	ha	50
+㓎	ha	50
+㓎哈	ha ha	60
+十	shi	50
+是	shi	80
+中	zhong	50
+国	guo	50
+中国	zhongguo	80
+人	ren	70
+民	min	60
+人民	renmin	80
+我	wo	90
+爱	ai	70
+北	bei	50
+京	jing	50
+北京	beijing	70
+诺	no	80
+把	ba	80
+"#,
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    for ch in *b"nihao" {
+        assert!(api.process_key(id, u32::from(ch), 0));
+    }
+    // 首次空格：确认候选，「你好」覆盖整串，fluid 下 forward 出空尾段。
+    assert!(api.process_key(id, 0x20, 0));
+    // 再次空格：对空尾段 ConfirmCurrentSelection 失败 → Commit 整个 composition。
+    assert!(api.process_key(id, 0x20, 0));
+    assert_eq!(api.committed_text(id).as_deref(), Some("你好"));
+    let history = api.session(id).unwrap().commit_history();
+    assert_eq!(history.len(), 2, "{history:?}");
+    assert_eq!(history[0].text, "你好");
+    assert_eq!(history[0].commit_type, "phrase");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn punct_segmentor_and_translator_produce_candidates() {
     let dir = std::env::temp_dir().join(format!("xime-punct-seg-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -6124,5 +6264,48 @@ fn unhandled_keys_enter_commit_history_as_thru() {
     assert_eq!(api.commit_history(id).unwrap(), vec!["n".to_string()]);
     assert!(!api.process_key(id, 0xff0d, 0));
     assert!(api.commit_history(id).unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn speller_find_earlier_match_recurses_on_remaining_input() {
+    // FindEarlierMatch：`nih` 的前次候选是 completion「你哈」，追加 z 后无菜单；
+    // 缩到 `ni` 命中 table「你」提交，余串 `hz` 仍无菜单，但 `h` 命中「哈」，
+    // 递归再提交一次——一次按键产出两段提交，commit 文本累积为「你哈」。
+    let dir =
+        std::env::temp_dir().join(format!("xime-find-earlier-recurse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nspeller:\n  auto_select: true\ndelimiter: \" '\"\nengine:\n  processors:\n    - speller\n    - selector\n    - express_editor\n  segmentors:\n    - abc_segmentor\n    - fallback_segmentor\n  translators:\n    - table_translator\ntranslator:\n  dictionary: test\n  enable_sentence: false\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t20\n你哈\tniha\t5\n哈\th\t10\n",
+    )
+    .unwrap();
+    let api = api::XimeApi::new();
+    assert!(
+        api.deploy_schema(dir.join("xime.schema.yaml"), &dir)
+            .unwrap()
+    );
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    for &key in b"nih" {
+        assert!(api.process_key(id, u32::from(key), 0));
+    }
+    assert_eq!(api.get_context(id).unwrap().composition, "nih");
+    // 追加 z：一次按键递归提交「你」+「哈」。
+    assert!(api.process_key(id, u32::from(b'z'), 0));
+    assert_eq!(api.get_commit(id).as_deref(), Some("你哈"));
+    assert_eq!(
+        api.commit_history(id).unwrap(),
+        vec!["你".to_string(), "哈".to_string()]
+    );
+    assert_eq!(api.get_context(id).unwrap().composition, "z");
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -2,11 +2,13 @@
 
 mod commit;
 mod input;
+mod switcher;
 mod translate;
 pub(crate) mod translators;
 
 use crate::userdb::UserDbWriter;
 use crate::*;
+use engine::context::Context;
 
 pub struct Session {
     pub(super) engine: Engine,
@@ -71,6 +73,14 @@ pub struct Session {
     pub(super) enable_encoder: bool,
     pub(super) encode_commit_history: bool,
     pub(super) max_encode_phrase_length: usize,
+    /// W2.7-S：Switcher（方案选单）本体与 `user.yaml` 持久化。
+    pub(super) switcher: switcher::Switcher,
+    pub(super) user_config: crate::user_config::UserConfig,
+    /// `default.yaml` 的 `schema_list` 条目（id, 显示名，已过 `case` 门控）。
+    pub(super) switcher_schema_entries: Vec<(String, String)>,
+    /// Switcher 选中方案后由门面收尾执行的切换请求（对齐 C++
+    /// `SchemaSelection::Apply` → `Engine::ApplySchema`）。
+    pub(super) pending_switch_schema: Option<String>,
 }
 
 impl Session {
@@ -83,7 +93,28 @@ impl Session {
         &mut self.engine
     }
 
+    /// C++ `Session::context()`：`engine_->active_engine()->context()`。
+    /// Switcher 激活期间上下文切到 Switcher 自己的 Context。
+    pub fn active_context(&self) -> &Context {
+        if self.switcher.active {
+            &self.switcher.context
+        } else {
+            self.engine.context()
+        }
+    }
+
+    pub fn active_context_mut(&mut self) -> &mut Context {
+        if self.switcher.active {
+            &mut self.switcher.context
+        } else {
+            self.engine.context_mut()
+        }
+    }
+
     pub fn get_context(&mut self) -> XimeContext {
+        if self.switcher.active {
+            return self.switcher_view_context();
+        }
         let has_menu = self.engine.context().has_menu();
         let composition = self.engine.context().input().to_string();
         let mut candidates = Vec::new();
@@ -261,6 +292,14 @@ impl Session {
     }
 
     pub fn get_status(&self) -> XimeStatus {
+        if self.switcher.active {
+            // Switcher 的 Schema 即默认 Schema（`.default`）。
+            return XimeStatus {
+                is_composing: true,
+                schema_id: ".default".to_string(),
+                schema_name: ".default".to_string(),
+            };
+        }
         XimeStatus {
             is_composing: self.engine.context().is_composing(),
             schema_id: self.schema_id.clone(),

@@ -27,55 +27,61 @@ impl XimeApi {
     pub fn create_session(&mut self) -> u64 {
         self.next_session_id += 1;
         let id = self.next_session_id;
-        self.sessions.insert(
-            id,
-            Session {
-                engine: standard_engine(),
-                schema_id: String::new(),
-                schema_name: String::new(),
-                last_committed: None,
-                commit_serial: 0,
-                page_size: 5,
-                page_no: 0,
-                translators: Vec::new(),
-                dictionaries: Vec::new(),
-                simplifiers: Vec::new(),
-                reverse: None,
-                user_dict: None,
-                user_dict_enabled: true,
-                user_db_path: None,
-                user_db: None,
-                user_db_tabledb: false,
-                lua_filters: Vec::new(),
-                lua_runtimes: Vec::new(),
-                correction: None,
-                correction_taps: Vec::new(),
-                predictor: None,
-                grammar: None,
-                resources: std::sync::Arc::new(dict::translator::SharedResources::new()),
-                last_commit_type: None,
-                prediction_iteration: 0,
-                syllable_spans: Vec::new(),
-                learned_entries: Vec::new(),
-                chord_enabled: false,
-                ascii_switch_enabled: false,
-                table_translator: false,
-                t9_date: None,
-                t9_filter: false,
-                t9_display_original_preedit: false,
-                reverse_lookup_filter: None,
-                charset_filter: false,
-                single_char_filter: false,
-                uniquifier: false,
-                switch_translator: false,
-                schema_list_translator: false,
-                schema_list: Vec::new(),
-                schema_list_current: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
-                enable_encoder: false,
-                encode_commit_history: false,
-                max_encode_phrase_length: 0,
-            },
-        );
+        let mut session = Session {
+            engine: standard_engine(),
+            schema_id: String::new(),
+            schema_name: String::new(),
+            last_committed: None,
+            commit_serial: 0,
+            page_size: 5,
+            page_no: 0,
+            translators: Vec::new(),
+            dictionaries: Vec::new(),
+            simplifiers: Vec::new(),
+            reverse: None,
+            user_dict: None,
+            user_dict_enabled: true,
+            user_db_path: None,
+            user_db: None,
+            user_db_tabledb: false,
+            lua_filters: Vec::new(),
+            lua_runtimes: Vec::new(),
+            correction: None,
+            correction_taps: Vec::new(),
+            predictor: None,
+            grammar: None,
+            resources: std::sync::Arc::new(dict::translator::SharedResources::new()),
+            last_commit_type: None,
+            prediction_iteration: 0,
+            syllable_spans: Vec::new(),
+            learned_entries: Vec::new(),
+            chord_enabled: false,
+            ascii_switch_enabled: false,
+            table_translator: false,
+            t9_date: None,
+            t9_filter: false,
+            t9_display_original_preedit: false,
+            reverse_lookup_filter: None,
+            charset_filter: false,
+            single_char_filter: false,
+            uniquifier: false,
+            switch_translator: false,
+            schema_list_translator: false,
+            schema_list: Vec::new(),
+            schema_list_current: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
+            enable_encoder: false,
+            encode_commit_history: false,
+            max_encode_phrase_length: 0,
+            switcher: Default::default(),
+            user_config: Default::default(),
+            switcher_schema_entries: Vec::new(),
+            pending_switch_schema: None,
+        };
+        if let Some(dir) = self.data_dir.clone() {
+            session.bind_switcher_data_dir(&dir);
+            session.restore_saved_options();
+        }
+        self.sessions.insert(id, session);
         // session options 默认全关；`set_option` 只作用于已存在的 session。
         id
     }
@@ -210,6 +216,11 @@ impl XimeApi {
             return false;
         };
         let accepted = session.process_key(keycode, modifier);
+        // Switcher 选中方案：`SchemaSelection::Apply` → 门面执行完整切方案。
+        if let Some(target) = session.pending_switch_schema.take() {
+            self.switch_schema(session_id, &target);
+            return true;
+        }
         // `key_binder` 的 `select:` 只会登记请求，切方案要在这里做（需要 &mut self）。
         let Some(target) = session.engine.context_mut().take_pending_schema_select() else {
             return accepted;
@@ -374,7 +385,11 @@ impl XimeApi {
     }
 
     pub fn set_data_dir(&mut self, dir: impl Into<std::path::PathBuf>) {
-        self.data_dir = Some(dir.into());
+        let dir = dir.into();
+        self.data_dir = Some(dir.clone());
+        for session in self.sessions.values_mut() {
+            session.bind_switcher_data_dir(&dir);
+        }
     }
 
     pub fn lookup(&mut self, session_id: u64, input: &str) -> Vec<String> {

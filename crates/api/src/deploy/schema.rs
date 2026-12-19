@@ -8,6 +8,14 @@ use crate::deploy::artifact_path;
 
 impl XimeApi {
     pub fn switch_schema(&mut self, session_id: u64, schema_id: &str) -> bool {
+        if schema_id == ".default" {
+            let resolved = self
+                .session(session_id)
+                .and_then(|session| session.create_default_schema_id());
+            if let Some(resolved) = resolved {
+                return self.switch_schema(session_id, &resolved);
+            }
+        }
         let schema_path = self.data_dir.as_ref().and_then(|dir| {
             let plain = dir.join(format!("{schema_id}.schema.yaml"));
             if plain.is_file() {
@@ -1307,6 +1315,22 @@ impl XimeApi {
                         }
                     });
             }
+            if let Some(dir) = &data_dir {
+                session.bind_switcher_data_dir(dir);
+            }
+            // C++ `Engine::ApplySchema` 末尾 `Switcher::SetActiveSchema`：
+            // 记录上次方案与访问时间并落盘 `user.yaml`。
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs() as i64)
+                .unwrap_or(0);
+            session
+                .user_config
+                .set_string("var/previously_selected_schema", schema_id);
+            session
+                .user_config
+                .set_int(&format!("var/schema_access_time/{schema_id}"), now);
+            session.user_config.save();
             true
         })
     }
