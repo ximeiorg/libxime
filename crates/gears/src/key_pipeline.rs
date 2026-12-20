@@ -712,23 +712,40 @@ impl Processor for Navigator {
         let has_menu = context.menu().is_some();
         let vertical = context.get_option("_vertical");
         let code = key.keycode();
+        // C++ `Navigator::LoadConfig` 读 `navigator/syllable_jump_position`：
+        // `before_delimiter` 时跳转落点回退到分隔符之前（`ToSyllableEnd`）。
+        let before_delimiter = config
+            .get_string("navigator/syllable_jump_position")
+            .as_deref()
+            == Some("before_delimiter");
         if key.ctrl() {
-            // Navigator: Ctrl+Left/Right 按音节移动光标（先标记编辑）。
-            if code == XK_LEFT {
+            // Navigator: Ctrl+Left/Right 按音节跳转（`LeftBySyllable`/`RightBySyllable`）。
+            if code == XK_LEFT || code == XK_RIGHT {
+                context.begin_editing();
+                let confirmed = context.composition().get_confirmed_position();
+                let spans = context.spans();
                 let caret = context.caret_pos();
-                let target = previous_syllable_start(context, caret);
+                let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
+                let target = if code == XK_LEFT {
+                    navigator_jump_left(
+                        &spans,
+                        &delimiters,
+                        context.input(),
+                        confirmed,
+                        caret,
+                        before_delimiter,
+                    )
+                } else {
+                    navigator_jump_right(
+                        &spans,
+                        &delimiters,
+                        context.input(),
+                        confirmed,
+                        caret,
+                        before_delimiter,
+                    )
+                };
                 if target != caret {
-                    context.begin_editing();
-                    context.set_caret_pos(target);
-                    context.notify_update();
-                }
-                return ProcessResult::Accepted;
-            }
-            if code == XK_RIGHT {
-                let caret = context.caret_pos();
-                let target = next_syllable_end(context, caret);
-                if target != caret {
-                    context.begin_editing();
                     context.set_caret_pos(target);
                     context.notify_update();
                 }
@@ -770,19 +787,32 @@ impl Processor for Navigator {
                 let spans = context.spans();
                 let caret = context.caret_pos();
                 let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
-                let target = if spans.count_in(confirmed, spans.end()) > 1
-                    && spans.has_vertex(caret)
-                {
-                    if is_left {
-                        navigator_jump_left(&spans, &delimiters, context.input(), confirmed, caret)
+                let target =
+                    if spans.count_in(confirmed, spans.end()) > 1 && spans.has_vertex(caret) {
+                        if is_left {
+                            navigator_jump_left(
+                                &spans,
+                                &delimiters,
+                                context.input(),
+                                confirmed,
+                                caret,
+                                before_delimiter,
+                            )
+                        } else {
+                            navigator_jump_right(
+                                &spans,
+                                &delimiters,
+                                context.input(),
+                                confirmed,
+                                caret,
+                                before_delimiter,
+                            )
+                        }
+                    } else if is_left {
+                        caret.saturating_sub(1)
                     } else {
-                        navigator_jump_right(&spans, &delimiters, context.input(), confirmed, caret)
-                    }
-                } else if is_left {
-                    caret.saturating_sub(1)
-                } else {
-                    (caret + 1).min(context.input().len())
-                };
+                        (caret + 1).min(context.input().len())
+                    };
                 if target != caret {
                     context.set_caret_pos(target);
                     context.notify_update();
@@ -911,11 +941,12 @@ fn navigator_jump_left(
     input: &str,
     start_pos: usize,
     caret_pos: usize,
+    before_delimiter: bool,
 ) -> usize {
     let end_of_translation = spans.end();
     let end_of_input = input.len();
     let span_start_pos = skip_delimiters_backward(input, delimiters, caret_pos);
-    if span_start_pos > end_of_translation {
+    let new_pos = if span_start_pos > end_of_translation {
         end_of_translation
     } else if span_start_pos <= start_pos {
         if end_of_input > end_of_translation {
@@ -925,6 +956,11 @@ fn navigator_jump_left(
         }
     } else {
         start_pos.max(spans.previous_stop(span_start_pos))
+    };
+    if before_delimiter {
+        skip_delimiters_backward(input, delimiters, new_pos)
+    } else {
+        new_pos
     }
 }
 
@@ -935,16 +971,22 @@ fn navigator_jump_right(
     input: &str,
     start_pos: usize,
     caret_pos: usize,
+    before_delimiter: bool,
 ) -> usize {
     let end_of_translation = spans.end();
     let end_of_input = input.len();
     let span_end_pos = skip_delimiters_forward(input, delimiters, caret_pos);
-    if span_end_pos == end_of_input {
+    let new_pos = if span_end_pos == end_of_input {
         spans.next_stop(start_pos)
     } else if span_end_pos >= end_of_translation {
         end_of_input
     } else {
         spans.next_stop(span_end_pos)
+    };
+    if before_delimiter {
+        skip_delimiters_backward(input, delimiters, new_pos)
+    } else {
+        new_pos
     }
 }
 

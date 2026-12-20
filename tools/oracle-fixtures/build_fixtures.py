@@ -1334,6 +1334,15 @@ menu:
   page_size: 5
 """
         ),
+        # W2.5：`navigator/syllable_jump_position` 分隔符前/后跳转落点。
+        "minimal_nav_before": minimal_schema(
+            "minimal_nav_before", "导航分隔符前方案", "script_translator"
+        )
+        + "navigator:\n  syllable_jump_position: before_delimiter\n",
+        "minimal_nav_after": minimal_schema(
+            "minimal_nav_after", "导航分隔符后方案", "script_translator"
+        )
+        + "navigator:\n  syllable_jump_position: after_delimiter\n",
         "minimal_t9": (
             SCHEMA_PREFIX.format(id="minimal_t9", name="T9 最小状态机方案")
             + """engine:

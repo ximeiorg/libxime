@@ -2500,5 +2500,91 @@
       "a"
     ],
     "reset_user": true
+  },
+  {
+    "name": "navigator-before-delimiter-ctrl-left",
+    "schema": "minimal_nav_before",
+    "keys": [
+      "n",
+      "i",
+      "'",
+      "h",
+      "a",
+      "o",
+      "Control+Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "navigator-before-delimiter-left-arrow",
+    "schema": "minimal_nav_before",
+    "keys": [
+      "n",
+      "i",
+      "'",
+      "h",
+      "a",
+      "o",
+      "Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "navigator-before-delimiter-ctrl-left-twice",
+    "schema": "minimal_nav_before",
+    "keys": [
+      "n",
+      "i",
+      "'",
+      "h",
+      "a",
+      "o",
+      "Control+Left",
+      "Control+Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "navigator-before-delimiter-ctrl-right",
+    "schema": "minimal_nav_before",
+    "keys": [
+      "n",
+      "i",
+      "'",
+      "h",
+      "a",
+      "o",
+      "Control+Left",
+      "Control+Right"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "navigator-after-delimiter-ctrl-right",
+    "schema": "minimal_nav_after",
+    "keys": [
+      "n",
+      "i",
+      "'",
+      "h",
+      "a",
+      "o",
+      "Control+Left",
+      "Control+Right"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "navigator-before-delimiter-no-delim",
+    "schema": "minimal_nav_before",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "Control+Left"
+    ],
+    "reset_user": true
   }
 ]

@@ -6425,3 +6425,53 @@ fn speller_find_earlier_match_recurses_on_remaining_input() {
     assert_eq!(api.get_context(id).unwrap().composition, "z");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn navigator_before_delimiter_jumps_before_delimiter_and_recomposes() {
+    // `navigator/syllable_jump_position: before_delimiter`：Ctrl+Left 从
+    // `ni'hao` 末尾落到分隔符之前（2 而非默认 3），重组活动输入为 `ni`、
+    // 首候选 preedit `ni`；Ctrl+Right 走 JumpRight 回到末尾并整串重译。
+    let dir = std::env::temp_dir().join(format!("xime-nav-before-delim-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nspeller:\n  alphabet: zyxwvutsrqponmlkjihgfedcba\n  delimiter: \" '\"\nnavigator:\n  syllable_jump_position: before_delimiter\nengine:\n  processors:\n    - speller\n    - selector\n    - navigator\n    - express_editor\n  segmentors:\n    - abc_segmentor\n    - fallback_segmentor\n  translators:\n    - script_translator\n  filters:\n    - uniquifier\ntranslator:\n  dictionary: test\n  enable_user_dict: true\n  enable_sentence: true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: by_weight\n...\n你\tni\t100\n好\thao\t90\n你好\tnihao\t80\n",
+    )
+    .unwrap();
+    let api = api::XimeApi::new();
+    assert!(
+        api.deploy_schema(dir.join("xime.schema.yaml"), &dir)
+            .unwrap()
+    );
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    for &key in b"ni'hao" {
+        assert!(api.process_key(id, u32::from(key), 0));
+    }
+    assert_eq!(api.get_context(id).unwrap().caret_pos, 6);
+    assert!(api.process_key(id, 0xff51, engine::key_table::CONTROL_MASK));
+    let ctx = api.get_context(id).unwrap();
+    assert_eq!(ctx.caret_pos, 2);
+    assert_eq!(ctx.composition, "ni'hao");
+    assert_eq!(
+        ctx.candidate_preedits.first().map(String::as_str),
+        Some("ni")
+    );
+    assert!(api.process_key(id, 0xff53, engine::key_table::CONTROL_MASK));
+    let ctx = api.get_context(id).unwrap();
+    assert_eq!(ctx.caret_pos, 6);
+    assert_eq!(ctx.candidates.first().map(String::as_str), Some("你好"));
+    assert_eq!(
+        ctx.candidate_preedits.first().map(String::as_str),
+        Some("ni'hao")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -265,6 +265,49 @@ fn navigator_arrows_move_caret_in_stacked_layout() {
 }
 
 #[test]
+fn navigator_syllable_jump_position_before_delimiter() {
+    let mut context = Context::new();
+    context.set_input("ni'hao");
+    context.set_caret_pos(6);
+    context.set_syllable_spans(vec![(0, 2), (3, 6)]);
+    let mut config = Config::default();
+    config.set_string("speller/delimiter", " '");
+    let mut navigator = gears::Navigator;
+    // 默认 after_delimiter：Ctrl+Left 跳到分隔符后的音节起点 3。
+    assert_eq!(
+        navigator.process_key(
+            &KeyEvent::new(0xff51, engine::key_table::CONTROL_MASK),
+            &mut context,
+            &config
+        ),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.caret_pos(), 3);
+    // before_delimiter：落点回退到分隔符之前 2。
+    context.set_caret_pos(6);
+    config.set_string("navigator/syllable_jump_position", "before_delimiter");
+    assert_eq!(
+        navigator.process_key(
+            &KeyEvent::new(0xff51, engine::key_table::CONTROL_MASK),
+            &mut context,
+            &config
+        ),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.caret_pos(), 2);
+    // Ctrl+Right 走 JumpRight：从分隔符前越过到下一停点 6。
+    assert_eq!(
+        navigator.process_key(
+            &KeyEvent::new(0xff53, engine::key_table::CONTROL_MASK),
+            &mut context,
+            &config
+        ),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.caret_pos(), 6);
+}
+
+#[test]
 fn navigator_left_jumps_between_syllable_spans() {
     let mut context = Context::new();
     context.set_input("nihao");

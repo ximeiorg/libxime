@@ -377,6 +377,7 @@ impl ScriptTranslator {
         input: &str,
         graph: &Arc<SyllableGraph>,
         offset: usize,
+        full_code_length: usize,
     ) -> Vec<CandidatePtr> {
         let Some(result) = self.dictionary.lookup(graph, 0, None) else {
             return Vec::new();
@@ -385,8 +386,8 @@ impl ScriptTranslator {
         groups.sort_by_key(|(end, _)| std::cmp::Reverse(*end));
         // preedit 注释：按候选自身的 code 路径反推音节边界（逐音节走图）。
         let delimiter = self.delimiters.chars().next().unwrap_or(' ');
-        // 段字符数。
-        let full_code_length = input.chars().count().max(1) as f64;
+        // 段字符数（C++ `end_of_input_ - start_`，按完整上下文输入长度计）。
+        let full_code_length = full_code_length.max(1) as f64;
         let phrase_syllabifier: Arc<dyn engine::candidate::PhraseSyllabifier> =
             Arc::new(GraphSyllabifier::new(Arc::clone(graph), offset));
         let mut candidates = Vec::new();
@@ -1002,17 +1003,24 @@ pub fn retain_normal_spelling_edges(graph: &mut SyllableGraph) {
     });
 }
 
-impl Translator for ScriptTranslator {
-    fn translate(
+impl ScriptTranslator {
+    /// C++ `ScriptTranslator::Query` 把 `end_of_input_` 取为
+    /// `engine_->context()->input().length()`（完整上下文输入长度），
+    /// 而非当前活动段/截断到 caret 的输入。quality 分母、整串词预测判定
+    /// 都以此为基准。
+    fn translate_with_end_of_input(
         &mut self,
         input: &str,
         segmentation: &Segmentation,
+        end_of_input: Option<usize>,
     ) -> Option<Box<dyn Translation>> {
         let (effective_input, offset) = self.effective_input(input, segmentation)?;
         if self.table_mode {
             return self.translate_table(&effective_input, offset);
         }
         let input = effective_input.as_str();
+        let end_of_input = end_of_input.unwrap_or(offset + input.len());
+        let full_code_length = end_of_input.saturating_sub(offset).max(1);
         if !segmentation.is_empty()
             && !segmentation.segments().iter().any(|segment| {
                 segment.has_any_tag_in(&self.tags.iter().map(String::as_str).collect::<Vec<_>>())
@@ -1036,9 +1044,10 @@ impl Translator for ScriptTranslator {
         }
         let graph = std::sync::Arc::new(graph);
         // 系统词条候选。
-        let system = self.translate_script_phrases(input, &graph, offset);
+        let system = self.translate_script_phrases(input, &graph, offset, full_code_length);
         // 用户词典音节图查询：`predict_word` 整串补全预测取深度 4。
-        let predict_word = self.enable_word_completion && consumed == input.len();
+        // C++ 判定 `start_ + consumed == end_of_input_`（完整输入长度）。
+        let predict_word = self.enable_word_completion && offset + consumed == end_of_input;
         let predict_from_depth = if predict_word { 4 } else { 0 };
         let user_matches: BTreeMap<usize, Vec<UserPhraseMatch>> = if self.enable_user_dict
             && !self.user_dict_disabled_for(input)
@@ -1054,7 +1063,7 @@ impl Translator for ScriptTranslator {
         let has_reliable_phrase = system.iter().any(|candidate| {
             candidate.candidate_type() == "phrase"
                 && candidate.start() == offset
-                && candidate.end() == offset + input.len()
+                && candidate.end() == offset + consumed
         });
         let has_reliable_user_phrase =
             user_matches.iter().next_back().is_some_and(|(&end, list)| {
@@ -1124,7 +1133,7 @@ impl Translator for ScriptTranslator {
             system,
             user_matches,
             sentences,
-            input.len(),
+            full_code_length,
             self.initial_quality,
             &self.preedit_format,
             &self.comment_format,
@@ -1140,6 +1149,16 @@ impl Translator for ScriptTranslator {
             translation.append(candidate);
         }
         Some(Box::new(DistinctTranslation::new(Box::new(translation))))
+    }
+}
+
+impl Translator for ScriptTranslator {
+    fn translate(
+        &mut self,
+        input: &str,
+        segmentation: &Segmentation,
+    ) -> Option<Box<dyn Translation>> {
+        self.translate_with_end_of_input(input, segmentation, None)
     }
 
     /// C++ `ContextualWeighted`：`contextual_suggestions` 开启且有语法时，
@@ -1188,7 +1207,8 @@ impl Translator for ScriptTranslator {
             Some(String::new())
         };
         self.preceding_text = preceding.clone().unwrap_or_default();
-        let translation = self.translate(input, segmentation);
+        let translation =
+            self.translate_with_end_of_input(input, segmentation, Some(context.input().len()));
         self.preceding_text.clear();
         let translation = translation?;
         if !self.contextual_suggestions {
