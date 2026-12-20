@@ -250,23 +250,23 @@ impl AsciiComposer {
         // 不走清空/上屏那套（判据是 `!IsComposing()`，不是「输入串为空」——
         // 已确认段还在时组合同样算存在）。
         if !context.is_composing() {
-            if !ascii_mode {
-                self.is_inline_ascii = false;
-                self.cached_input.clear();
-                self.cached_raw_keys.clear();
-            }
             context.set_option("ascii_mode", ascii_mode);
             return;
         }
         self.is_inline_ascii = false;
+        context.set_inline_ascii_active(false);
         match style {
             AsciiSwitchStyle::InlineAscii => self.transit_inline_ascii(context, ascii_mode),
             AsciiSwitchStyle::CommitText => {
-                let text = context
-                    .first_menu_candidate_text()
-                    .unwrap_or_else(|| context.input().to_string());
-                context.request_commit(text, "raw");
+                // `Context::ConfirmCurrentSelection` → `OnSelect`：确认当前高亮候选
+                // 并按其真实类型提交（`_auto_commit`）/学习；`ascii_mode` 选项在
+                // select 通知之后才设置，因此挂到选择结算之后补发。
+                let index = context.highlighted_index();
                 self.raw_keys.clear();
+                if context.select_menu_candidate(index) {
+                    context.request_option_after_select("ascii_mode", ascii_mode);
+                    return;
+                }
             }
             AsciiSwitchStyle::CommitCode => {
                 let text = if self.raw_keys.is_empty() {
@@ -274,8 +274,11 @@ impl AsciiComposer {
                 } else {
                     self.raw_keys.clone()
                 };
-                // 静默口径。
+                // `ClearNonConfirmedComposition` 不通知；`CommitText` 静默上屏；
+                // `Clear` 发唯一一次 update。
+                context.clear_non_confirmed_composition();
                 context.request_commit_silent(text);
+                context.clear();
                 self.raw_keys.clear();
             }
             AsciiSwitchStyle::Clear | AsciiSwitchStyle::Set | AsciiSwitchStyle::Unset => {
@@ -290,23 +293,31 @@ impl AsciiComposer {
 
     fn transit_inline_ascii(&mut self, context: &mut Context, entering: bool) {
         if entering {
+            // C++ `TransitInlineAscii(true)`：保存快照、清未确认组合（不发通知）、
+            // `set_input(raw_keys)` 恒发一次 update。随后 `SwitchAsciiMode` 的
+            // `set_option("ascii_mode", true)` 经 `OnOptionUpdate` 刷新未确认段
+            // 再发一次 update——本实现组合延迟重组，这里显式补出该次 update。
             self.cached_input = context.input().to_string();
             self.cached_raw_keys = self.raw_keys.clone();
-            context.set_input("");
-            context.clear_menu();
+            context.clear_non_confirmed_composition();
             let raw = self.raw_keys.clone();
-            context.set_input(&raw);
+            context.set_input_forced(&raw);
+            context.notify_update();
             self.is_inline_ascii = true;
+            context.set_inline_ascii_active(true);
             return;
         }
+        // 退出临时西文（C++ 已在 `SwitchAsciiMode` 开头清 `is_inline_ascii_`）。
         if !self.cached_input.is_empty() && self.raw_keys == self.cached_raw_keys {
+            // 未修改：`set_input` 还原中文快照（恒发 update）；随后的
+            // `set_option(ascii_mode, false)` 刷新未确认段再发一次 update。
             let cached = self.cached_input.clone();
-            context.set_input(&cached);
+            context.set_input_forced(&cached);
         } else {
+            // 已修改：静默上屏当前西文并清空组合（`Clear` 发一次 update）。
             let input = context.input().to_string();
-            // 已修改的 inline ascii 静默上屏。
             context.request_commit_silent(input);
-            context.set_input("");
+            context.clear();
             self.raw_keys.clear();
         }
         self.cached_input.clear();
@@ -318,19 +329,22 @@ impl AsciiComposer {
         self.cached_input = context.input().to_string();
         self.cached_raw_keys = self.raw_keys.clone();
         self.raw_keys.push(ch);
-        context.set_input("");
-        context.clear_menu();
+        context.clear_non_confirmed_composition();
         let raw = self.raw_keys.clone();
-        context.set_input(&raw);
+        context.set_input_forced(&raw);
+        // C++ `set_option` → `OnOptionUpdate` 刷新未确认段产生的 update。
+        context.notify_update();
         context.set_option("ascii_mode", true);
         self.is_inline_ascii = true;
+        context.set_inline_ascii_active(true);
     }
 
     fn commit_and_reset(&mut self, context: &mut Context, text: String) {
         self.is_inline_ascii = false;
-        // 静默口径：随后的 `set_input("")` 只发 update。
+        context.set_inline_ascii_active(false);
+        // 静默上屏（`Engine::CommitText`）+ `Clear` 唯一一次 update。
         context.request_commit_silent(text);
-        context.set_input("");
+        context.clear();
         self.raw_keys.clear();
         self.cached_input.clear();
         self.cached_raw_keys.clear();
@@ -398,6 +412,12 @@ impl Processor for AsciiComposer {
         config: &Config,
     ) -> ProcessResult {
         self.ensure_loaded(config);
+        // `OnContextUpdate` 已退出临时西文（input 清空）时同步本地轨道标记与快照。
+        if self.is_inline_ascii && !context.inline_ascii_active() {
+            self.is_inline_ascii = false;
+            self.cached_input.clear();
+            self.cached_raw_keys.clear();
+        }
         let ch = key.keycode();
 
         // 1. 修饰键释放：500ms 内的单击切换。
@@ -625,7 +645,13 @@ impl Processor for Speller {
         // `Speller::ProcessKeyEvent` 在写入新键前处理 `max_length`/`manual`
         // 模式下的无候选清理；`auto` 在写入并尝试自动上屏后处理。
         let auto_clear = config.get_string("speller/auto_clear").unwrap_or_default();
-        if matches!(auto_clear.as_str(), "max_length" | "manual") && context.menu().is_none() {
+        // C++ `if (is_initial && AutoSelectAtMaxCodeLength(ctx)) ... else if (...)`
+        // ——本键已由最长码自动上屏时跳过前置清理。
+        let auto_selected_at_max_code = context.take_auto_selected_at_max_code();
+        if !auto_selected_at_max_code
+            && matches!(auto_clear.as_str(), "max_length" | "manual")
+            && context.menu().is_none()
+        {
             let max_code_length = config.get_int("speller/max_code_length").unwrap_or(0);
             if auto_clear == "manual"
                 || max_code_length <= 0
@@ -641,9 +667,295 @@ impl Processor for Speller {
     }
 }
 
-/// `selector`：数字/自定义选词键。
+/// `selector`：候选/翻页导航与数字选词（C++ `Selector`）。
+///
+/// 四张键表按 `文本方向 | 候选布局` 索引（水平/垂直 × 堆叠/线性）：
+/// 默认键位在构造时写入，再按 `selector`、`selector/linear`、
+/// `selector/vertical`、`selector/vertical/linear` 的 `bindings` 覆盖；
+/// 动作名见 [`SELECTOR_ACTIONS`]。键表未命中时回落数字/自定义选词键。
 #[derive(Default)]
 pub struct Selector;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectorAction {
+    PreviousCandidate,
+    NextCandidate,
+    PreviousPage,
+    NextPage,
+    Home,
+    End,
+}
+
+const SELECTOR_ACTIONS: &[(&str, Option<SelectorAction>)] = &[
+    (
+        "previous_candidate",
+        Some(SelectorAction::PreviousCandidate),
+    ),
+    ("next_candidate", Some(SelectorAction::NextCandidate)),
+    ("previous_page", Some(SelectorAction::PreviousPage)),
+    ("next_page", Some(SelectorAction::NextPage)),
+    ("home", Some(SelectorAction::Home)),
+    ("end", Some(SelectorAction::End)),
+    ("noop", None),
+];
+
+const XK_KP_HOME: u32 = 0xff95;
+const XK_KP_LEFT: u32 = 0xff96;
+const XK_KP_UP: u32 = 0xff97;
+const XK_KP_RIGHT: u32 = 0xff98;
+const XK_KP_DOWN: u32 = 0xff99;
+const XK_KP_PAGE_UP: u32 = 0xff9a;
+const XK_KP_PAGE_DOWN: u32 = 0xff9b;
+const XK_KP_END: u32 = 0xff9c;
+
+/// C++ `KeyBindingProcessor::LoadConfig`：`<section>/bindings` 为按键名到
+/// 动作名的映射；`noop` 表示解除该键绑定（从键表删除），未知动作/非法键跳过。
+fn load_key_bindings<A: Copy>(
+    config: &Config,
+    section: &str,
+    action_defs: &[(&str, Option<A>)],
+    keymap: &mut BTreeMap<KeyEvent, A>,
+) {
+    let Some(bindings) = config.get_map(&format!("{section}/bindings")) else {
+        return;
+    };
+    for (key_name, item) in bindings.iter() {
+        let Some(value) = item.as_value() else {
+            continue;
+        };
+        let action_name = value.to_string_value();
+        let Some((_, action)) = action_defs
+            .iter()
+            .find(|(name, _)| *name == action_name.as_str())
+        else {
+            continue;
+        };
+        let mut key = KeyEvent::default();
+        if !key.parse(key_name) {
+            continue;
+        }
+        match action {
+            Some(action) => {
+                keymap.insert(key, *action);
+            }
+            None => {
+                keymap.remove(&key);
+            }
+        }
+    }
+}
+
+fn schema_page_size(config: &Config) -> usize {
+    let page_size = config.get_int("menu/page_size").unwrap_or(0);
+    if page_size < 1 { 5 } else { page_size as usize }
+}
+
+fn mark_paging(context: &mut Context) {
+    if let Some(segment) = context.composition_mut().segments_mut().last_mut() {
+        segment.tags.insert("paging".to_string());
+    }
+}
+
+fn selector_linear_layout(context: &Context) -> bool {
+    context.get_option("_linear") || context.get_option("_horizontal")
+}
+
+/// 当前段是否有候选菜单：正常组合看末段段菜单；无组合段的简化状态
+///（API 注入候选、无 segmentor 方案）退回 Context 菜单镜像。
+fn selector_segment_has_menu(context: &Context) -> bool {
+    match context.composition().segments().last() {
+        Some(segment) => segment.menu.is_some(),
+        None => context.menu().is_some(),
+    }
+}
+
+fn selector_selected_index(context: &Context) -> Option<usize> {
+    match context.composition().segments().last() {
+        Some(segment) => Some(segment.selected_index),
+        None => context.menu().map(|_| context.highlighted_index()),
+    }
+}
+
+/// C++ `Selector` 四张默认键表。
+fn selector_default_keymap(selector: usize) -> BTreeMap<KeyEvent, SelectorAction> {
+    let mut map = BTreeMap::new();
+    let mut bind = |code: u32, modifier: i32, action: SelectorAction| {
+        map.insert(KeyEvent::new(code, modifier), action);
+    };
+    match selector {
+        // Horizontal | Stacked
+        0 => {
+            bind(XK_UP, 0, SelectorAction::PreviousCandidate);
+            bind(XK_KP_UP, 0, SelectorAction::PreviousCandidate);
+            bind(XK_DOWN, 0, SelectorAction::NextCandidate);
+            bind(XK_KP_DOWN, 0, SelectorAction::NextCandidate);
+            bind(XK_PAGE_UP, 0, SelectorAction::PreviousPage);
+            bind(XK_KP_PAGE_UP, 0, SelectorAction::PreviousPage);
+            bind(XK_PAGE_DOWN, 0, SelectorAction::NextPage);
+            bind(XK_KP_PAGE_DOWN, 0, SelectorAction::NextPage);
+            bind(XK_HOME, 0, SelectorAction::Home);
+            bind(XK_KP_HOME, 0, SelectorAction::Home);
+            bind(XK_END, 0, SelectorAction::End);
+            bind(XK_KP_END, 0, SelectorAction::End);
+        }
+        // Horizontal | Linear
+        2 => {
+            bind(XK_LEFT, 0, SelectorAction::PreviousCandidate);
+            bind(XK_KP_LEFT, 0, SelectorAction::PreviousCandidate);
+            bind(XK_RIGHT, 0, SelectorAction::NextCandidate);
+            bind(XK_KP_RIGHT, 0, SelectorAction::NextCandidate);
+            bind(XK_UP, 0, SelectorAction::PreviousPage);
+            bind(XK_KP_UP, 0, SelectorAction::PreviousPage);
+            bind(XK_DOWN, 0, SelectorAction::NextPage);
+            bind(XK_KP_DOWN, 0, SelectorAction::NextPage);
+            bind(XK_PAGE_UP, 0, SelectorAction::PreviousPage);
+            bind(XK_KP_PAGE_UP, 0, SelectorAction::PreviousPage);
+            bind(XK_PAGE_DOWN, 0, SelectorAction::NextPage);
+            bind(XK_KP_PAGE_DOWN, 0, SelectorAction::NextPage);
+            bind(XK_HOME, 0, SelectorAction::Home);
+            bind(XK_KP_HOME, 0, SelectorAction::Home);
+            bind(XK_END, 0, SelectorAction::End);
+            bind(XK_KP_END, 0, SelectorAction::End);
+        }
+        // Vertical | Stacked
+        1 => {
+            bind(XK_RIGHT, 0, SelectorAction::PreviousCandidate);
+            bind(XK_KP_RIGHT, 0, SelectorAction::PreviousCandidate);
+            bind(XK_LEFT, 0, SelectorAction::NextCandidate);
+            bind(XK_KP_LEFT, 0, SelectorAction::NextCandidate);
+            bind(XK_PAGE_UP, 0, SelectorAction::PreviousPage);
+            bind(XK_KP_PAGE_UP, 0, SelectorAction::PreviousPage);
+            bind(XK_PAGE_DOWN, 0, SelectorAction::NextPage);
+            bind(XK_KP_PAGE_DOWN, 0, SelectorAction::NextPage);
+            bind(XK_HOME, 0, SelectorAction::Home);
+            bind(XK_KP_HOME, 0, SelectorAction::Home);
+            bind(XK_END, 0, SelectorAction::End);
+            bind(XK_KP_END, 0, SelectorAction::End);
+        }
+        // Vertical | Linear
+        _ => {
+            bind(XK_UP, 0, SelectorAction::PreviousCandidate);
+            bind(XK_KP_UP, 0, SelectorAction::PreviousCandidate);
+            bind(XK_DOWN, 0, SelectorAction::NextCandidate);
+            bind(XK_KP_DOWN, 0, SelectorAction::NextCandidate);
+            bind(XK_RIGHT, 0, SelectorAction::PreviousPage);
+            bind(XK_KP_RIGHT, 0, SelectorAction::PreviousPage);
+            bind(XK_LEFT, 0, SelectorAction::NextPage);
+            bind(XK_KP_LEFT, 0, SelectorAction::NextPage);
+            bind(XK_PAGE_UP, 0, SelectorAction::PreviousPage);
+            bind(XK_KP_PAGE_UP, 0, SelectorAction::PreviousPage);
+            bind(XK_PAGE_DOWN, 0, SelectorAction::NextPage);
+            bind(XK_KP_PAGE_DOWN, 0, SelectorAction::NextPage);
+            bind(XK_HOME, 0, SelectorAction::Home);
+            bind(XK_KP_HOME, 0, SelectorAction::Home);
+            bind(XK_END, 0, SelectorAction::End);
+            bind(XK_KP_END, 0, SelectorAction::End);
+        }
+    }
+    map
+}
+
+fn selector_action(action: SelectorAction, context: &mut Context, config: &Config) -> bool {
+    let linear = selector_linear_layout(context);
+    match action {
+        SelectorAction::PreviousCandidate => {
+            if linear && context.caret_pos() < context.input().len() {
+                return false;
+            }
+            let Some(selected_index) = selector_selected_index(context) else {
+                return false;
+            };
+            if selected_index == 0 {
+                return !linear;
+            }
+            context.highlight(selected_index - 1);
+            mark_paging(context);
+            true
+        }
+        SelectorAction::NextCandidate => {
+            if linear && context.caret_pos() < context.input().len() {
+                return false;
+            }
+            if !selector_segment_has_menu(context) {
+                return false;
+            }
+            let Some(selected_index) = selector_selected_index(context) else {
+                return false;
+            };
+            let index = selected_index + 1;
+            let count = context.prepare_menu(index + 1);
+            if count <= index {
+                return true;
+            }
+            context.highlight(index);
+            mark_paging(context);
+            true
+        }
+        SelectorAction::PreviousPage => {
+            let page_size = schema_page_size(config);
+            let Some(selected_index) = selector_selected_index(context) else {
+                return false;
+            };
+            let index = selected_index.saturating_sub(page_size);
+            context.highlight(index);
+            mark_paging(context);
+            true
+        }
+        SelectorAction::NextPage => {
+            if !selector_segment_has_menu(context) {
+                return false;
+            }
+            let Some(selected_index) = selector_selected_index(context) else {
+                return false;
+            };
+            let page_size = schema_page_size(config);
+            let mut index = selected_index + page_size;
+            let page_start = (index / page_size) * page_size;
+            let count = context.prepare_menu(page_start + page_size);
+            if count <= page_start {
+                let page_down_cycle = config.get_bool("menu/page_down_cycle").unwrap_or(false);
+                if page_down_cycle {
+                    index = 0;
+                } else {
+                    return true;
+                }
+            } else if index >= count {
+                index = count - 1;
+            }
+            context.highlight(index);
+            mark_paging(context);
+            true
+        }
+        SelectorAction::Home => {
+            let Some(selected_index) = selector_selected_index(context) else {
+                return false;
+            };
+            if selected_index > 0 {
+                context.highlight(0);
+                return true;
+            }
+            false
+        }
+        SelectorAction::End => {
+            if context.caret_pos() < context.input().len() {
+                return false;
+            }
+            selector_action(SelectorAction::Home, context, config)
+        }
+    }
+}
+
+fn selector_select_candidate_at(context: &mut Context, index: usize, config: &Config) {
+    let Some(selected_index) = selector_selected_index(context) else {
+        return;
+    };
+    let page_size = schema_page_size(config);
+    if index >= page_size {
+        return;
+    }
+    let page_start = (selected_index / page_size) * page_size;
+    let _ = context.select_menu_candidate(page_start + index);
+}
 
 impl Processor for Selector {
     fn process_key(
@@ -655,46 +967,371 @@ impl Processor for Selector {
         if key.release() || key.alt() || key.super_key() {
             return ProcessResult::Noop;
         }
-        // 当前段没有候选菜单、或当前段是 `raw` 时都不算选词键，
-        // 交给后面的处理器（否则数字键会被无声吞掉）。
-        if context.menu().is_none()
-            || context
-                .composition()
-                .back()
-                .is_some_and(|segment| segment.has_tag("raw"))
+        if !selector_segment_has_menu(context) {
+            return ProcessResult::Noop;
+        }
+        if context
+            .composition()
+            .segments()
+            .last()
+            .is_some_and(|segment| segment.has_tag("raw"))
         {
             return ProcessResult::Noop;
         }
-        let keycode = key.keycode();
-        let ch = char::from_u32(keycode);
+        let vertical = context.get_option("_vertical");
+        let linear = selector_linear_layout(context);
+        let selector = (if vertical { 1 } else { 0 }) | (if linear { 2 } else { 0 });
+        let mut keymap = selector_default_keymap(selector);
+        let section = match selector {
+            0 => "selector",
+            2 => "selector/linear",
+            1 => "selector/vertical",
+            _ => "selector/vertical/linear",
+        };
+        load_key_bindings(config, section, SELECTOR_ACTIONS, &mut keymap);
+        if let Some(action) = keymap.get(key).copied()
+            && selector_action(action, context, config)
+        {
+            return ProcessResult::Accepted;
+        }
+        // C++ `KeyBindingProcessor::ProcessKeyEvent` 的 ctrl/alt 提前返回只是
+        // 不再尝试 Shift 回退；返回 kNoop 后仍继续数字选词分支。
+        let ch = key.keycode();
         let select_keys = config
             .get_string("menu/alternative_select_keys")
             .unwrap_or_default();
-        let index = if !select_keys.is_empty() && !key.ctrl() {
-            ch.and_then(|ch| select_keys.chars().position(|candidate| candidate == ch))
+        let index = if !select_keys.is_empty() && !key.ctrl() && (0x20..0x7f).contains(&ch) {
+            char::from_u32(ch).and_then(|ch| select_keys.chars().position(|c| c == ch))
+        } else if (0x30..=0x39).contains(&ch) {
+            Some(((ch - 0x30) + 9) as usize % 10)
+        } else if (0xffb0..=0xffb9).contains(&ch) {
+            Some(((ch - 0xffb0) + 9) as usize % 10)
         } else {
-            match keycode {
-                0x31..=0x39 => Some((keycode - 0x31) as usize),
-                0x30 => Some(9),
-                0xffb1..=0xffb9 => Some((keycode - 0xffb1) as usize),
-                0xffb0 => Some(9),
-                _ => None,
-            }
+            None
         };
-        let Some(index) = index else {
-            return ProcessResult::Noop;
-        };
-        // `Selector::SelectCandidateAt` 按当前页起点偏移；越界也消费按键。
-        let index = context.page_start() + index;
-        let _ = context.select_menu_candidate(index);
-        ProcessResult::Accepted
+        if let Some(index) = index {
+            selector_select_candidate_at(context, index, config);
+            return ProcessResult::Accepted;
+        }
+        ProcessResult::Noop
     }
 }
 
-/// `navigator`：光标导航（Rewind/Forward 按切分点跳转或逐字符移动）、翻页；
-/// linear 布局下另接管 Selector 的 Left/Right 候选高亮。
+/// `navigator`：光标导航（按切分点/音节跳转、逐字符移动、Home/End）。
+///
+/// 键表按文本方向分两张（`navigator`、`navigator/vertical` 的 `bindings`），
+/// 动作名见 [`NAVIGATOR_ACTIONS`]；`Shift` 通过 `ShiftAsControl`/`IgnoreShift`
+/// 回退匹配（`FallbackOptions::All`）。spans 缓存跨按键保留，`OnSelect`
+/// 效果（`select_serial` 变化）时清空。
 #[derive(Default)]
-pub struct Navigator;
+pub struct Navigator {
+    input: String,
+    spans: Spans,
+    select_serial: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NavigatorAction {
+    Rewind,
+    Forward,
+    LeftByChar,
+    RightByChar,
+    LeftBySyllable,
+    RightBySyllable,
+    LeftByCharNoLoop,
+    RightByCharNoLoop,
+    LeftBySyllableNoLoop,
+    RightBySyllableNoLoop,
+    Home,
+    End,
+}
+
+const NAVIGATOR_ACTIONS: &[(&str, Option<NavigatorAction>)] = &[
+    ("rewind", Some(NavigatorAction::Rewind)),
+    ("forward", Some(NavigatorAction::Forward)),
+    ("left_by_char", Some(NavigatorAction::LeftByChar)),
+    ("right_by_char", Some(NavigatorAction::RightByChar)),
+    ("left_by_syllable", Some(NavigatorAction::LeftBySyllable)),
+    ("right_by_syllable", Some(NavigatorAction::RightBySyllable)),
+    (
+        "left_by_char_no_loop",
+        Some(NavigatorAction::LeftByCharNoLoop),
+    ),
+    (
+        "right_by_char_no_loop",
+        Some(NavigatorAction::RightByCharNoLoop),
+    ),
+    (
+        "left_by_syllable_no_loop",
+        Some(NavigatorAction::LeftBySyllableNoLoop),
+    ),
+    (
+        "right_by_syllable_no_loop",
+        Some(NavigatorAction::RightBySyllableNoLoop),
+    ),
+    ("home", Some(NavigatorAction::Home)),
+    ("end", Some(NavigatorAction::End)),
+    ("noop", None),
+];
+
+fn navigator_default_keymap(orientation: usize) -> BTreeMap<KeyEvent, NavigatorAction> {
+    use engine::key_table::CONTROL_MASK;
+    let mut map = BTreeMap::new();
+    let mut bind = |code: u32, modifier: i32, action: NavigatorAction| {
+        map.insert(KeyEvent::new(code, modifier), action);
+    };
+    match orientation {
+        // Horizontal
+        0 => {
+            bind(XK_LEFT, 0, NavigatorAction::Rewind);
+            bind(XK_LEFT, CONTROL_MASK, NavigatorAction::LeftBySyllable);
+            bind(XK_KP_LEFT, 0, NavigatorAction::LeftByChar);
+            bind(XK_RIGHT, 0, NavigatorAction::Forward);
+            bind(XK_RIGHT, CONTROL_MASK, NavigatorAction::RightBySyllable);
+            bind(XK_KP_RIGHT, 0, NavigatorAction::RightByChar);
+        }
+        // Vertical
+        _ => {
+            bind(XK_UP, 0, NavigatorAction::Rewind);
+            bind(XK_UP, CONTROL_MASK, NavigatorAction::LeftBySyllable);
+            bind(XK_KP_UP, 0, NavigatorAction::LeftByChar);
+            bind(XK_DOWN, 0, NavigatorAction::Forward);
+            bind(XK_DOWN, CONTROL_MASK, NavigatorAction::RightBySyllable);
+            bind(XK_KP_DOWN, 0, NavigatorAction::RightByChar);
+        }
+    }
+    bind(XK_HOME, 0, NavigatorAction::Home);
+    bind(XK_KP_HOME, 0, NavigatorAction::Home);
+    bind(XK_END, 0, NavigatorAction::End);
+    bind(XK_KP_END, 0, NavigatorAction::End);
+    map
+}
+
+fn navigator_before_delimiter(config: &Config) -> bool {
+    config
+        .get_string("navigator/syllable_jump_position")
+        .as_deref()
+        == Some("before_delimiter")
+}
+
+fn navigator_set_caret(context: &mut Context, pos: usize) {
+    context.set_caret_pos(pos);
+    context.notify_update();
+}
+
+impl Navigator {
+    /// C++ `Navigator::BeginMove`：标记编辑并维护 spans 缓存；`select_serial`
+    /// 变化等价于 C++ `OnSelect` 清空 spans。
+    fn begin_move(&mut self, context: &mut Context) {
+        context.begin_editing();
+        let select_serial = context.select_serial();
+        if select_serial != self.select_serial {
+            self.select_serial = select_serial;
+            self.spans.clear();
+        }
+        let input = context.input().to_string();
+        if self.input != input || context.caret_pos() > self.spans.end() {
+            self.input = input;
+            self.spans.clear();
+            for segment in context.composition().segments() {
+                if let Some(candidate) = segment.get_selected_candidate()
+                    && let Some(spans) = engine::candidate::phrase_spans(Some(&candidate))
+                {
+                    self.spans.add_spans(&spans);
+                }
+                self.spans.add_span(segment.start, segment.end);
+            }
+        }
+    }
+
+    fn jump_left(
+        &mut self,
+        context: &mut Context,
+        config: &Config,
+        start_pos: usize,
+        loop_: bool,
+    ) -> bool {
+        let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
+        let input = context.input().to_string();
+        let caret_pos = context.caret_pos();
+        let end_of_translation = self.spans.end();
+        let end_of_input = input.len();
+        let span_start_pos = skip_delimiters_backward(&input, &delimiters, caret_pos);
+        let mut new_pos = if span_start_pos > end_of_translation {
+            end_of_translation
+        } else if loop_ && span_start_pos <= start_pos {
+            if end_of_input > end_of_translation {
+                end_of_input
+            } else {
+                start_pos.max(self.spans.previous_stop(end_of_input))
+            }
+        } else {
+            start_pos.max(self.spans.previous_stop(span_start_pos))
+        };
+        if navigator_before_delimiter(config) {
+            new_pos = skip_delimiters_backward(&input, &delimiters, new_pos);
+        }
+        if new_pos != caret_pos {
+            navigator_set_caret(context, new_pos);
+            return true;
+        }
+        false
+    }
+
+    fn jump_right(
+        &mut self,
+        context: &mut Context,
+        config: &Config,
+        start_pos: usize,
+        loop_: bool,
+    ) -> bool {
+        let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
+        let input = context.input().to_string();
+        let caret_pos = context.caret_pos();
+        let end_of_translation = self.spans.end();
+        let end_of_input = input.len();
+        let span_end_pos = skip_delimiters_forward(&input, &delimiters, caret_pos);
+        let mut new_pos = if loop_ && span_end_pos == end_of_input {
+            self.spans.next_stop(start_pos)
+        } else if span_end_pos >= end_of_translation {
+            end_of_input
+        } else {
+            self.spans.next_stop(span_end_pos)
+        };
+        if navigator_before_delimiter(config) {
+            new_pos = skip_delimiters_backward(&input, &delimiters, new_pos);
+        }
+        if new_pos != caret_pos {
+            navigator_set_caret(context, new_pos);
+            return true;
+        }
+        false
+    }
+
+    fn move_left(&mut self, context: &mut Context) -> bool {
+        let caret_pos = context.caret_pos();
+        if caret_pos == 0 {
+            return false;
+        }
+        navigator_set_caret(context, caret_pos - 1);
+        true
+    }
+
+    fn move_right(&mut self, context: &mut Context) -> bool {
+        let caret_pos = context.caret_pos();
+        if caret_pos >= context.input().len() {
+            return false;
+        }
+        navigator_set_caret(context, caret_pos + 1);
+        true
+    }
+
+    fn go_home(&mut self, context: &mut Context) -> bool {
+        let caret_pos = context.caret_pos();
+        let confirmed_pos = {
+            let composition = context.composition();
+            let mut confirmed_pos = caret_pos;
+            if !composition.segments().is_empty() {
+                for segment in composition.segments().iter().rev() {
+                    if segment.status >= engine::segmentation::SegmentStatus::Selected {
+                        break;
+                    }
+                    confirmed_pos = segment.start;
+                }
+            }
+            confirmed_pos
+        };
+        if confirmed_pos < caret_pos {
+            navigator_set_caret(context, confirmed_pos);
+            return true;
+        }
+        if caret_pos != 0 {
+            navigator_set_caret(context, 0);
+            return true;
+        }
+        false
+    }
+
+    fn go_to_end(&mut self, context: &mut Context) -> bool {
+        let end_pos = context.input().len();
+        if context.caret_pos() != end_pos {
+            navigator_set_caret(context, end_pos);
+            return true;
+        }
+        false
+    }
+
+    fn dispatch(
+        &mut self,
+        action: NavigatorAction,
+        context: &mut Context,
+        config: &Config,
+    ) -> bool {
+        self.begin_move(context);
+        match action {
+            NavigatorAction::Rewind => {
+                let confirmed_pos = context.composition().get_confirmed_position();
+                let caret_pos = context.caret_pos();
+                if self.spans.count_in(confirmed_pos, self.spans.end()) > 1
+                    && self.spans.has_vertex(caret_pos)
+                {
+                    self.jump_left(context, config, confirmed_pos, true);
+                } else {
+                    self.move_left(context);
+                }
+            }
+            NavigatorAction::Forward => {
+                let confirmed_pos = context.composition().get_confirmed_position();
+                let caret_pos = context.caret_pos();
+                if self.spans.count_in(confirmed_pos, self.spans.end()) > 1
+                    && self.spans.has_vertex(caret_pos)
+                {
+                    self.jump_right(context, config, confirmed_pos, true);
+                } else {
+                    self.move_right(context);
+                }
+            }
+            NavigatorAction::LeftByChar => {
+                if !self.move_left(context) {
+                    self.go_to_end(context);
+                }
+            }
+            NavigatorAction::RightByChar => {
+                if !self.move_right(context) {
+                    self.go_home(context);
+                }
+            }
+            NavigatorAction::LeftBySyllable => {
+                let confirmed_pos = context.composition().get_confirmed_position();
+                self.jump_left(context, config, confirmed_pos, true);
+            }
+            NavigatorAction::RightBySyllable => {
+                let confirmed_pos = context.composition().get_confirmed_position();
+                self.jump_right(context, config, confirmed_pos, true);
+            }
+            NavigatorAction::LeftByCharNoLoop => {
+                self.move_left(context);
+            }
+            NavigatorAction::RightByCharNoLoop => {
+                self.move_right(context);
+            }
+            NavigatorAction::LeftBySyllableNoLoop => {
+                let confirmed_pos = context.composition().get_confirmed_position();
+                self.jump_left(context, config, confirmed_pos, false);
+            }
+            NavigatorAction::RightBySyllableNoLoop => {
+                self.jump_right(context, config, 0, false);
+            }
+            NavigatorAction::Home => {
+                self.go_home(context);
+            }
+            NavigatorAction::End => {
+                self.go_to_end(context);
+            }
+        }
+        true
+    }
+}
 
 impl Processor for Navigator {
     fn process_key(
@@ -703,291 +1340,68 @@ impl Processor for Navigator {
         context: &mut Context,
         config: &Config,
     ) -> ProcessResult {
-        if key.release() || key.alt() || key.super_key() {
+        if key.release() {
             return ProcessResult::Noop;
         }
-        if context.input().is_empty() && context.menu().is_none() {
+        if !context.is_composing() {
             return ProcessResult::Noop;
         }
-        let has_menu = context.menu().is_some();
         let vertical = context.get_option("_vertical");
-        let code = key.keycode();
-        // C++ `Navigator::LoadConfig` 读 `navigator/syllable_jump_position`：
-        // `before_delimiter` 时跳转落点回退到分隔符之前（`ToSyllableEnd`）。
-        let before_delimiter = config
-            .get_string("navigator/syllable_jump_position")
-            .as_deref()
-            == Some("before_delimiter");
-        if key.ctrl() {
-            // Navigator: Ctrl+Left/Right 按音节跳转（`LeftBySyllable`/`RightBySyllable`）。
-            if code == XK_LEFT || code == XK_RIGHT {
-                context.begin_editing();
-                let confirmed = context.composition().get_confirmed_position();
-                let spans = context.spans();
-                let caret = context.caret_pos();
-                let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
-                let target = if code == XK_LEFT {
-                    navigator_jump_left(
-                        &spans,
-                        &delimiters,
-                        context.input(),
-                        confirmed,
-                        caret,
-                        before_delimiter,
-                    )
-                } else {
-                    navigator_jump_right(
-                        &spans,
-                        &delimiters,
-                        context.input(),
-                        confirmed,
-                        caret,
-                        before_delimiter,
-                    )
-                };
-                if target != caret {
-                    context.set_caret_pos(target);
-                    context.notify_update();
-                }
+        let orientation = if vertical { 1 } else { 0 };
+        let mut keymap = navigator_default_keymap(orientation);
+        let section = if vertical {
+            "navigator/vertical"
+        } else {
+            "navigator"
+        };
+        load_key_bindings(config, section, NAVIGATOR_ACTIONS, &mut keymap);
+        if let Some(action) = keymap.get(key).copied()
+            && self.dispatch(action, context, config)
+        {
+            return ProcessResult::Accepted;
+        }
+        // `FallbackOptions::All`：ctrl/alt 不再回退；Shift 先当 Control 再忽略。
+        if key.ctrl() || key.alt() {
+            return ProcessResult::Noop;
+        }
+        if key.shift() {
+            use engine::key_table::{CONTROL_MASK, SHIFT_MASK};
+            let shift_as_control =
+                KeyEvent::new(key.keycode(), (key.modifier() & !SHIFT_MASK) | CONTROL_MASK);
+            if let Some(action) = keymap.get(&shift_as_control).copied()
+                && self.dispatch(action, context, config)
+            {
+                return ProcessResult::Accepted;
+            }
+            let ignore_shift = KeyEvent::new(key.keycode(), key.modifier() & !SHIFT_MASK);
+            if let Some(action) = keymap.get(&ignore_shift).copied()
+                && self.dispatch(action, context, config)
+            {
                 return ProcessResult::Accepted;
             }
         }
-        match code {
-            XK_PAGE_UP | XK_PAGE_DOWN if has_menu => {
-                context.request_page(if code == XK_PAGE_UP { -1 } else { 1 });
-                ProcessResult::Accepted
-            }
-            XK_UP | XK_DOWN if vertical && has_menu => {
-                let current = context.highlighted_index();
-                let next = if code == XK_UP {
-                    current.saturating_sub(1)
-                } else {
-                    current.saturating_add(1)
-                };
-                context.highlight(next);
-                ProcessResult::Accepted
-            }
-            XK_LEFT | XK_RIGHT if !vertical => {
-                let is_left = code == XK_LEFT;
-                // C++ Selector 键位：stacked 不绑 Left/Right，直达 Navigator；
-                // linear 绑定 Prev/NextCandidate，仅 caret 在输入末尾且非边界
-                // 时高亮，否则交还 Navigator 移光标。
-                let linear = context.get_option("_linear") || context.get_option("_horizontal");
-                if linear
-                    && has_menu
-                    && context.caret_pos() >= context.input().len()
-                    && selector_arrow_highlight(context, is_left)
-                {
-                    return ProcessResult::Accepted;
-                }
-                // C++ `Navigator::Rewind`/`Forward`：多段时按 spans 跳转，
-                // 否则逐字符移动；恒消费按键，光标移动触发 update 重组。
-                context.begin_editing();
-                let confirmed = context.composition().get_confirmed_position();
-                let spans = context.spans();
-                let caret = context.caret_pos();
-                let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
-                let target =
-                    if spans.count_in(confirmed, spans.end()) > 1 && spans.has_vertex(caret) {
-                        if is_left {
-                            navigator_jump_left(
-                                &spans,
-                                &delimiters,
-                                context.input(),
-                                confirmed,
-                                caret,
-                                before_delimiter,
-                            )
-                        } else {
-                            navigator_jump_right(
-                                &spans,
-                                &delimiters,
-                                context.input(),
-                                confirmed,
-                                caret,
-                                before_delimiter,
-                            )
-                        }
-                    } else if is_left {
-                        caret.saturating_sub(1)
-                    } else {
-                        (caret + 1).min(context.input().len())
-                    };
-                if target != caret {
-                    context.set_caret_pos(target);
-                    context.notify_update();
-                }
-                ProcessResult::Accepted
-            }
-            XK_HOME | 0xff95 => {
-                context.begin_editing();
-                context.set_caret_pos(0);
-                context.notify_update();
-                ProcessResult::Accepted
-            }
-            XK_END | 0xff9c => {
-                context.begin_editing();
-                let end = context.input().len();
-                context.set_caret_pos(end);
-                context.notify_update();
-                ProcessResult::Accepted
-            }
-            0xff96 | 0xff97 => {
-                let caret = context.caret_pos();
-                if let Some(previous) = context
-                    .input()
-                    .get(..caret)
-                    .and_then(|prefix| prefix.char_indices().next_back())
-                    .map(|(index, _)| index)
-                {
-                    context.begin_editing();
-                    context.clear_menu();
-                    context.set_caret_pos(previous);
-                    context.notify_update();
-                } else if caret == 0 && !context.input().is_empty() {
-                    let end = context.input().len();
-                    context.begin_editing();
-                    context.set_caret_pos(end);
-                    context.notify_update();
-                }
-                ProcessResult::Accepted
-            }
-            0xff98 | 0xff99 => {
-                let caret = context.caret_pos();
-                if let Some(next) = context
-                    .input()
-                    .get(caret..)
-                    .and_then(|tail| tail.chars().next())
-                    .map(|ch| caret + ch.len_utf8())
-                {
-                    context.begin_editing();
-                    context.clear_menu();
-                    context.set_caret_pos(next);
-                    context.notify_update();
-                } else if caret > 0 {
-                    context.begin_editing();
-                    context.set_caret_pos(0);
-                    context.notify_update();
-                }
-                ProcessResult::Accepted
-            }
-            _ => ProcessResult::Noop,
-        }
+        ProcessResult::Noop
     }
 }
 
-fn previous_syllable_start(context: &Context, caret: usize) -> usize {
-    let spans = context.spans();
-    if spans.is_empty() {
-        0
-    } else {
-        spans.previous_stop(caret)
-    }
-}
-
-fn next_syllable_end(context: &Context, caret: usize) -> usize {
-    let spans = context.spans();
-    if spans.is_empty() {
-        context.input().len()
-    } else {
-        spans.next_stop(caret)
-    }
-}
-
-/// C++ `Selector::PreviousCandidate`/`NextCandidate` 的 linear 键位分支：
-/// 高亮移动并打 `paging` 标签；Next 越过菜单末尾时 C++ `Prepare` 吞键不动
-/// 返回 true，Prev 在首候选时返回 false 交还 Navigator。
-fn selector_arrow_highlight(context: &mut Context, is_left: bool) -> bool {
-    let index = context.highlighted_index();
-    if is_left {
-        if index == 0 {
-            return false;
-        }
-        context.highlight(index - 1);
-    } else {
-        let count = context.menu().map_or(0, |menu| menu.candidate_count());
-        if index + 1 >= count {
-            return true;
-        }
-        context.highlight(index + 1);
-    }
-    if let Some(segment) = context.composition_mut().segments_mut().last_mut() {
-        segment.tags.insert("paging".to_string());
-    }
-    true
-}
-
-/// C++ `Navigator::SkipDelimiterBackward`/`SkipDelimiterForward`。
+/// C++ `Navigator::SkipDelimiterBackward`：按字节向左跳过分隔符。
 fn skip_delimiters_backward(input: &str, delimiters: &str, mut pos: usize) -> usize {
-    while pos > 0 && delimiters.contains(input.as_bytes()[pos - 1] as char) {
+    let bytes = input.as_bytes();
+    let delimiters = delimiters.as_bytes();
+    while pos > 0 && delimiters.contains(&bytes[pos - 1]) {
         pos -= 1;
     }
     pos
 }
 
+/// C++ `Navigator::SkipDelimiterForward`：按字节向右跳过分隔符（不越过末字节）。
 fn skip_delimiters_forward(input: &str, delimiters: &str, mut pos: usize) -> usize {
-    while pos + 1 < input.len() && delimiters.contains(input.as_bytes()[pos] as char) {
+    let bytes = input.as_bytes();
+    let delimiters = delimiters.as_bytes();
+    while !bytes.is_empty() && pos + 1 < bytes.len() && delimiters.contains(&bytes[pos]) {
         pos += 1;
     }
     pos
-}
-
-/// C++ `Navigator::JumpLeft`（Rewind 分支，loop=true）：跳到前一个切分点；
-/// caret 已越过翻译末尾时跳到翻译末尾；已在首切分点则迴转到输入结尾
-/// （未翻译完）或自结尾向前找。
-fn navigator_jump_left(
-    spans: &Spans,
-    delimiters: &str,
-    input: &str,
-    start_pos: usize,
-    caret_pos: usize,
-    before_delimiter: bool,
-) -> usize {
-    let end_of_translation = spans.end();
-    let end_of_input = input.len();
-    let span_start_pos = skip_delimiters_backward(input, delimiters, caret_pos);
-    let new_pos = if span_start_pos > end_of_translation {
-        end_of_translation
-    } else if span_start_pos <= start_pos {
-        if end_of_input > end_of_translation {
-            end_of_input
-        } else {
-            start_pos.max(spans.previous_stop(end_of_input))
-        }
-    } else {
-        start_pos.max(spans.previous_stop(span_start_pos))
-    };
-    if before_delimiter {
-        skip_delimiters_backward(input, delimiters, new_pos)
-    } else {
-        new_pos
-    }
-}
-
-/// C++ `Navigator::JumpRight`（Forward 分支，loop=true）。
-fn navigator_jump_right(
-    spans: &Spans,
-    delimiters: &str,
-    input: &str,
-    start_pos: usize,
-    caret_pos: usize,
-    before_delimiter: bool,
-) -> usize {
-    let end_of_translation = spans.end();
-    let end_of_input = input.len();
-    let span_end_pos = skip_delimiters_forward(input, delimiters, caret_pos);
-    let new_pos = if span_end_pos == end_of_input {
-        spans.next_stop(start_pos)
-    } else if span_end_pos >= end_of_translation {
-        end_of_input
-    } else {
-        spans.next_stop(span_end_pos)
-    };
-    if before_delimiter {
-        skip_delimiters_backward(input, delimiters, new_pos)
-    } else {
-        new_pos
-    }
 }
 
 /// 当前选中候选是真实 Phrase 时，
@@ -1259,6 +1673,18 @@ impl ExpressEditor {
                         return ProcessResult::Accepted;
                     }
                 }
+                // 参考实现 `Editor::CommitComposition`：确认失败或确认后无菜单
+                // 时走 `Context::Commit()`，提交已确认段而非把整串编码当 raw。
+                // fluid 下首次空格已确认候选并 forward 出空尾段，此时菜单为空；
+                // 若直接 raw 上屏会丢掉已确认段与学习（如 b,n,i,space,Return
+                // 的「把你」sentence 候选）。express_editor 的 Return 绑定是
+                // CommitRawInput，不受此分支影响。
+                if context.composition().back().is_some_and(|segment| {
+                    segment.end == segment.start && segment.get_selected_candidate().is_none()
+                }) {
+                    context.request_commit_composition();
+                    return ProcessResult::Accepted;
+                }
                 if context.input().is_empty() {
                     return ProcessResult::Noop;
                 }
@@ -1378,69 +1804,6 @@ impl Processor for ExpressEditor {
             return self.run_action(action, context);
         }
 
-        let caret = context.caret_pos();
-        let result = match key.keycode() {
-            XK_LEFT => {
-                if key.ctrl() {
-                    let start = previous_syllable_start(context, caret);
-                    if start == caret {
-                        return ProcessResult::Noop;
-                    }
-                    context.set_caret_pos(start);
-                    context.notify_update();
-                    return ProcessResult::Accepted;
-                }
-                let Some(previous) = context
-                    .input()
-                    .get(..caret)
-                    .and_then(|prefix| prefix.char_indices().next_back())
-                    .map(|(index, _)| index)
-                else {
-                    return ProcessResult::Noop;
-                };
-                context.set_caret_pos(previous);
-                ProcessResult::Accepted
-            }
-            XK_RIGHT => {
-                if key.ctrl() {
-                    let end = next_syllable_end(context, caret);
-                    if end == caret {
-                        return ProcessResult::Noop;
-                    }
-                    context.set_caret_pos(end);
-                    context.notify_update();
-                    return ProcessResult::Accepted;
-                }
-                let Some(next) = context
-                    .input()
-                    .get(caret..)
-                    .and_then(|suffix| suffix.chars().next())
-                    .map(|ch| caret + ch.len_utf8())
-                else {
-                    return ProcessResult::Noop;
-                };
-                context.set_caret_pos(next);
-                ProcessResult::Accepted
-            }
-            XK_HOME => {
-                if key.ctrl() {
-                    return ProcessResult::Noop;
-                }
-                context.set_caret_pos(0);
-                ProcessResult::Accepted
-            }
-            XK_END => {
-                if key.ctrl() {
-                    return ProcessResult::Noop;
-                }
-                context.set_caret_pos(context.input().len());
-                ProcessResult::Accepted
-            }
-            _ => ProcessResult::Noop,
-        };
-        if result != ProcessResult::Noop {
-            return result;
-        }
         let code = key.keycode();
         if !key.ctrl() && !key.alt() && !key.super_key() && (0x21..0x7f).contains(&code) {
             match self.char_handler {
@@ -1517,12 +1880,18 @@ impl Segmentor for PunctSegmentorWithConfig {
             return true;
         }
         let mut segment = Segment::new(start, start + 1);
-        let tag =
-            if start == 0 && self.digit_separators.contains(ch) && is_after_digit_number(context) {
-                "punct_number"
-            } else {
-                "punct"
-            };
+        let digit_number =
+            start == 0 && self.digit_separators.contains(ch) && is_after_digit_number(context);
+        if digit_number && input.as_bytes().get(start + 1) == Some(&b' ') {
+            // C++ `PunctSegmentor::Proceed`：数字分隔符后紧跟空格时把空格并入段
+            // （「space to be committed directly」），PunctTranslator 输出 `. `。
+            segment.end += 1;
+        }
+        let tag = if digit_number {
+            "punct_number"
+        } else {
+            "punct"
+        };
         segment.tags.insert(tag.to_string());
         segmentation.add_segment(segment);
         false
@@ -1598,6 +1967,9 @@ impl engine::translator::Translator for PunctTranslator {
             if key.is_empty() {
                 return None;
             }
+            // C++ `PunctTranslator` 的 `formatter_` 即 `ShapeFormatter`：全角态把
+            // 候选文本按半角→全角转换（`PunctTranslator::Query` 的 punct_number 分支）。
+            let key = punct_shape_format(&key, context.get_option("full_shape"));
             let one_key = segment.end.saturating_sub(segment.start) == 1;
             let candidate = engine::candidate::SimpleCandidate::new(
                 "punct",
@@ -1645,11 +2017,31 @@ impl engine::translator::Translator for PunctTranslator {
     }
 }
 
-/// `punctuator`：`punctuator/<shape>` 映射。
-#[derive(Default)]
-pub struct Punctuator {
-    /// 已插入的左括号/左引号：再按同一个键时补上右半边（参考实现 `PairPunct`）。
-    pending_pair: Option<(u32, String)>,
+/// C++ `ShapeFormatter::Format`：`full_shape` 开启时把文本里的半角空格/可打印
+/// ASCII 转成全角；整串都不在 `0x20..=0x7e` 时原样返回。
+fn punct_shape_format(text: &str, full_shape: bool) -> String {
+    if !full_shape {
+        return text.to_string();
+    }
+    let bytes = text.as_bytes();
+    if bytes.iter().all(|&byte| !(0x20..=0x7e).contains(&byte)) {
+        return text.to_string();
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        if byte == 0x20 {
+            out.extend_from_slice("\u{3000}".as_bytes());
+        } else if byte > 0x20 && byte <= 0x7e {
+            let full = 0xFF01u32 + u32::from(byte - 0x21);
+            if let Some(ch) = char::from_u32(full) {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            }
+        } else {
+            out.push(byte);
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
 }
 
 /// 标点定义查询：先查当前形状的表，再退回 `punctuator/symbols`（参考实现
@@ -1677,64 +2069,6 @@ fn punct_definition_in<'a>(
             .and_then(|(_, map)| map.get(key))
     };
     find(shape).or_else(|| find("symbols"))
-}
-
-/// 组合区在界面上显示的文本：词典组合取已选候选，纯标点组合按定义逐个符号渲染。
-fn composition_prefix(context: &mut Context, config: &Config, shape: &str) -> String {
-    let input = context.input().to_string();
-    if input.is_empty() {
-        return String::new();
-    }
-    // 段结构先抄出来，后面要按定义查表（不能再借 Context）。
-    let spans: Vec<(usize, usize, bool)> = context
-        .composition()
-        .segments()
-        .iter()
-        .map(|segment| (segment.start, segment.end, segment.has_tag("punct")))
-        .collect();
-    if spans.iter().any(|(_, _, punct)| !punct) {
-        // 组合区里还有词典候选：沿用「已选候选优先」的文本。
-        let highlighted = context.highlighted_index();
-        let index = highlighted.min(
-            context
-                .menu_mut()
-                .map(|menu| menu.candidate_count().saturating_sub(1))
-                .unwrap_or(0),
-        );
-        return context
-            .menu_mut()
-            .and_then(|menu| menu.get_candidate_at(index))
-            .map(|candidate| candidate.text().to_string())
-            .unwrap_or(input);
-    }
-    let highlighted = context.highlighted_index();
-    let mut text = String::new();
-    let mut end = 0usize;
-    for (start, span_end, punct) in spans {
-        let Some(slice) = input.get(start..span_end) else {
-            continue;
-        };
-        let rendered = punct
-            .then(|| punct_definition(config, shape, slice))
-            .flatten()
-            .map(punct_values)
-            .filter(|values| !values.is_empty());
-        match rendered {
-            Some(values) => {
-                // 只有最后一段（菜单对应的那段）会因反复按键改变选中项。
-                let index = if span_end == input.len() {
-                    highlighted
-                } else {
-                    0
-                };
-                text.push_str(&values[index % values.len()]);
-            }
-            None => text.push_str(slice),
-        }
-        end = span_end;
-    }
-    text.push_str(&input[end..]);
-    text
 }
 
 /// 标点候选 comment：按候选字符判定全/半角。
@@ -1820,6 +2154,187 @@ fn punct_values(item: &ConfigItem) -> Vec<String> {
     }
 }
 
+/// `punctuator`：`punctuator/<shape>` 映射与动作分派。
+#[derive(Default)]
+pub struct Punctuator;
+
+/// 标点 `PushInput`/重转之后、同步重组完成时的后续动作（C++ `ProcessKeyEvent`
+/// 在 `Compose` 之后立刻执行的 `punctuation_is_translated` 分支）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PunctuatorAction {
+    None,
+    /// `ConfirmCurrentSelection()`（唯一值定义 / 成对奇偶切换后确认）。
+    ConfirmSelection,
+    /// `ctx->Commit()`（带 `commit` 的标点定义直出）。
+    CommitComposition,
+    /// `ctx->composition().Forward()`（数字分隔符非提交模式）。
+    ForwardComposition,
+}
+
+fn punctuator_shape(context: &Context) -> &'static str {
+    if context.get_option("full_shape") {
+        "full_shape"
+    } else {
+        "half_shape"
+    }
+}
+
+fn punctuation_is_translated(context: &Context, tag: &str) -> bool {
+    let Some(segment) = context.composition().segments().last() else {
+        return false;
+    };
+    if !segment.has_tag(tag) {
+        return false;
+    }
+    segment
+        .get_selected_candidate()
+        .is_some_and(|candidate| candidate.candidate_type() == "punct")
+}
+
+fn is_after_digit_separator(context: &Context) -> bool {
+    context
+        .composition()
+        .segments()
+        .first()
+        .is_some_and(|segment| {
+            segment.has_tag("punct_number")
+                && segment.end.saturating_sub(segment.start) == context.input().len()
+        })
+}
+
+fn reconvert_digit_separator_as_punct(
+    key: &str,
+    digit_separators: &str,
+    context: &mut Context,
+) -> bool {
+    if digit_separators.is_empty() || context.input() != key {
+        return false;
+    }
+    let first_is_punct_number = context
+        .composition()
+        .segments()
+        .first()
+        .is_some_and(|segment| segment.has_tag("punct_number"));
+    if !first_is_punct_number {
+        return false;
+    }
+    if let Some(segment) = context.composition_mut().segments_mut().first_mut() {
+        segment.tags.remove("punct_number");
+        segment.tags.insert("punct".to_string());
+        segment.status = engine::segmentation::SegmentStatus::Void;
+    }
+    context.reopen_previous_segment();
+    true
+}
+
+impl Punctuator {
+    /// C++ `AlternatePunct`：仅列表定义；末段为 `punct` 且输入切片等于按键时
+    /// 前进一个候选下标（不发 update，只改选中项并回到 guess）。
+    fn alternate_punct(key: &str, item: &ConfigItem, context: &mut Context) -> bool {
+        if !matches!(item, ConfigItem::List(_)) {
+            return false;
+        }
+        let Some(segment) = context.composition().segments().last() else {
+            return false;
+        };
+        if segment.status <= engine::segmentation::SegmentStatus::Void
+            || !segment.has_tag("punct")
+            || context.input().get(segment.start..segment.end) != Some(key)
+        {
+            return false;
+        }
+        let selected_index = segment.selected_index;
+        let candidate_count = segment
+            .menu
+            .as_ref()
+            .map(|cell| {
+                let mut menu = cell.borrow_mut();
+                let _ = menu.prepare(selected_index + 2);
+                menu.candidate_count()
+            })
+            .unwrap_or(0);
+        if candidate_count == 0 {
+            return false;
+        }
+        let next = (selected_index + 1) % candidate_count;
+        if let Some(segment) = context.composition_mut().segments_mut().last_mut() {
+            segment.selected_index = next;
+            segment.status = engine::segmentation::SegmentStatus::Guess;
+        }
+        context.set_highlighted_index(next);
+        true
+    }
+}
+
+/// C++ `ProcessKeyEvent` 在 `ReconvertDigitSeparatorAsPunct || PushInput` 之后、
+/// 同步重组完成时执行的判定：唯一值确认 / 自动提交 / 成对奇偶确认。
+pub fn punctuator_post_action(
+    context: &mut Context,
+    config: &Config,
+    key: &str,
+) -> PunctuatorAction {
+    if !punctuation_is_translated(context, "punct") {
+        return PunctuatorAction::None;
+    }
+    let shape = punctuator_shape(context);
+    let Some(item) = punct_definition(config, shape, key) else {
+        return PunctuatorAction::None;
+    };
+    if matches!(item, ConfigItem::Value(_)) {
+        return PunctuatorAction::ConfirmSelection;
+    }
+    let ConfigItem::Map(map) = item else {
+        return PunctuatorAction::None;
+    };
+    if map.get_value("commit").is_some() {
+        return PunctuatorAction::CommitComposition;
+    }
+    if map.get("pair").is_some() {
+        let Some(segment) = context.composition().segments().last() else {
+            return PunctuatorAction::None;
+        };
+        if segment.status <= engine::segmentation::SegmentStatus::Void || !segment.has_tag("punct")
+        {
+            return PunctuatorAction::None;
+        }
+        let ready = segment
+            .menu
+            .as_ref()
+            .is_some_and(|cell| cell.borrow_mut().prepare(2) >= 2);
+        if !ready {
+            return PunctuatorAction::None;
+        }
+        let oddness_key = format!("{shape}:{key}");
+        let oddness = context.bump_punct_pair_oddness(&oddness_key);
+        let selected = context
+            .composition()
+            .segments()
+            .last()
+            .map(|segment| segment.selected_index)
+            .unwrap_or(0);
+        let next = (selected as i32 + oddness).rem_euclid(2) as usize;
+        if let Some(segment) = context.composition_mut().segments_mut().last_mut() {
+            segment.selected_index = next;
+        }
+        context.set_highlighted_index(next);
+        return PunctuatorAction::ConfirmSelection;
+    }
+    PunctuatorAction::None
+}
+
+/// 数字分隔符推入后的判定（C++ `ConvertDigitSeparator` 的
+/// `punctuation_is_translated("punct_number")` 分支）。
+pub fn punctuator_digit_separator_action(context: &mut Context, commit: bool) -> PunctuatorAction {
+    if !punctuation_is_translated(context, "punct_number") {
+        return PunctuatorAction::None;
+    }
+    if commit {
+        PunctuatorAction::CommitComposition
+    } else {
+        PunctuatorAction::ForwardComposition
+    }
+}
+
 impl Processor for Punctuator {
     fn process_key(
         &mut self,
@@ -1830,9 +2345,6 @@ impl Processor for Punctuator {
         if key.release() || key.ctrl() || key.alt() || key.super_key() {
             return ProcessResult::Noop;
         }
-        if context.get_option("ascii_punct") {
-            return ProcessResult::Noop;
-        }
         let code = key.keycode();
         if !(0x20..0x7f).contains(&code) {
             return ProcessResult::Noop;
@@ -1840,154 +2352,68 @@ impl Processor for Punctuator {
         let Some(ch) = char::from_u32(code) else {
             return ProcessResult::Noop;
         };
-        let use_space = config.get_bool("punctuator/use_space").unwrap_or(false);
-        let digit_separators = config
-            .get_string("punctuator/digit_separators")
-            .unwrap_or_else(|| ".:".to_string());
-        if digit_separators.contains(ch)
-            && context.input() == ch.to_string()
-            && context
-                .composition()
-                .segments()
-                .first()
-                .is_some_and(|segment| segment.has_tag("punct_number"))
-        {
-            if let Some(segment) = context.composition_mut().segments_mut().first_mut() {
-                segment.tags.remove("punct_number");
-                segment.tags.insert("punct".to_string());
-                segment.status = engine::segmentation::SegmentStatus::Void;
-            }
-            context.reopen_previous_segment();
-            return ProcessResult::Accepted;
+        if context.get_option("ascii_punct") {
+            return ProcessResult::Noop;
         }
-        if (ch.is_ascii_digit() || ch == ' ')
-            && context
-                .composition()
-                .segments()
-                .first()
-                .is_some_and(|segment| {
-                    segment.has_tag("punct_number")
-                        && segment.end.saturating_sub(segment.start) == context.input().len()
-                })
-        {
-            let combined = format!("{}{}", context.input(), ch);
+        let key_text = ch.to_string();
+        // 数字分隔符段（`1.`）后紧跟数字或空格：中止组合、把整段与当前字符
+        // 一起推入并提交（C++：`AbortComposition → PushInput(s) → Commit`）。
+        if (ch.is_ascii_digit() || ch == ' ') && is_after_digit_separator(context) {
+            let combined = {
+                let first = context
+                    .composition()
+                    .segments()
+                    .first()
+                    .map(|segment| (segment.start, segment.end))
+                    .unwrap_or((0, 0));
+                let mut text = context
+                    .input()
+                    .get(first.0..first.1)
+                    .unwrap_or_default()
+                    .to_string();
+                text.push(ch);
+                text
+            };
             context.abort_composition();
             context.push_input(&combined);
             context.request_commit_composition();
             return ProcessResult::Accepted;
         }
-        // 组合中空格是选词/确认键，交给 selector/editor；只有 use_space
-        // 才让空格作为普通标点键继续处理。
-        if ch == ' ' && !use_space && context.is_composing() {
+        let use_space = config.get_bool("punctuator/use_space").unwrap_or(false);
+        if !use_space && ch == ' ' && context.is_composing() {
             return ProcessResult::Noop;
         }
-        let shape = if context.get_option("full_shape") {
-            "full_shape"
-        } else {
-            "half_shape"
-        };
-        let key_text = ch.to_string();
-        let separator_commit = config
-            .get_string("punctuator/digit_separator_action")
-            .is_some_and(|action| action == "commit");
-        if separator_commit
-            && digit_separators.contains(ch)
+        let digit_separators = config
+            .get_string("punctuator/digit_separators")
+            .unwrap_or_else(|| ".:".to_string());
+        // ConvertDigitSeparator：整数/分隔符后的数字直出场景，在无组合时把分隔
+        // 符推入输入，重组后由 `punctuator_digit_separator_action` 决定提交/前移。
+        if digit_separators.contains(ch)
             && context.composition().is_empty()
             && is_after_digit_number(context)
-            && punct_definition(config, shape, &key_text).is_some()
         {
+            let separator_commit = config
+                .get_string("punctuator/digit_separator_action")
+                .is_some_and(|action| action == "commit");
             context.push_input(&key_text);
-            context.request_commit(key_text, "punct");
+            context.set_pending_punctuator_digit_separator(separator_commit);
             return ProcessResult::Accepted;
         }
-        if !separator_commit
-            && digit_separators.contains(ch)
-            && context.composition().is_empty()
-            && is_after_digit_number(context)
-            && punct_definition(config, shape, &key_text).is_some()
-        {
-            context.push_input(&key_text);
-            context.request_digit_separator_forward();
-            return ProcessResult::Accepted;
-        }
+        let shape = punctuator_shape(context);
         // 未定义就放行给应用（否则 `-`、`=` 这类没配的符号会被吞掉，打不出来）。
         let Some(item) = punct_definition(config, shape, &key_text) else {
-            self.pending_pair = None;
             return ProcessResult::Noop;
         };
-        let values = punct_values(item);
-        if values.is_empty() {
-            self.pending_pair = None;
-            return ProcessResult::Noop;
+        if Punctuator::alternate_punct(&key_text, item, context) {
+            return ProcessResult::Accepted;
         }
-        if ch == ' ' && use_space && !context.input().is_empty() {
-            // 组合中已存在词典段：空格仅追加输入，交由后续重组/选词。
+        let reconverted = reconvert_digit_separator_as_punct(&key_text, &digit_separators, context);
+        if !reconverted {
             context.push_input(&key_text);
-            return ProcessResult::Accepted;
         }
-        let prefix = composition_prefix(context, config, shape);
-        // 成对符号：同一个键再按一次，补上右半边（`PairPunct`）。
-        if let Some((pending_key, closing)) = self.pending_pair.clone() {
-            self.pending_pair = None;
-            if pending_key == code {
-                context.push_input(&key_text);
-                context.request_commit_selected(format!("{prefix}{closing}"), "punct");
-                return ProcessResult::Accepted;
-            }
-        }
-        if let ConfigItem::Map(map) = item
-            && let Some(list) = map.get("pair").and_then(ConfigItem::as_list)
-        {
-            let marks: Vec<String> = list
-                .iter()
-                .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
-                .collect();
-            if let Some(opening) = marks.first() {
-                context.push_input(&key_text);
-                context.request_commit_selected(format!("{prefix}{opening}"), "punct");
-                if let Some(closing) = marks.get(1) {
-                    self.pending_pair = Some((code, closing.clone()));
-                }
-                return ProcessResult::Accepted;
-            }
-        }
-        // 参考实现：定义是**单个字符串**时调用 `ConfirmCurrentSelection()`
-        // 直接上屏（`ConfirmUniquePunct`）；只有列表才交给选词键。
-        let commit_immediately = matches!(item, ConfigItem::Value(_))
-            || matches!(item, ConfigItem::Map(map) if map.get_value("commit").is_some());
-        if commit_immediately {
-            let symbol = values[0].clone();
-            let unique_value = matches!(item, ConfigItem::Value(_));
-            let pushed_input = unique_value
-                || matches!(item, ConfigItem::Map(map) if map.get_value("commit").is_some());
-            if pushed_input {
-                context.push_input(&key_text);
-            }
-            if unique_value {
-                context.request_commit_selected(format!("{prefix}{symbol}"), "punct");
-            } else {
-                context.request_commit(format!("{prefix}{symbol}"), "punct");
-            }
-            if !pushed_input {
-                context.set_input("");
-                context.clear_menu();
-            }
-            return ProcessResult::Accepted;
-        }
-        // 候选列表：同一个键再按一次换下一个候选（参考实现 `AlternatePunct`），
-        // 否则把标点推进组合区——候选由 `punct_segmentor` + `punct_translator`
-        // 生成，应用里才有组合串与候选窗（不再自己拼一个空组合的菜单）。
-        let menu_count = context
-            .menu_mut()
-            .map(|menu| menu.candidate_count())
-            .unwrap_or(0);
-        if context.input().ends_with(&key_text) && menu_count > 1 {
-            let next = (context.highlighted_index() + 1) % menu_count;
-            context.highlight_silent(next);
-            return ProcessResult::Accepted;
-        }
-        self.pending_pair = None;
-        context.push_input(&key_text);
+        // `Reconvert || PushInput` 命中后进入 `punctuation_is_translated` 分支；
+        // 重组在 Engine 收尾，故把按键记下由 Session 在重组后执行动作判定。
+        context.set_pending_punctuator_key(&key_text);
         ProcessResult::Accepted
     }
 }
@@ -2052,9 +2478,15 @@ impl Processor for Recognizer {
     }
 }
 
-/// `key_binder`：支持常用 `send`/`toggle`/`set_option`/`unset_option` 绑定。
+/// `key_binder`：条件绑定（`send`/`send_sequence`/`toggle`/`set_option`/
+/// `unset_option`/`select`）与翻页键重释（`.` 后接字母）。
 #[derive(Default)]
-pub struct KeyBinder;
+pub struct KeyBinder {
+    /// 上一记真正派发过翻页动作的按键键码（`0` 表示无）。
+    last_paging_key: u32,
+    /// 连续命中翻页绑定的次数（C++ `paging_keystroke_count_`）。
+    paging_keystroke_count: u32,
+}
 
 fn binding_condition_matches(when: &str, context: &Context) -> bool {
     match when {
@@ -2075,6 +2507,374 @@ fn binding_condition_matches(when: &str, context: &Context) -> bool {
     }
 }
 
+/// `when` 条件在 C++ `KeyBindingConditions` 集合里的枚举序（越小越优先）。
+/// C++ 中同一按键的多条绑定按 `whence` 升序排列，同 `whence` 后声明的排在前面。
+fn binding_condition_rank(when: &str) -> Option<u8> {
+    match when {
+        "predicting" => Some(1),
+        "paging" => Some(2),
+        "has_menu" => Some(3),
+        "composing" => Some(4),
+        "always" => Some(5),
+        _ => None,
+    }
+}
+
+/// 方案 `switches[]` 一项的解析视图（C++ `Switches` 所需子集）。
+struct KbSwitch {
+    radio: bool,
+    name: String,
+    options: Vec<String>,
+    reset_value: i32,
+}
+
+#[derive(Clone)]
+struct KbSwitchOption {
+    radio: bool,
+    option_name: String,
+    reset_value: i32,
+    switch_index: usize,
+    option_index: usize,
+}
+
+fn kb_parse_switches(config: &Config) -> Vec<KbSwitch> {
+    let Some(list) = config.get_list("switches") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in list.iter() {
+        let Some(map) = item.as_map() else {
+            continue;
+        };
+        let reset_value = map
+            .get_value("reset")
+            .map(|value| value.to_string_value())
+            .and_then(|text| text.trim().parse::<i32>().ok())
+            .unwrap_or(-1);
+        if let Some(name) = map.get_value("name").map(|value| value.to_string_value()) {
+            out.push(KbSwitch {
+                radio: false,
+                name,
+                options: Vec::new(),
+                reset_value,
+            });
+        } else if let Some(options) = map.get("options").and_then(ConfigItem::as_list) {
+            let options: Vec<String> = options
+                .iter()
+                .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
+                .collect();
+            out.push(KbSwitch {
+                radio: true,
+                name: String::new(),
+                options,
+                reset_value,
+            });
+        }
+    }
+    out
+}
+
+fn kb_option_by_name(switches: &[KbSwitch], name: &str) -> Option<KbSwitchOption> {
+    for (switch_index, switch) in switches.iter().enumerate() {
+        if switch.radio {
+            for (option_index, option) in switch.options.iter().enumerate() {
+                if option == name {
+                    return Some(KbSwitchOption {
+                        radio: true,
+                        option_name: option.clone(),
+                        reset_value: switch.reset_value,
+                        switch_index,
+                        option_index,
+                    });
+                }
+            }
+        } else if switch.name == name {
+            return Some(KbSwitchOption {
+                radio: false,
+                option_name: switch.name.clone(),
+                reset_value: switch.reset_value,
+                switch_index,
+                option_index: 0,
+            });
+        }
+    }
+    None
+}
+
+fn kb_option_by_index(switches: &[KbSwitch], index: usize) -> Option<KbSwitchOption> {
+    let switch = switches.get(index)?;
+    if switch.radio {
+        let first = switch.options.first()?;
+        Some(KbSwitchOption {
+            radio: true,
+            option_name: first.clone(),
+            reset_value: switch.reset_value,
+            switch_index: index,
+            option_index: 0,
+        })
+    } else {
+        Some(KbSwitchOption {
+            radio: false,
+            option_name: switch.name.clone(),
+            reset_value: switch.reset_value,
+            switch_index: index,
+            option_index: 0,
+        })
+    }
+}
+
+fn kb_radio_selected(
+    switches: &[KbSwitch],
+    option: &KbSwitchOption,
+    context: &Context,
+) -> Option<KbSwitchOption> {
+    let switch = switches.get(option.switch_index)?;
+    for (index, name) in switch.options.iter().enumerate() {
+        if context.get_option(name) {
+            return Some(KbSwitchOption {
+                radio: true,
+                option_name: name.clone(),
+                reset_value: switch.reset_value,
+                switch_index: option.switch_index,
+                option_index: index,
+            });
+        }
+    }
+    None
+}
+
+fn kb_radio_select(context: &mut Context, switches: &[KbSwitch], target: &KbSwitchOption) {
+    let Some(switch) = switches.get(target.switch_index) else {
+        return;
+    };
+    for (index, name) in switch.options.iter().enumerate() {
+        let value = index == target.option_index;
+        if context.get_option(name) != value {
+            context.set_option(name, value);
+        }
+    }
+}
+
+fn kb_cycle(switches: &[KbSwitch], current: &KbSwitchOption) -> Option<KbSwitchOption> {
+    let switch = switches.get(current.switch_index)?;
+    if switch.options.is_empty() {
+        return None;
+    }
+    let next = (current.option_index + 1) % switch.options.len();
+    if next == current.option_index {
+        return None;
+    }
+    Some(KbSwitchOption {
+        radio: true,
+        option_name: switch.options.get(next)?.clone(),
+        reset_value: switch.reset_value,
+        switch_index: current.switch_index,
+        option_index: next,
+    })
+}
+
+fn kb_reset(switches: &[KbSwitch], current: &KbSwitchOption) -> Option<KbSwitchOption> {
+    let switch = switches.get(current.switch_index)?;
+    let default_state = if current.reset_value >= 0 {
+        current.reset_value as usize
+    } else {
+        0
+    };
+    if default_state >= switch.options.len() || default_state == current.option_index {
+        return None;
+    }
+    Some(KbSwitchOption {
+        radio: true,
+        option_name: switch.options.get(default_state)?.clone(),
+        reset_value: switch.reset_value,
+        switch_index: current.switch_index,
+        option_index: default_state,
+    })
+}
+
+/// C++ `toggle_option`：支持 `@index` 取开关项；单选组按选中项轮转/无选中时选目标；
+/// 未定义的开关名按字面选项名翻转。
+fn kb_toggle_option(context: &mut Context, config: &Config, option: &str) {
+    let switches = kb_parse_switches(config);
+    let found = if let Some(rest) = option.strip_prefix('@') {
+        let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            None
+        } else {
+            digits
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| kb_option_by_index(&switches, index))
+        }
+    } else {
+        kb_option_by_name(&switches, option)
+    };
+    if let Some(the_option) = &found
+        && the_option.radio
+    {
+        match kb_radio_selected(&switches, the_option, context) {
+            None => kb_radio_select(context, &switches, the_option),
+            Some(selected) => {
+                if let Some(next) = kb_cycle(&switches, &selected) {
+                    kb_radio_select(context, &switches, &next);
+                }
+            }
+        }
+        return;
+    }
+    let option_name = found
+        .map(|the_option| the_option.option_name)
+        .unwrap_or_else(|| option.to_string());
+    let value = !context.get_option(&option_name);
+    context.set_option(&option_name, value);
+}
+
+fn kb_set_option(context: &mut Context, config: &Config, option: &str) {
+    let switches = kb_parse_switches(config);
+    if let Some(the_option) = kb_option_by_name(&switches, option)
+        && the_option.radio
+    {
+        kb_radio_select(context, &switches, &the_option);
+        return;
+    }
+    context.set_option(option, true);
+}
+
+fn kb_unset_option(context: &mut Context, config: &Config, option: &str) {
+    let switches = kb_parse_switches(config);
+    if let Some(the_option) = kb_option_by_name(&switches, option)
+        && the_option.radio
+    {
+        if context.get_option(option)
+            && let Some(default_option) = kb_reset(&switches, &the_option)
+        {
+            kb_radio_select(context, &switches, &default_option);
+        }
+        return;
+    }
+    context.set_option(option, false);
+}
+
+enum KbAction {
+    Send(KeySequence),
+    Toggle(String),
+    SetOption(String),
+    UnsetOption(String),
+    Select(String),
+}
+
+struct KbLoaded {
+    key: KeyEvent,
+    when: String,
+    whence: u8,
+    order: usize,
+    action: KbAction,
+    /// 绑定目标是翻页键（C++ `is_paging`）：据此记录待重释的翻页键。
+    paging_target: bool,
+}
+
+fn kb_target_is_paging(event: &KeyEvent) -> bool {
+    matches!(event.keycode(), 0xff55 | 0xff56 | 0xff9a | 0xff9b)
+}
+
+fn kb_load_bindings(config: &Config) -> Vec<KbLoaded> {
+    let Some(bindings) = config.get_list("key_binder/bindings") else {
+        return Vec::new();
+    };
+    let mut loaded = Vec::new();
+    for (order, item) in bindings.iter().enumerate() {
+        let Some(map) = item.as_map() else {
+            continue;
+        };
+        let Some(when) = map.get_value("when").map(|value| value.to_string_value()) else {
+            continue;
+        };
+        let Some(whence) = binding_condition_rank(&when) else {
+            continue;
+        };
+        let Some(accept) = map.get_value("accept").map(|value| value.to_string_value()) else {
+            continue;
+        };
+        let mut key = KeyEvent::default();
+        if !key.parse(&accept) {
+            continue;
+        }
+        let mut paging_target = false;
+        let action = if let Some(send) = map.get_value("send").map(|value| value.to_string_value())
+        {
+            let mut single = KeyEvent::default();
+            if !single.parse(&send) {
+                continue;
+            }
+            paging_target = kb_target_is_paging(&single);
+            let mut sequence = KeySequence::new();
+            sequence.push(single);
+            KbAction::Send(sequence)
+        } else if let Some(target) = map
+            .get_value("send_sequence")
+            .map(|value| value.to_string_value())
+        {
+            let mut sequence = KeySequence::new();
+            if !sequence.parse(&target) {
+                continue;
+            }
+            paging_target = sequence.iter().any(kb_target_is_paging);
+            KbAction::Send(sequence)
+        } else if let Some(option) = map.get_value("toggle").map(|value| value.to_string_value()) {
+            KbAction::Toggle(option)
+        } else if let Some(option) = map
+            .get_value("set_option")
+            .map(|value| value.to_string_value())
+        {
+            KbAction::SetOption(option)
+        } else if let Some(option) = map
+            .get_value("unset_option")
+            .map(|value| value.to_string_value())
+        {
+            KbAction::UnsetOption(option)
+        } else if let Some(schema) = map.get_value("select").map(|value| value.to_string_value()) {
+            KbAction::Select(schema)
+        } else {
+            continue;
+        };
+        loaded.push(KbLoaded {
+            key,
+            when,
+            whence,
+            order,
+            action,
+            paging_target,
+        });
+    }
+    loaded
+}
+
+impl KeyBinder {
+    fn clear_paging_state(&mut self) {
+        self.last_paging_key = 0;
+        self.paging_keystroke_count = 0;
+    }
+
+    /// C++ `KeyBinder::ReinterpretPagingKey`：恰好按过一次翻页键 `.` 后紧跟字母，
+    /// 把 `.` 补进输入再让后续处理器照常追加字母（用于网址输入）。
+    fn reinterpret_paging_key(&mut self, key: &KeyEvent, context: &mut Context) -> bool {
+        if key.release() || key.modifier() != 0 {
+            return false;
+        }
+        let ch = key.keycode();
+        let is_alpha = char::from_u32(ch).is_some_and(|ch| ch.is_ascii_alphabetic());
+        if self.paging_keystroke_count == 1 && self.last_paging_key == u32::from(b'.') && is_alpha {
+            let input = context.input().to_string();
+            if !input.is_empty() && !input.ends_with('.') {
+                context.push_input(".");
+                self.clear_paging_state();
+                return true;
+            }
+        }
+        false
+    }
+}
+
 impl Processor for KeyBinder {
     fn process_key(
         &mut self,
@@ -2082,82 +2882,53 @@ impl Processor for KeyBinder {
         context: &mut Context,
         config: &Config,
     ) -> ProcessResult {
-        if key.release() {
-            return ProcessResult::Noop;
-        }
         // `redirecting_`：合成键回放时不再匹配绑定，避免递归。
         if context.is_synthetic_key() {
             return ProcessResult::Noop;
         }
-        let Some(bindings) = config.get_list("key_binder/bindings") else {
+        let loaded = kb_load_bindings(config);
+        if loaded.is_empty() {
             return ProcessResult::Noop;
-        };
-        for item in bindings.iter() {
-            let Some(map) = item.as_map() else {
-                continue;
-            };
-            let Some(when) = map.get_value("when").map(|value| value.to_string_value()) else {
-                continue;
-            };
-            let Some(accept) = map.get_value("accept").map(|value| value.to_string_value()) else {
-                continue;
-            };
-            let mut expected = KeyEvent::default();
-            if !expected.parse(&accept) || expected != *key {
+        }
+        // 上一键触发过翻页且当前是字母：补回 `.` 并放行给下游处理器。
+        if self.reinterpret_paging_key(key, context) {
+            return ProcessResult::Noop;
+        }
+        let mut candidates: Vec<&KbLoaded> = loaded.iter().filter(|b| b.key == *key).collect();
+        if candidates.is_empty() {
+            if !key.release() {
+                self.clear_paging_state();
+            }
+            return ProcessResult::Noop;
+        }
+        // C++ `KeyBindings::Bind` 用 `lower_bound` 按 whence 升序插入，
+        // 同 whence 的后声明绑定排在前面。
+        candidates.sort_by_key(|binding| (binding.whence, std::cmp::Reverse(binding.order)));
+        for binding in candidates {
+            if !binding_condition_matches(&binding.when, context) {
                 continue;
             }
-            if !binding_condition_matches(&when, context) {
-                continue;
+            if binding.paging_target {
+                self.last_paging_key = key.keycode();
+                self.paging_keystroke_count = self.paging_keystroke_count.wrapping_add(1);
+            } else {
+                self.clear_paging_state();
             }
-            if let Some(send) = map.get_value("send").map(|value| value.to_string_value()) {
-                let mut single = KeyEvent::default();
-                if single.parse(&send) {
-                    context.push_synthetic_key(single, None);
-                    return ProcessResult::Accepted;
-                }
-                let mut sequence = KeySequence::new();
-                if sequence.parse(&send) && !sequence.is_empty() {
+            match &binding.action {
+                KbAction::Send(sequence) => {
                     for event in sequence.iter() {
                         context.push_synthetic_key(*event, None);
                     }
-                    return ProcessResult::Accepted;
                 }
+                KbAction::Toggle(option) => kb_toggle_option(context, config, option),
+                KbAction::SetOption(option) => kb_set_option(context, config, option),
+                KbAction::UnsetOption(option) => kb_unset_option(context, config, option),
+                KbAction::Select(schema) => context.request_schema_select(schema),
             }
-            if let Some(option) = map.get_value("toggle").map(|value| value.to_string_value()) {
-                let value = !context.get_option(&option);
-                context.set_option(&option, value);
-                return ProcessResult::Accepted;
-            }
-            if let Some(option) = map
-                .get_value("set_option")
-                .map(|value| value.to_string_value())
-            {
-                context.set_option(&option, true);
-                return ProcessResult::Accepted;
-            }
-            if let Some(option) = map
-                .get_value("unset_option")
-                .map(|value| value.to_string_value())
-            {
-                context.set_option(&option, false);
-                return ProcessResult::Accepted;
-            }
-            if let Some(text) = map
-                .get_value("send_sequence")
-                .map(|value| value.to_string_value())
-            {
-                let mut sequence = KeySequence::new();
-                if sequence.parse(&text) && !sequence.is_empty() {
-                    for event in sequence.iter() {
-                        context.push_synthetic_key(*event, None);
-                    }
-                    return ProcessResult::Accepted;
-                }
-            }
-            if let Some(schema) = map.get_value("select").map(|value| value.to_string_value()) {
-                context.request_schema_select(&schema);
-                return ProcessResult::Accepted;
-            }
+            return ProcessResult::Accepted;
+        }
+        if !key.release() {
+            self.clear_paging_state();
         }
         ProcessResult::Noop
     }
@@ -2205,22 +2976,44 @@ impl MatcherWithConfig {
 
 impl Segmentor for MatcherWithConfig {
     fn proceed(&mut self, segmentation: &mut Segmentation, _context: &Context) -> bool {
-        let input = segmentation.input().to_string();
-        let start = segmentation.get_current_start_position();
-        if start >= input.len() {
+        if self.patterns.is_empty() {
             return true;
         }
-        let active = &input[start..];
+        // C++ `Matcher::Proceed`：`RecognizerPatterns::GetMatch` 在「已确认位置之后」
+        // 做 regex_search，要求匹配终点落在输入末尾、起点等于当前段终点或任一
+        // 既有段起点；命中后先回退起点晚于匹配起点的段，再以匹配段覆盖/扩展。
+        let input = segmentation.input().to_string();
+        let j = segmentation.get_current_end_position();
+        let k = segmentation.get_confirmed_position();
+        if k > input.len() || !input.is_char_boundary(k) {
+            return true;
+        }
+        let active = &input[k..];
         for (tag, pattern) in &self.patterns {
-            if let Ok(Some(found)) = pattern.find(active)
-                && found.start() == 0
-                && start + found.end() == input.len()
-            {
-                let mut segment = Segment::new(start, input.len());
-                segment.tags.insert(tag.clone());
-                segmentation.add_segment(segment);
-                break;
+            let Ok(Some(found)) = pattern.find(active) else {
+                continue;
+            };
+            let start = k + found.start();
+            let end = k + found.end();
+            if end != input.len() {
+                continue;
             }
+            let allowed = start == j
+                || segmentation
+                    .segments()
+                    .iter()
+                    .take_while(|segment| start >= segment.start)
+                    .any(|segment| segment.start == start);
+            if !allowed {
+                continue;
+            }
+            while segmentation.get_current_start_position() > start {
+                segmentation.pop_back();
+            }
+            let mut segment = Segment::new(start, end);
+            segment.tags.insert(tag.clone());
+            segmentation.add_segment(segment);
+            break;
         }
         true
     }

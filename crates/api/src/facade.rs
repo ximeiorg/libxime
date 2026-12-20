@@ -32,6 +32,7 @@ impl XimeApi {
             schema_id: String::new(),
             schema_name: String::new(),
             last_committed: None,
+            pending_commit_suffix: String::new(),
             commit_serial: 0,
             page_size: 5,
             page_no: 0,
@@ -55,9 +56,11 @@ impl XimeApi {
             prediction_iteration: 0,
             syllable_spans: Vec::new(),
             learned_entries: Vec::new(),
+            learn_queue: Vec::new(),
             chord_enabled: false,
             ascii_switch_enabled: false,
             table_translator: false,
+            table_encoder: None,
             t9_date: None,
             t9_filter: false,
             t9_display_original_preedit: false,
@@ -432,14 +435,30 @@ impl XimeApi {
 
     /// 最近一次上屏文本（不重建候选菜单）。
     pub fn committed_text(&mut self, session_id: u64) -> Option<String> {
-        self.session(session_id)
-            .and_then(|session| session.last_committed.clone())
+        self.session(session_id).and_then(|session| {
+            let mut text = session.last_committed.clone();
+            if !session.pending_commit_suffix.is_empty() {
+                text.get_or_insert_with(String::new)
+                    .push_str(&session.pending_commit_suffix);
+            }
+            text
+        })
     }
 
     /// 读会话 commit 缓冲，读即清。
     pub fn get_commit(&mut self, session_id: u64) -> Option<String> {
-        self.session(session_id)
-            .and_then(|session| session.last_committed.take())
+        self.session(session_id).and_then(|session| {
+            let base = session.last_committed.take();
+            let suffix = std::mem::take(&mut session.pending_commit_suffix);
+            match base {
+                Some(mut text) => {
+                    text.push_str(&suffix);
+                    Some(text)
+                }
+                None if suffix.is_empty() => None,
+                None => Some(suffix),
+            }
+        })
     }
 
     /// 上屏序号：每次上屏递增，调用方用它判断是否出现了新的上屏。

@@ -688,6 +688,11 @@ impl Session {
                             .is_some_and(|tail| tail.chars().any(|ch| delimiters.contains(ch)));
                         if auto_selectable && !has_delimiter {
                             let _ = self.select_candidate(index);
+                            // C++ `Speller::ProcessKeyEvent` 同一 `if/else if` 跳过
+                            // 本键的 `auto_clear: max_length/manual` 前置清理。
+                            self.engine
+                                .context_mut()
+                                .set_auto_selected_at_max_code(true);
                         }
                     }
                 }
@@ -715,6 +720,24 @@ impl Session {
         let before = self.engine.context().input().to_string();
         let key_event = engine::key_event::KeyEvent::new(keycode, modifier);
         let accepted = self.engine.process_key(&key_event);
+        self.engine.context_mut().take_auto_selected_at_max_code();
+        let appended_commit = self.engine.context_mut().take_pending_append_commit();
+        let has_appended_commit = !appended_commit.is_empty();
+        if has_appended_commit {
+            // 后处理器（`ShapeProcessor`）直接 sink 全角文本：消费按键（不再发
+            // unhandled_key），输出追加到本键 commit 末尾。
+            self.pending_commit_suffix.push_str(&appended_commit);
+            // 若处理器留下待结算的整串提交（DirectCommit），C++ 先在处理器内
+            // 提交并记提交历史、之后才记未处理键 `thru`，这里延到提交之后。
+            if !self.engine.context().has_pending_commit_composition() {
+                self.record_unhandled_key_history(&key_event);
+            }
+        }
+        let punctuator_digit = self
+            .engine
+            .context_mut()
+            .take_pending_punctuator_digit_separator();
+        let punctuator_key = self.engine.context_mut().take_pending_punctuator_key();
         if let Some(text) = self.engine.context_mut().take_pending_sink_text() {
             self.last_committed = Some(text);
             self.last_commit_type = Some("raw".to_string());
@@ -763,47 +786,12 @@ impl Session {
             return true;
         }
         if self.engine.context_mut().take_pending_commit_composition() {
-            let confirmed = self
-                .engine
-                .context()
-                .composition()
-                .segments()
-                .iter()
-                .filter(|segment| segment.status >= engine::segmentation::SegmentStatus::Confirmed)
-                .filter_map(|segment| segment.get_selected_candidate())
-                .filter(|candidate| candidate.code().is_some())
-                .map(|candidate| {
-                    let components = engine::candidate::get_genuine_candidate(Some(&candidate))
-                        .and_then(|genuine| {
-                            genuine
-                                .as_any()
-                                .downcast_ref::<engine::candidate::SentenceCandidate>()
-                                .map(|sentence| sentence.components().to_vec())
-                        });
-                    (
-                        candidate.text().to_string(),
-                        candidate.code().map(str::to_string),
-                        candidate.candidate_type().to_string(),
-                        components,
-                    )
-                })
-                .collect::<Vec<_>>();
+            let snapshot = self.composition_learning_snapshot();
             if self.engine.commit_composition() {
-                for (text, code, kind, components) in &confirmed {
-                    self.learn_selected_entry(text, code.as_deref(), kind, components.as_deref());
+                self.finish_engine_commit(&snapshot);
+                if has_appended_commit {
+                    self.record_unhandled_key_history(&key_event);
                 }
-                self.last_committed = Some(self.engine.committed_text().to_string());
-                self.last_commit_type = Some(
-                    confirmed
-                        .last()
-                        .map(|(_, _, kind, _)| kind.clone())
-                        .unwrap_or_else(|| "punct".to_string()),
-                );
-                self.commit_serial = self.commit_serial.wrapping_add(1);
-                self.sync_commit_history();
-                self.run_lua_memorize(&self.last_committed.clone().unwrap_or_default());
-                self.encode_commit_history();
-                self.refresh_prediction();
                 if !accepted {
                     self.engine.context_mut().notify_unhandled_key(&key_event);
                     self.on_unhandled_key(&key_event);
@@ -815,7 +803,20 @@ impl Session {
         if let Some(index) = self.engine.context_mut().take_pending_select_index() {
             // 候选选择走 Engine 原生选择链路；丢弃处理器留下的提交请求。
             self.discard_pending_commit();
-            if self.select_candidate_from_key(index) {
+            let selected = self.select_candidate_from_key(index);
+            // 确认选择后补设选项（如 `AsciiComposer` `commit_text` 切回西文）。
+            let options = self.engine.context_mut().take_options_after_select();
+            for (name, value) in options {
+                self.engine.context_mut().set_option(&name, value);
+            }
+            // 延后的 unhandled_key：C++ 中候选确认通知先于按键未处理通知。
+            if let Some(deferred) = self.engine.context_mut().take_pending_unhandled_key() {
+                self.engine.context_mut().notify_unhandled_key(&deferred);
+                if !is_release {
+                    self.on_unhandled_key(&deferred);
+                }
+            }
+            if selected {
                 return true;
             }
             return accepted;
@@ -837,13 +838,24 @@ impl Session {
             let caret = self.engine.context().caret_pos();
             self.set_input(&after);
             self.engine.context_mut().set_caret_pos(caret);
-            if self
+            let _ = self
                 .engine
                 .context_mut()
-                .take_pending_digit_separator_forward()
-            {
-                self.engine.context_mut().composition_mut().forward();
-                self.engine.context_mut().clear_menu();
+                .take_pending_digit_separator_forward();
+            // 标点处理器 `PushInput`/数字分隔符推入后的动作判定（C++ 在同步
+            // Compose 之后执行；这里等 Session 重建完组合与菜单再判定）。
+            if let Some(commit) = punctuator_digit {
+                let action =
+                    gears::punctuator_digit_separator_action(self.engine.context_mut(), commit);
+                self.apply_punctuator_action(action);
+                return true;
+            }
+            if let Some(key) = punctuator_key {
+                let config = self.engine.schema().config().clone();
+                let action =
+                    gears::punctuator_post_action(self.engine.context_mut(), &config, &key);
+                self.apply_punctuator_action(action);
+                return true;
             }
             if let Some(previous) = previous_auto_select_candidate
                 && after.len() > previous.end()
@@ -896,6 +908,19 @@ impl Session {
         // C++ `RimeGetContext` 直接读末段段菜单。重建还要求本轮重组确实
         // 新翻译过段且内容与镜像有差——保留段的懒链可能已被会话管线掏空，
         // 照搬反而会把镜像写坏。
+        if punctuator_digit.is_some() || punctuator_key.is_some() {
+            if let Some(commit) = punctuator_digit {
+                let action =
+                    gears::punctuator_digit_separator_action(self.engine.context_mut(), commit);
+                self.apply_punctuator_action(action);
+            }
+            if let Some(key) = punctuator_key {
+                let config = self.engine.schema().config().clone();
+                let action =
+                    gears::punctuator_post_action(self.engine.context_mut(), &config, &key);
+                self.apply_punctuator_action(action);
+            }
+        }
         let segment_menu_ready = self
             .engine
             .context()
@@ -977,9 +1002,10 @@ impl Session {
             }
             // C++ 的 commit 缓冲在一次按键内累积：递归再提交时把文本追加到
             // 已提交文本之后（如 `ni` 提「你」+ `h` 提「哈」→「你哈」）。
+            let display_text = self.format_commit_text(&selected_text);
             match self.last_committed.as_mut() {
-                Some(committed) => committed.push_str(&selected_text),
-                None => self.last_committed = Some(selected_text),
+                Some(committed) => committed.push_str(&display_text),
+                None => self.last_committed = Some(display_text),
             }
             self.last_commit_type = Some(selected_type);
             // C++ 在提交后 `ctx->set_input(rest)`，余串若无菜单则递归拆分。
@@ -1007,7 +1033,7 @@ impl Session {
     }
 
     /// 把末段的段菜单同步到 context 菜单（整条翻译流原样搬运）。
-    fn sync_segment_menu(&mut self) {
+    pub(super) fn sync_segment_menu(&mut self) {
         let Some(translation) = Self::take_last_segment_translation(&self.engine) else {
             return;
         };
@@ -1215,12 +1241,11 @@ impl Session {
 
     /// `Context::unhandled_key_notifier` 的 Memory 行为：
     /// 未处理的 BackSpace 撤销上一次学习；其他未处理键结束学习会话。
-    pub(crate) fn on_unhandled_key(&mut self, key: &engine::key_event::KeyEvent) {
-        const SHIFT_MASK: i32 = 1 << 0;
+    /// C++ `CommitHistory::Push(KeyEvent)`：无修饰 BackSpace/Return 清空历史，
+    /// 可打印 ASCII 记 `thru`。
+    pub(crate) fn record_unhandled_key_history(&mut self, key: &engine::key_event::KeyEvent) {
         const XK_BACKSPACE: u32 = 0xff08;
         const XK_RETURN: u32 = 0xff0d;
-        // 未处理键里无修饰的
-        // BackSpace/Return 清空历史，可打印 ASCII 记一条 `thru`。
         if key.modifier() == 0 {
             let keycode = key.keycode();
             if keycode == XK_BACKSPACE || keycode == XK_RETURN {
@@ -1231,6 +1256,12 @@ impl Session {
                 self.push_commit_history(&ch.to_string(), "thru");
             }
         }
+    }
+
+    pub(crate) fn on_unhandled_key(&mut self, key: &engine::key_event::KeyEvent) {
+        const SHIFT_MASK: i32 = 1 << 0;
+        const XK_BACKSPACE: u32 = 0xff08;
+        self.record_unhandled_key_history(key);
         if key.modifier() & !SHIFT_MASK != 0 {
             return;
         }
@@ -1280,6 +1311,13 @@ impl Session {
         if !auto_select {
             return false;
         }
+        // C++ `AutoSelectUniqueCandidate`：`seg.menu->Prepare(2) == 1` 才属于
+        // 唯一候选（不能被当前页只备了 1 条所骗）。
+        let unique_candidate = self
+            .engine
+            .context_mut()
+            .menu_mut()
+            .is_some_and(|menu| menu.prepare(2) == 1);
         // 自动上屏由 auto_select 一项控制，唯一候选即上屏，没有单独的开关。
         let pattern = (!auto_select_pattern.is_empty())
             .then(|| regex::Regex::new(&auto_select_pattern).ok())
@@ -1297,12 +1335,9 @@ impl Session {
         let candidate_length = candidate.end().saturating_sub(candidate.start());
         // 自动上屏只认「吃掉整个输入、不是补全/造句、输入里没有分隔符」的候选。
         // `phrase` 系（`completion`/`phrase`/`user_phrase`/`sentence`）一律不自动上屏。
-        let tail: String = input.chars().skip(candidate.start()).collect();
+        let tail = input.get(candidate.start()..).unwrap_or_default();
         let auto_selectable = candidate.end() == input_length
-            && !matches!(
-                candidate.genuine_type(),
-                "completion" | "phrase" | "user_phrase" | "sentence"
-            )
+            && speller_candidate_auto_selectable(&candidate)
             && !tail.chars().any(|ch| delimiters.contains(ch));
         if !auto_selectable {
             return false;
@@ -1322,7 +1357,7 @@ impl Session {
             // 没配 auto_select_pattern 时，必须到最长码才自动上屏。
             None => max_code_length == 0 || reached_max,
         };
-        if candidate_count == 1 && matches_input {
+        if unique_candidate && matches_input {
             return self.select_candidate(0);
         }
         false

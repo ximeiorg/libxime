@@ -43,6 +43,8 @@ pub struct DictEntry {
     pub comment: String,
     pub preedit: String,
     pub matching_code_size: usize,
+    /// 来自 `\x7fenc\x1f` 前缀的 UnityTableEncoder 派生词（C++ `is_constructed`）。
+    pub constructed: bool,
 }
 
 impl DictEntry {
@@ -402,20 +404,22 @@ impl UserDictionary {
         let present_tick = self.tick() + 1;
         let entries = self.entries.lock().expect("user dictionary");
         let mut result: Vec<DictEntry> = Vec::new();
-        // 按前缀范围扫描，避免每次按键遍历整本用户词典。
-        // 造词条目带内部前缀，不以编码开头，因此前缀表里也要各扫一遍。
+        // C++ `LazyTableTranslation::FetchUserPhrases` 对编码派生词只做
+        // 精确查询（`encoder->LookupPhrases(input, false)`），不会把派生词当
+        // 补全候选返回；预测查询（`LookupWords(input, true)`）只扫普通条目。
         const ENTRY_PREFIXES: [&str; 1] = ["\u{7f}enc\u{1f}"];
-        let mut collected: Vec<(&String, &StoredEntry)> = Vec::new();
-        for prefix in std::iter::once("").chain(ENTRY_PREFIXES) {
+        let prefixes: &[&str] = if predictive { &[] } else { &ENTRY_PREFIXES };
+        let mut collected: Vec<(&String, &StoredEntry, bool)> = Vec::new();
+        for prefix in std::iter::once("").chain(prefixes.iter().copied()) {
             let start = format!("{prefix}{input}");
             for (key, entry) in entries.range(start.clone()..) {
                 if !key.starts_with(&start) {
                     break;
                 }
-                collected.push((key, entry));
+                collected.push((key, entry, !prefix.is_empty()));
             }
         }
-        for (key, entry) in collected {
+        for (key, entry, constructed) in collected {
             if entry.commits < 0 {
                 continue;
             }
@@ -450,13 +454,16 @@ impl UserDictionary {
                 weight,
                 quality_len: input.len() as f64,
                 remaining_code_length: remaining,
-                // 未完成条目合成
-                // `~` + 剩余码。
-                comment: if remaining > 0 {
+                // 未完成条目合成 `~` + 剩余码；构造词条在 C++ 由
+                // `TableTranslation::Peek` 的 `is_constructed` 改成 `☯`。
+                comment: if constructed {
+                    " \u{262f} ".to_string()
+                } else if remaining > 0 {
                     format!("~{}", full_code.get(input.len()..).unwrap_or_default())
                 } else {
                     String::new()
                 },
+                constructed,
                 ..DictEntry::default()
             });
         }

@@ -103,6 +103,39 @@ sort: original
 哈\th\t10
 """
 
+ENCODED_DICT = """---
+name: encoded
+version: "1"
+sort: by_weight
+encoder:
+  rules:
+    - length_equal: 2
+      formula: "AaBa"
+    - length_equal: 3
+      formula: "AaBaCa"
+  exclude_patterns:
+    - "^x.*$"
+...
+你\tni\t100
+好\thao\t100
+哈\tha\t90
+泥\tni\t80
+"""
+
+PAGED_DICT = """---
+name: paged
+version: "1"
+sort: by_weight
+...
+你\tni\t100
+泥\tni\t90
+尼\tni\t80
+拟\tni\t70
+腻\tni\t60
+逆\tni\t50
+匿\tni\t40
+"""
+
 TRAD_DICT = """---
 name: trad
 version: "1"
@@ -381,6 +414,8 @@ def build_synthetic(out: Path) -> None:
     write(out / "auto.dict.yaml", AUTO_DICT)
     write(out / "auto_multi.dict.yaml", AUTO_MULTI_DICT)
     write(out / "auto_recurse.dict.yaml", AUTO_RECURSE_DICT)
+    write(out / "paged.dict.yaml", PAGED_DICT)
+    write(out / "encoded.dict.yaml", ENCODED_DICT)
     write(out / "contextual.dict.yaml", CONTEXTUAL_DICT)
     write(out / "trad.dict.yaml", TRAD_DICT)
     write(out / "simp.dict.yaml", SIMP_DICT)
@@ -1334,6 +1369,211 @@ menu:
   page_size: 5
 """
         ),
+        # W2.5：`ascii_composer/switch_key` 各类切换样式的独立方案。
+        "minimal_switch_inline": minimal_schema(
+            "minimal_switch_inline", "临时西文切换方案", "script_translator"
+        ).replace(
+            "switches:\n",
+            "ascii_composer:\n  switch_key:\n    Shift_L: inline_ascii\nswitches:\n",
+            1,
+        ),
+        "minimal_switch_commit_text": minimal_schema(
+            "minimal_switch_commit_text", "确认上屏切换方案", "script_translator"
+        ).replace(
+            "switches:\n",
+            "ascii_composer:\n  switch_key:\n    Shift_L: commit_text\nswitches:\n",
+            1,
+        ),
+        "minimal_switch_commit_code": minimal_schema(
+            "minimal_switch_commit_code", "原始编码上屏切换方案", "script_translator"
+        ).replace(
+            "switches:\n",
+            "ascii_composer:\n  switch_key:\n    Shift_L: commit_code\nswitches:\n",
+            1,
+        ),
+        "minimal_switch_set": minimal_schema(
+            "minimal_switch_set", "定向开关西文方案", "script_translator"
+        ).replace(
+            "switches:\n",
+            "ascii_composer:\n  switch_key:\n"
+            "    Shift_L: set_ascii_mode\n"
+            "    Control_L: unset_ascii_mode\n"
+            "switches:\n",
+            1,
+        ),
+        "minimal_switch_inline_upper": minimal_schema(
+            "minimal_switch_inline_upper", "大写进入临时西文方案", "script_translator"
+        ).replace(
+            "switches:\n",
+            "ascii_composer:\n  inline_uppercase: true\nswitches:\n",
+            1,
+        ),
+        "minimal_switch_inline_keypad": minimal_schema(
+            "minimal_switch_inline_keypad", "小键盘临时西文方案", "script_translator"
+        ).replace(
+            "switches:\n",
+            "ascii_composer:\n  inline_keypad: true\nswitches:\n",
+            1,
+        ),
+        # W2.5：`key_binder` 单选组/索引 toggle 与条件优先级方案。
+        "minimal_kb_radio": minimal_schema(
+            "minimal_kb_radio", "单选组绑定方案", "script_translator"
+        ).replace(
+            """switches:
+  - name: ascii_mode
+    reset: 0
+    states: [中文, 英文]
+  - name: full_shape
+    states: [半角, 全角]
+  - name: ascii_punct
+    reset: 0
+    states: [中文标点, 英文标点]
+""",
+            """switches:
+  - options: [zh, en, fr]
+    states: [中文, 英文, 法文]
+  - name: ascii_mode
+    reset: 0
+    states: [中文, 英文]
+""",
+            1,
+        ).replace(
+            "    - {when: has_menu, accept: minus, send: Page_Up}\n",
+            "    - {when: has_menu, accept: minus, send: Page_Up}\n"
+            "    - {when: always, accept: F1, toggle: \"@0\"}\n"
+            "    - {when: always, accept: F2, toggle: zh}\n"
+            "    - {when: always, accept: F3, set_option: en}\n"
+            "    - {when: always, accept: F4, unset_option: en}\n"
+            "    - {when: always, accept: F5, toggle: \"@9\"}\n"
+            "    - {when: always, accept: F6, toggle: \"@1\"}\n"
+            "    - {when: always, accept: F7, set_option: \"@0\"}\n"
+            "    - {when: always, accept: F8, unset_option: en}\n"
+            "    - {when: always, accept: F9, unset_option: zh}\n"
+            "    - {when: always, accept: F10, toggle: \"@0\"}\n",
+            1,
+        ),
+        "minimal_kb_priority": minimal_schema(
+            "minimal_kb_priority", "绑定条件优先级方案", "script_translator"
+        ).replace(
+            "key_binder:\n  bindings:\n",
+            "key_binder:\n  bindings:\n"
+            "    - {when: always, accept: F1, send: a}\n"
+            "    - {when: composing, accept: F1, send: b}\n"
+            "    - {when: always, accept: F2, send: a}\n"
+            "    - {when: always, accept: F2, send: b}\n",
+            1,
+        ),
+        "minimal_kb_period": minimal_schema(
+            "minimal_kb_period", "翻页键重释方案", "script_translator"
+        ).replace(
+            "key_binder:\n  bindings:\n",
+            "key_binder:\n  bindings:\n"
+            "    - {when: has_menu, accept: period, send: Page_Down}\n",
+            1,
+        ),
+        # W2.5：`auto_select` 边界（反查候选白名单、page_size=1 唯一性判定、
+        # `AutoSelectAtMaxCodeLength` 跳过 `auto_clear: manual` 前置清理）。
+        "minimal_reverse_auto": MINIMAL_REVERSE_SCHEMA.replace(
+            "speller:\n  alphabet: zyxwvutsrqponmlkjihgfedcba\n  delimiter: \"'\"\n",
+            "speller:\n  alphabet: zyxwvutsrqponmlkjihgfedcba\n  delimiter: \"'\"\n  auto_select: true\n",
+            1,
+        ),
+        "minimal_speller_maxcode_manual": minimal_schema(
+            "minimal_speller_maxcode_manual",
+            "最长码自动上屏与手动清理方案",
+            "table_translator",
+        )
+        .replace(
+            "speller:\n",
+            "speller:\n  max_code_length: 2\n  auto_clear: manual\n",
+            1,
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: auto\n",
+            1,
+        ),
+        "minimal_speller_auto_page1": minimal_schema(
+            "minimal_speller_auto_page1",
+            "单页自动上屏唯一性方案",
+            "table_translator",
+        )
+        .replace(
+            "speller:\n",
+            "speller:\n  auto_select: true\n",
+            1,
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: auto_multi\n",
+            1,
+        )
+        .replace("menu:\n  page_size: 5\n", "menu:\n  page_size: 1\n", 1),
+        # W2.5：标点处理器完整语义（fluid 确认不发提交、pair 奇偶、full_shape、
+        # 数字分隔符无定义/空格后随）。
+        "minimal_fluid_punct_pair": minimal_schema(
+            "minimal_fluid_punct_pair",
+            "句式流配对引号方案",
+            "script_translator",
+        )
+        .replace("    - express_editor\n", "    - fluid_editor\n", 1)
+        .replace(
+            "speller:\n  alphabet: zyxwvutsrqponmlkjihgfedcba\n  delimiter: \" '\"\n",
+            "speller:\n  alphabet: zyxwvutsrqponmlkjihgfedcba\n  delimiter: \" \"\n",
+            1,
+        )
+        .replace(
+            "punctuator:\n  half_shape:\n",
+            "punctuator:\n  half_shape:\n    \"'\": { pair: ['‘', '’'] }\n",
+            1,
+        ),
+        "minimal_punct_shape": minimal_schema(
+            "minimal_punct_shape", "全角标点方案", "script_translator"
+        ).replace(
+            "punctuator:\n  half_shape:\n",
+            "punctuator:\n  full_shape:\n    \",\": [\"，\"]\n  half_shape:\n",
+            1,
+        ),
+        "minimal_punct_nodef": minimal_schema(
+            "minimal_punct_nodef", "数字分隔符无定义方案", "script_translator"
+        ).replace(
+            "punctuator:\n  half_shape:\n    \".\": [\"。\", \"．\"]\n    \",\": [\"，\", \"、\"]\n    \"!\": [\"！\"]\n    \"?\": [\"？\"]\n",
+            "punctuator:\n  digit_separator_action: commit\n  half_shape:\n    \",\": [\"，\", \"、\"]\n",
+            1,
+        ),
+        "minimal_fluid_punct_value": minimal_schema(
+            "minimal_fluid_punct_value",
+            "句式流唯一标点方案",
+            "script_translator",
+        )
+        .replace("    - express_editor\n", "    - fluid_editor\n", 1)
+        .replace("    \".\": [\"。\", \"．\"]\n", "    \".\": \"。\"\n", 1),
+        "minimal_punct_commit_prefix": minimal_schema(
+            "minimal_punct_commit_prefix", "提交标点前缀方案", "script_translator"
+        ).replace(
+            """punctuator:
+  half_shape:
+    ".": ["。", "．"]
+    ",": ["，", "、"]
+    "!": ["！"]
+    "?": ["？"]
+""",
+            """punctuator:
+  half_shape:
+    ",": {commit: "，"}
+    "!": ["！"]
+    "?": ["？"]
+""",
+            1,
+        ),
+        # W2.5：`matcher` 分段回退（匹配起点早于当前段起点时 pop_back 后覆盖）。
+        "minimal_matcher": minimal_schema(
+            "minimal_matcher", "匹配器分段回退方案", "script_translator"
+        ).replace(
+            "recognizer:\n  patterns:\n",
+            "recognizer:\n  patterns:\n    spanned: \"[a-z,]+!$\"\n",
+            1,
+        ),
         # W2.5：`navigator/syllable_jump_position` 分隔符前/后跳转落点。
         "minimal_nav_before": minimal_schema(
             "minimal_nav_before", "导航分隔符前方案", "script_translator"
@@ -1343,6 +1583,202 @@ menu:
             "minimal_nav_after", "导航分隔符后方案", "script_translator"
         )
         + "navigator:\n  syllable_jump_position: after_delimiter\n",
+        "minimal_paged_selector": (
+            SCHEMA_PREFIX.format(
+                id="minimal_paged_selector", name="分页选择器方案"
+            )
+            + """engine:
+  processors:
+    - key_binder
+    - speller
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    - script_translator
+  filters:
+    - uniquifier
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+translator:
+  dictionary: paged
+  enable_user_dict: false
+  enable_sentence: false
+menu:
+  page_size: 2
+key_binder:
+  bindings:
+    - {when: always, accept: F1, set_option: _vertical}
+    - {when: always, accept: F2, set_option: _linear}
+    - {when: always, accept: F3, unset_option: _vertical}
+    - {when: always, accept: F11, unset_option: _linear}
+selector:
+  bindings:
+    F5: next_candidate
+    F6: previous_candidate
+    F7: next_page
+    F8: previous_page
+    F9: home
+    F10: end
+    Up: noop
+    F12: not_an_action
+    BadKey: next_candidate
+  linear:
+    bindings:
+      F5: previous_candidate
+      F6: next_candidate
+  vertical:
+    bindings:
+      F5: next_candidate
+      F6: previous_candidate
+    linear:
+      bindings:
+        F5: home
+"""
+        ),
+        "minimal_paged_cycle": (
+            SCHEMA_PREFIX.format(id="minimal_paged_cycle", name="分页循环方案")
+            + """engine:
+  processors:
+    - speller
+    - selector
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    - script_translator
+  filters:
+    - uniquifier
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+translator:
+  dictionary: paged
+  enable_user_dict: false
+  enable_sentence: false
+menu:
+  page_size: 2
+  page_down_cycle: true
+"""
+        ),
+        "minimal_table_encoder": (
+            SCHEMA_PREFIX.format(id="minimal_table_encoder", name="码表编码器方案")
+            + """engine:
+  processors:
+    - speller
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    - table_translator
+  filters:
+    - uniquifier
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+translator:
+  dictionary: encoded
+  enable_encoder: true
+  enable_user_dict: true
+menu:
+  page_size: 5
+"""
+        ),
+        "minimal_table_paged": (
+            SCHEMA_PREFIX.format(id="minimal_table_paged", name="码表多同音方案")
+            + """engine:
+  processors:
+    - speller
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    - table_translator
+  filters:
+    - uniquifier
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+translator:
+  dictionary: paged
+  enable_user_dict: false
+menu:
+  page_size: 5
+"""
+        ),
+        "minimal_paged_altkeys": (
+            SCHEMA_PREFIX.format(id="minimal_paged_altkeys", name="自定义选词键方案")
+            + """engine:
+  processors:
+    - speller
+    - selector
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    - script_translator
+  filters:
+    - uniquifier
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+translator:
+  dictionary: paged
+  enable_user_dict: false
+  enable_sentence: false
+menu:
+  page_size: 2
+  alternative_select_keys: "[]"
+"""
+        ),
+        "minimal_nav_cfg": minimal_schema(
+            "minimal_nav_cfg", "导航配置方案", "script_translator"
+        )
+        .replace(
+            "    - {when: has_menu, accept: minus, send: Page_Up}\n",
+            "    - {when: has_menu, accept: minus, send: Page_Up}\n"
+            "    - {when: always, accept: F1, set_option: _vertical}\n"
+            "    - {when: always, accept: F2, unset_option: _vertical}\n",
+            1,
+        )
+        + """navigator:
+  bindings:
+    F5: left_by_char
+    F6: right_by_char
+    F7: left_by_syllable
+    F8: right_by_syllable
+    F9: left_by_char_no_loop
+    F10: right_by_char_no_loop
+    F11: left_by_syllable_no_loop
+    F12: right_by_syllable_no_loop
+    KP_1: rewind
+    KP_2: forward
+    KP_3: home
+    KP_4: end
+    Right: noop
+    Shift+F8: left_by_char
+  vertical:
+    bindings:
+      F5: right_by_char
+      KP_1: forward
+""",
         "minimal_t9": (
             SCHEMA_PREFIX.format(id="minimal_t9", name="T9 最小状态机方案")
             + """engine:

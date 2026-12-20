@@ -152,6 +152,9 @@ pub struct Context {
     /// 每次 `notify_update` 递增；Engine 用它判断是否需要原生 `Compose`。
     update_serial: u64,
     select_notifier: SimpleNotifier,
+    /// 每次 `notify_select` 递增（C++ `select_notifier` 的序号镜像，供
+    /// `Navigator` 这类在构造时无法连接通知器的组件做 `OnSelect` 失效判断）。
+    select_serial: u64,
     commit_notifier: SimpleNotifier,
     delete_notifier: SimpleNotifier,
     abort_notifier: SimpleNotifier,
@@ -159,6 +162,31 @@ pub struct Context {
     property_notifier: NamedNotifier,
     pending_synthetic_keys: Vec<(KeyEvent, Option<String>)>,
     synthetic_key: bool,
+    /// 临时西文（inline ascii）轨道标记：C++ `AsciiComposer::is_inline_ascii_`。
+    /// 放在 Context 上以复刻 C++ `OnContextUpdate` 回调的时序（更新通知期间
+    /// 输入清空即退出临时西文并复位选项，且 option 通知先于该 update 记录）。
+    inline_ascii_active: bool,
+    /// 选中/确认候选后要补设的选项（C++ 在确认提交后同步 `set_option`）。
+    pending_options_after_select: Vec<(String, bool)>,
+    /// 待延后发出的未处理键（选中/确认候选结算拉在 engine 返回之后，
+    /// 需保持 C++ 中「处理器内通知先于 unhandled_key」的顺序）。
+    pending_unhandled_key: Option<KeyEvent>,
+    /// `Speller::AutoSelectAtMaxCodeLength` 已在本键前置阶段触发自动上屏：
+    /// C++ 同一 `if/else if` 会跳过本键的 `auto_clear: max_length/manual`
+    /// 前置清理（该判断在处理器内，跨 Session 前置检查传一次性标记）。
+    auto_selected_at_max_code: bool,
+    /// 标点键 `PushInput`/重转后待重组完成的后续判定（C++ 在处理器内同步
+    /// Compose 后立刻执行 `punctuation_is_translated` 分支）。
+    pending_punctuator_key: Option<String>,
+    /// 数字分隔符 `ConvertDigitSeparator` 已推入输入、待重组后判定
+    /// `punct_number` 段是否翻译成功（值表示是否为 `commit` 模式）。
+    pending_punctuator_digit_separator: Option<bool>,
+    /// `PairPunct` 每个标点定义的交替奇偶（C++ `map<ConfigItem, int> oddness_`），
+    /// 键为「形状 + 按键」。
+    punct_pair_oddness: BTreeMap<String, i32>,
+    /// 后处理器直接 sink 的提交文本（C++ `ShapeProcessor` 的 `engine_->sink()`）：
+    /// 不发通知、不写提交历史、不清输入，仅追加到本键最终 `get_commit` 输出。
+    pending_append_commit: String,
 }
 
 impl Context {
@@ -178,6 +206,13 @@ impl Context {
     }
 
     pub fn notify_update(&mut self) {
+        // 复刻 `AsciiComposer::OnContextUpdate`：临时西文态下输入被清空
+        // （如 Escape 取消组合）时退出临时西文并关掉 `ascii_mode`。该回调在
+        // C++ 中先于宿主侧 update 监听者执行，因此选项通知先于本次 update 记录。
+        if self.inline_ascii_active && self.input.is_empty() {
+            self.inline_ascii_active = false;
+            self.set_option_without_refresh("ascii_mode", false);
+        }
         self.update_serial = self.update_serial.wrapping_add(1);
         let notifier = std::mem::take(&mut self.update_notifier);
         for (_, callback) in &notifier.callbacks {
@@ -204,11 +239,16 @@ impl Context {
     }
 
     pub fn notify_select(&mut self) {
+        self.select_serial = self.select_serial.wrapping_add(1);
         let notifier = std::mem::take(&mut self.select_notifier);
         for (_, callback) in &notifier.callbacks {
             callback(self);
         }
         self.select_notifier = notifier;
+    }
+
+    pub fn select_serial(&self) -> u64 {
+        self.select_serial
     }
 
     pub fn connect_commit(&mut self, callback: impl Fn(&Context) + Send + 'static) -> u64 {
@@ -415,6 +455,18 @@ impl Context {
         self.caret_pos = self.input.len();
     }
 
+    /// 与 C++ `Context::set_input` 同口径：无论值是否变化都发一次 update。
+    /// `AsciiComposer` 的临时西文切换依赖这次通知触发重组。
+    pub fn set_input_forced(&mut self, input: impl Into<String>) {
+        let input = input.into();
+        if input.len() <= self.input.len() || !input.starts_with(self.input.as_str()) {
+            self.bump_composition_epoch();
+        }
+        self.input = input;
+        self.caret_pos = self.input.len();
+        self.notify_update();
+    }
+
     pub fn input(&self) -> &str {
         &self.input
     }
@@ -498,19 +550,43 @@ impl Context {
         spans
     }
 
-    /// 高亮候选；越界时钳到最后一个候选。
+    /// 准备候选并返回当前可用候选数：优先 Context 菜单镜像（Session 搬运后
+    /// 承载完整惰性翻译链），否则用末段段菜单（引擎直连路径）。
+    pub fn prepare_menu(&mut self, requested: usize) -> usize {
+        if let Some(menu) = self.menu.as_mut() {
+            return menu.prepare(requested);
+        }
+        let Some(cell) = self
+            .composition
+            .segments()
+            .last()
+            .and_then(|segment| segment.menu.as_ref())
+        else {
+            return 0;
+        };
+        let mut menu = cell.borrow_mut();
+        menu.prepare(requested)
+    }
+
+    /// 高亮候选（C++ `Context::Highlight`）：按末段菜单 `Prepare(index+1)`
+    /// 取候选数并钳位；下标未变化不发 update。
     pub fn highlight(&mut self, index: usize) -> bool {
-        let count = self.menu.as_ref().map_or(0, Menu::candidate_count);
+        let count = self.prepare_menu(index + 1);
         if count == 0 {
             return false;
         }
-        let index = index.min(count - 1);
-        if index == self.highlighted_index {
+        let new_index = index.min(count - 1);
+        let previous_index = self
+            .composition
+            .segments()
+            .last()
+            .map_or(self.highlighted_index, |segment| segment.selected_index);
+        self.highlighted_index = new_index;
+        if previous_index == new_index {
             return false;
         }
-        self.highlighted_index = index;
         if let Some(segment) = self.composition.segments_mut().last_mut() {
-            segment.selected_index = index;
+            segment.selected_index = new_index;
         }
         self.notify_update();
         true
@@ -518,7 +594,7 @@ impl Context {
 
     /// 仅移动高亮并同步末段选中下标，不发 update（处理器的纯视觉切换）。
     pub fn highlight_silent(&mut self, index: usize) -> bool {
-        let count = self.menu.as_ref().map_or(0, Menu::candidate_count);
+        let count = self.prepare_menu(index + 1);
         if count == 0 {
             return false;
         }
@@ -528,6 +604,12 @@ impl Context {
             segment.selected_index = index;
         }
         true
+    }
+
+    /// 直接改写会话高亮下标（不钳位、不发通知）。处理器已按段菜单自行
+    /// 选定候选下标时同步镜像用。
+    pub fn set_highlighted_index(&mut self, index: usize) {
+        self.highlighted_index = index;
     }
 
     pub fn append_input(&mut self, text: &str) {
@@ -1003,6 +1085,82 @@ impl Context {
     /// 取走按键请求的候选选择下标（Session 收尾走 Engine 原生选择）。
     pub fn take_pending_select_index(&mut self) -> Option<usize> {
         self.pending_select_index.take()
+    }
+
+    pub fn has_pending_select_index(&self) -> bool {
+        self.pending_select_index.is_some()
+    }
+
+    /// 临时西文轨道标记（`AsciiComposer::is_inline_ascii_` 的镜像）。
+    pub fn set_inline_ascii_active(&mut self, active: bool) {
+        self.inline_ascii_active = active;
+    }
+
+    pub fn inline_ascii_active(&self) -> bool {
+        self.inline_ascii_active
+    }
+
+    /// 选中/确认候选结算之后补设的选项（C++ 在确认后同步 `set_option`）。
+    pub fn request_option_after_select(&mut self, option: &str, value: bool) {
+        self.pending_options_after_select
+            .push((option.to_string(), value));
+    }
+
+    pub fn take_options_after_select(&mut self) -> Vec<(String, bool)> {
+        std::mem::take(&mut self.pending_options_after_select)
+    }
+
+    /// 延后发出未处理键通知（见 `pending_unhandled_key`）。
+    pub fn defer_unhandled_key(&mut self, key: &KeyEvent) {
+        self.pending_unhandled_key = Some(*key);
+    }
+
+    pub fn take_pending_unhandled_key(&mut self) -> Option<KeyEvent> {
+        self.pending_unhandled_key.take()
+    }
+
+    /// 标记 / 取走「本键已由 `AutoSelectAtMaxCodeLength` 自动上屏」一次性标记。
+    pub fn set_auto_selected_at_max_code(&mut self, value: bool) {
+        self.auto_selected_at_max_code = value;
+    }
+
+    pub fn take_auto_selected_at_max_code(&mut self) -> bool {
+        std::mem::take(&mut self.auto_selected_at_max_code)
+    }
+
+    /// 标点处理器 `PushInput`/重转后的待执行判定。
+    pub fn set_pending_punctuator_key(&mut self, key: &str) {
+        self.pending_punctuator_key = Some(key.to_string());
+    }
+
+    pub fn take_pending_punctuator_key(&mut self) -> Option<String> {
+        self.pending_punctuator_key.take()
+    }
+
+    /// 数字分隔符推入后待执行判定（`commit` 模式标记）。
+    pub fn set_pending_punctuator_digit_separator(&mut self, commit: bool) {
+        self.pending_punctuator_digit_separator = Some(commit);
+    }
+
+    pub fn take_pending_punctuator_digit_separator(&mut self) -> Option<bool> {
+        self.pending_punctuator_digit_separator.take()
+    }
+
+    /// 追加后处理器直接 sink 的提交文本（见 `pending_append_commit`）。
+    pub fn append_pending_append_commit(&mut self, text: &str) {
+        self.pending_append_commit.push_str(text);
+    }
+
+    pub fn take_pending_append_commit(&mut self) -> String {
+        std::mem::take(&mut self.pending_append_commit)
+    }
+
+    /// 取并翻转某个成对定义当前的奇偶值（C++ `PairPunct` 的 `oddness_`）。
+    pub fn bump_punct_pair_oddness(&mut self, key: &str) -> i32 {
+        let oddness = self.punct_pair_oddness.entry(key.to_string()).or_insert(0);
+        let current = *oddness;
+        *oddness = 1 - current;
+        current
     }
 
     /// Processor 请求确认当前选择。

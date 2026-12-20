@@ -43,17 +43,15 @@ fn make_engine(post: bool, counter: Arc<AtomicUsize>) -> Engine {
         let mut processors = ConfigList::new();
         processors.push(ConfigValue::String("rejector".to_string()));
         config.set_item("engine/processors", ConfigItem::List(processors));
-        if post {
-            let mut post_processors = ConfigList::new();
-            post_processors.push(ConfigValue::String("acceptor".to_string()));
-            config.set_item("engine/post_processors", ConfigItem::List(post_processors));
-        }
     }
     engine.register_processor("rejector", Arc::new(|| Box::new(Rejector)));
-    engine.register_processor(
-        "acceptor",
-        Arc::new(move || Box::new(Acceptor(counter.clone()))),
-    );
+    // C++ 的 post_processor 只有恒定槽位 `shape`（不读 `engine/post_processors`）。
+    if post {
+        engine.register_processor(
+            "shape",
+            Arc::new(move || Box::new(Acceptor(counter.clone()))),
+        );
+    }
     engine.apply_schema();
     engine
 }

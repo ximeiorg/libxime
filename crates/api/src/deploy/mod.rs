@@ -165,13 +165,11 @@ pub(crate) fn standard_engine() -> Engine {
     );
     engine.register_processor(
         "navigator",
-        Arc::new(|| Box::new(gears::Navigator) as Box<dyn engine::processor::Processor>),
+        Arc::new(|| Box::new(gears::Navigator::default()) as Box<dyn engine::processor::Processor>),
     );
     engine.register_processor(
         "punctuator",
-        Arc::new(|| {
-            Box::new(gears::Punctuator::default()) as Box<dyn engine::processor::Processor>
-        }),
+        Arc::new(|| Box::new(gears::Punctuator) as Box<dyn engine::processor::Processor>),
     );
     engine.register_processor(
         "express_editor",
@@ -193,7 +191,7 @@ pub(crate) fn standard_engine() -> Engine {
     );
     engine.register_processor(
         "key_binder",
-        Arc::new(|| Box::new(gears::KeyBinder) as Box<dyn engine::processor::Processor>),
+        Arc::new(|| Box::new(gears::KeyBinder::default()) as Box<dyn engine::processor::Processor>),
     );
     engine.register_processor(
         "shape",

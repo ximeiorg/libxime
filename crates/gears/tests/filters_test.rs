@@ -106,8 +106,6 @@ fn shape_processor_commits_fullwidth_character() {
         &config::Config::default(),
     );
     assert_eq!(result, ProcessResult::Accepted);
-    let (text, kind) = context.take_pending_commit().expect("commit");
-    assert_eq!(text, "ａ");
-    assert_eq!(kind, "raw");
+    assert_eq!(context.take_pending_append_commit(), "ａ");
     assert_eq!(format_text("a 1"), "ａ　１");
 }

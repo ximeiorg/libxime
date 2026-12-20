@@ -15,6 +15,9 @@ pub struct Session {
     pub(super) schema_id: String,
     pub(super) schema_name: String,
     pub(super) last_committed: Option<String>,
+    /// 后处理器直接 sink 的追加提交文本（C++ `ShapeProcessor` → `session.OnCommit`），
+    /// 随 `get_commit` 读走并拼在 `last_committed` 之后。
+    pub(super) pending_commit_suffix: String,
     /// 每次上屏递增；调用方靠它区分「新的一次上屏」和「还没变的上屏结果」。
     pub(super) commit_serial: u64,
     pub(super) page_size: usize,
@@ -50,6 +53,9 @@ pub struct Session {
     pub(super) prediction_iteration: i32,
     pub(super) syllable_spans: Vec<(usize, usize)>,
     pub(super) learned_entries: Vec<dict::user_dictionary::DictEntry>,
+    /// C++ `ScriptTranslator::queue_`：已识别 guess 段的学习队列，跨提交保留，
+    /// 直到出现未识别段或 Confirmed 段才 flush（`ConcatenatePhrases`）。
+    pub(super) learn_queue: Vec<commit::LearningEntry>,
     pub(super) chord_enabled: bool,
     /// schema 配置了 `ascii_composer/switch_key` 时，释放键需要透传给 Engine。
     pub(super) ascii_switch_enabled: bool,
@@ -73,6 +79,9 @@ pub struct Session {
     pub(super) enable_encoder: bool,
     pub(super) encode_commit_history: bool,
     pub(super) max_encode_phrase_length: usize,
+    /// C++ `UnityTableEncoder`：从词典 yaml 头部的 `encoder` 规则载入，
+    /// 仅 `translator/enable_encoder` 时启用，编码派生用户词。
+    pub(super) table_encoder: Option<algo::TableEncoder>,
     /// W2.7-S：Switcher（方案选单）本体与 `user.yaml` 持久化。
     pub(super) switcher: switcher::Switcher,
     pub(super) user_config: crate::user_config::UserConfig,
@@ -175,50 +184,108 @@ impl Session {
         self.page_no = 0;
     }
 
+    /// C++ `Selector::NextPage`：按末段 `selected_index + page_size` 求新页高亮，
+    /// 末页时按 `menu/page_down_cycle` 回卷页首（不回卷则消费按键但不打标签），
+    /// 翻页成功在末段打 `paging` 标签（即使高亮未变，如回卷/越界钳位）。
+    /// 无组合段（API 注入候选/无输入）时沿用 `page_no` 驱动的翻页。
     pub fn page_down(&mut self) -> bool {
-        if self.has_next_page() {
-            self.page_no += 1;
-            // 参考实现翻页是移动 `selected_index`（±page_size），高亮在页内
-            // 保持同一个相对位置，而不是每页都回到第一个。
-            let target = self.engine.context().highlighted_index() + self.page_size;
-            self.engine.context_mut().highlight(target);
-            if let Some(segment) = self
-                .engine
-                .context_mut()
-                .composition_mut()
-                .segments_mut()
-                .last_mut()
-            {
-                segment.tags.insert("paging".to_string());
+        let page_size = self.page_size.max(1);
+        let selected = self
+            .engine
+            .context()
+            .composition()
+            .segments()
+            .last()
+            .map(|segment| segment.selected_index);
+        let Some(selected) = selected else {
+            if self.has_next_page() {
+                self.page_no += 1;
+                let target = self.engine.context().highlighted_index() + page_size;
+                self.engine.context_mut().highlight(target);
+                return true;
             }
-            true
-        } else {
-            false
+            return false;
+        };
+        if self.engine.context().menu().is_none() {
+            return false;
         }
+        let index = selected + page_size;
+        let page_start = (index / page_size) * page_size;
+        let candidate_count = self
+            .engine
+            .context_mut()
+            .menu_mut()
+            .map(|menu| menu.prepare(page_start + page_size))
+            .unwrap_or(0);
+        let target = if candidate_count <= page_start {
+            let page_down_cycle = self
+                .engine
+                .schema()
+                .config()
+                .get_bool("menu/page_down_cycle")
+                .unwrap_or(false);
+            if page_down_cycle {
+                0
+            } else {
+                // no-op；仍消费按键（不写 paging 标签，也不发 update）。
+                return true;
+            }
+        } else if index >= candidate_count {
+            candidate_count - 1
+        } else {
+            index
+        };
+        self.engine.context_mut().highlight(target);
+        if let Some(segment) = self
+            .engine
+            .context_mut()
+            .composition_mut()
+            .segments_mut()
+            .last_mut()
+        {
+            segment.tags.insert("paging".to_string());
+        }
+        self.page_no = target / page_size;
+        true
     }
 
+    /// C++ `Selector::PreviousPage`：`selected_index < page_size` 回到 0，否则减
+    /// 一页；无论是否移动都在末段打 `paging` 标签。
     pub fn page_up(&mut self) -> bool {
-        if self.page_no > 0 {
-            self.page_no -= 1;
-            let target = self
-                .engine
-                .context()
-                .highlighted_index()
-                .saturating_sub(self.page_size);
-            self.engine.context_mut().highlight(target);
-            if let Some(segment) = self
-                .engine
-                .context_mut()
-                .composition_mut()
-                .segments_mut()
-                .last_mut()
-            {
-                segment.tags.insert("paging".to_string());
+        let page_size = self.page_size.max(1);
+        let selected = self
+            .engine
+            .context()
+            .composition()
+            .segments()
+            .last()
+            .map(|segment| segment.selected_index);
+        let Some(selected) = selected else {
+            if self.page_no > 0 {
+                self.page_no -= 1;
+                let target = self
+                    .engine
+                    .context()
+                    .highlighted_index()
+                    .saturating_sub(page_size);
+                self.engine.context_mut().highlight(target);
+                return true;
             }
-            true
-        } else {
-            false
+            return false;
+        };
+        let target = selected.saturating_sub(page_size);
+        self.engine.context_mut().highlight(target);
+        if let Some(segment) = self
+            .engine
+            .context_mut()
+            .composition_mut()
+            .segments_mut()
+            .last_mut()
+        {
+            segment.tags.insert("paging".to_string());
         }
+        self.page_no = target / page_size;
+        true
     }
 
     pub fn has_next_page(&mut self) -> bool {

@@ -15,7 +15,8 @@ pub use chord_processor::StreamingChordProcessor;
 pub mod key_pipeline;
 pub use key_pipeline::{
     AsciiComposer, ExpressEditor, KeyBinder, Matcher, MatcherWithConfig, Navigator,
-    PunctSegmentorWithConfig, PunctTranslator, Punctuator, Recognizer, Selector, Speller,
+    PunctSegmentorWithConfig, PunctTranslator, Punctuator, PunctuatorAction, Recognizer, Selector,
+    Speller, punctuator_digit_separator_action, punctuator_post_action,
 };
 
 pub mod charset_filter;

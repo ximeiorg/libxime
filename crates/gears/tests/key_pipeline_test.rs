@@ -68,7 +68,7 @@ fn key_binder_sends_page_up() {
         "key_binder:\n  bindings:\n    - { when: has_menu, accept: minus, send: Page_Up }\n",
     )
     .unwrap();
-    let mut binder = gears::KeyBinder;
+    let mut binder = gears::KeyBinder::default();
     let result = binder.process_key(&KeyEvent::new(u32::from(b'-'), 0), &mut context, &config);
     assert_eq!(result, engine::processor::ProcessResult::Accepted);
     let queued = context.take_pending_synthetic_keys();
@@ -201,31 +201,35 @@ fn editor_moves_caret_and_deletes_at_position() {
     assert_eq!(result, engine::processor::ProcessResult::Accepted);
     assert_eq!(context.input(), "i");
     assert_eq!(context.caret_pos(), 0);
-    let result = editor.process_key(&KeyEvent::new(0xff53, 0), &mut context, &config);
-    assert_eq!(result, engine::processor::ProcessResult::Accepted);
+    // C++ Editor 不处理方向键：光标右移由 Navigator 负责。
+    let mut navigator = Navigator::default();
+    assert_eq!(
+        navigator.process_key(&KeyEvent::new(0xff53, 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
     assert_eq!(context.caret_pos(), 1);
     let result = editor.process_key(&KeyEvent::new(0xff9f, 0), &mut context, &config);
     assert_eq!(result, engine::processor::ProcessResult::Noop);
 }
 
 #[test]
-fn navigator_highlights_candidates_with_arrows() {
+fn selector_highlights_candidates_with_arrows_in_linear_layout() {
     let mut context = context_with_candidate("甲");
     // C++ Selector 键位只在 linear 布局绑定 Left/Right（stacked 直达
-    // Navigator 移光标）；Rust 的 Navigator 代为接管这份高亮。
+    // Navigator 移光标）。
     context.set_option("_linear", true);
     context
         .ensure_menu()
         .add_candidate(Arc::new(SimpleCandidate::new("phrase", 0, 1, "乙")));
     let config = Config::default();
-    let mut navigator = gears::Navigator;
+    let mut selector = Selector;
     assert_eq!(
-        navigator.process_key(&KeyEvent::new(0xff53, 0), &mut context, &config),
+        selector.process_key(&KeyEvent::new(0xff53, 0), &mut context, &config),
         engine::processor::ProcessResult::Accepted
     );
     assert_eq!(context.highlighted_index(), 1);
     assert_eq!(
-        navigator.process_key(&KeyEvent::new(0xff51, 0), &mut context, &config),
+        selector.process_key(&KeyEvent::new(0xff51, 0), &mut context, &config),
         engine::processor::ProcessResult::Accepted
     );
     assert_eq!(context.highlighted_index(), 0);
@@ -237,7 +241,7 @@ fn navigator_arrows_move_caret_in_stacked_layout() {
     context.set_input("ni");
     context.set_caret_pos(2);
     let config = Config::default();
-    let mut navigator = gears::Navigator;
+    let mut navigator = gears::Navigator::default();
     // stacked：Selector 不绑 Left/Right，Navigator 逐字符移光标并发 update。
     assert_eq!(
         navigator.process_key(&KeyEvent::new(0xff51, 0), &mut context, &config),
@@ -268,11 +272,19 @@ fn navigator_arrows_move_caret_in_stacked_layout() {
 fn navigator_syllable_jump_position_before_delimiter() {
     let mut context = Context::new();
     context.set_input("ni'hao");
+    {
+        let comp = context.composition_mut();
+        comp.reset("ni'hao");
+        comp.add_segment(Segment::new(0, 2));
+        comp.forward();
+        comp.add_segment(Segment::new(2, 3));
+        comp.forward();
+        comp.add_segment(Segment::new(3, 6));
+    }
     context.set_caret_pos(6);
-    context.set_syllable_spans(vec![(0, 2), (3, 6)]);
     let mut config = Config::default();
     config.set_string("speller/delimiter", " '");
-    let mut navigator = gears::Navigator;
+    let mut navigator = gears::Navigator::default();
     // 默认 after_delimiter：Ctrl+Left 跳到分隔符后的音节起点 3。
     assert_eq!(
         navigator.process_key(
@@ -320,7 +332,7 @@ fn navigator_left_jumps_between_syllable_spans() {
     }
     context.set_caret_pos(5);
     let config = Config::default();
-    let mut navigator = gears::Navigator;
+    let mut navigator = gears::Navigator::default();
     // 多段且 caret 落在顶点：按切分点跳转而非逐字符。
     assert_eq!(
         navigator.process_key(&KeyEvent::new(0xff51, 0), &mut context, &config),
@@ -442,7 +454,7 @@ fn navigator_keypad_moves_caret_and_notifies_update() {
     let mut context = Context::new();
     context.set_input("ni");
     let serial = context.update_serial();
-    let mut navigator = Navigator;
+    let mut navigator = Navigator::default();
     assert_eq!(
         navigator.process_key(&KeyEvent::new(0xff96, 0), &mut context, &config),
         engine::processor::ProcessResult::Accepted
@@ -481,9 +493,10 @@ fn editor_ctrl_arrows_jump_between_syllables() {
     context.composition_mut().segments_mut().push(segment);
     context.set_caret_pos(5);
     let config = Config::default();
-    let mut editor = ExpressEditor::default();
+    // C++ Ctrl+Left 音节跳转归 Navigator；编辑器只处理 Ctrl+BackSpace。
+    let mut navigator = Navigator::default();
     assert_eq!(
-        editor.process_key(
+        navigator.process_key(
             &KeyEvent::new(0xff51, engine::key_table::CONTROL_MASK),
             &mut context,
             &config
@@ -491,6 +504,7 @@ fn editor_ctrl_arrows_jump_between_syllables() {
         engine::processor::ProcessResult::Accepted
     );
     assert_eq!(context.caret_pos(), 2);
+    let mut editor = ExpressEditor::default();
     assert_eq!(
         editor.process_key(
             &KeyEvent::new(0xff08, engine::key_table::CONTROL_MASK),
@@ -576,23 +590,39 @@ fn navigator_vertical_uses_up_down_and_moves_caret() {
         .add_candidate(Arc::new(SimpleCandidate::new("phrase", 0, 1, "乙")));
     context.set_option("_vertical", true);
     let config = Config::default();
-    let mut navigator = gears::Navigator;
+    // 竖排堆叠：Selector 绑 Right=PrevCandidate / Left=NextCandidate。
+    let mut selector = Selector;
+    assert_eq!(
+        selector.process_key(&KeyEvent::new(0xff51, 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.highlighted_index(), 1);
+    // 竖排 Navigator：Down=Forward / Up=Rewind。
+    context.set_input("nihao");
+    {
+        let comp = context.composition_mut();
+        comp.reset("nihao");
+        comp.add_segment(Segment::new(0, 2));
+        comp.forward();
+        comp.add_segment(Segment::new(2, 5));
+    }
+    context.set_caret_pos(5);
+    let mut navigator = gears::Navigator::default();
     assert_eq!(
         navigator.process_key(&KeyEvent::new(0xff54, 0), &mut context, &config),
         engine::processor::ProcessResult::Accepted
     );
-    assert_eq!(context.highlighted_index(), 1);
+    assert_eq!(context.caret_pos(), 2);
     assert_eq!(
         navigator.process_key(&KeyEvent::new(0xff52, 0), &mut context, &config),
         engine::processor::ProcessResult::Accepted
     );
-    assert_eq!(context.highlighted_index(), 0);
-    context.set_input("nihao");
+    assert_eq!(context.caret_pos(), 0);
     context.set_caret_pos(5);
-    context.set_syllable_spans(vec![(0, 2), (2, 5)]);
+    // 竖排默认键位：Ctrl+Up = LeftBySyllable（Left/Right 归 Selector）。
     assert_eq!(
         navigator.process_key(
-            &KeyEvent::new(0xff51, engine::key_table::CONTROL_MASK),
+            &KeyEvent::new(0xff52, engine::key_table::CONTROL_MASK),
             &mut context,
             &config
         ),
@@ -607,18 +637,19 @@ fn navigator_vertical_uses_up_down_and_moves_caret() {
 }
 
 #[test]
-fn navigator_uses_segment_spans_for_syllable_jump() {
-    use engine::segmentation::Segment;
-    use engine::spans::Spans;
-
+fn navigator_uses_segment_bounds_for_syllable_jump() {
     let mut context = Context::new();
     context.set_input("nihao");
-    let mut segment = Segment::new(0, 5);
-    segment.spans = Spans::from_vertices(vec![0, 2, 5]);
-    context.composition_mut().segments_mut().push(segment);
+    {
+        let comp = context.composition_mut();
+        comp.reset("nihao");
+        comp.add_segment(Segment::new(0, 2));
+        comp.forward();
+        comp.add_segment(Segment::new(2, 5));
+    }
     context.set_caret_pos(5);
     let config = Config::default();
-    let mut navigator = gears::Navigator;
+    let mut navigator = gears::Navigator::default();
     assert_eq!(
         navigator.process_key(
             &KeyEvent::new(0xff51, engine::key_table::CONTROL_MASK),

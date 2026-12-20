@@ -547,6 +547,7 @@ impl ScriptTranslator {
                 blacklist: self.blacklist.clone(),
                 cache: std::collections::VecDeque::new(),
                 user_cache: std::collections::VecDeque::new(),
+                user_constructed: false,
                 user_done: false,
             }))
         };
@@ -773,6 +774,8 @@ struct TableEntryTranslation {
     blacklist: HashSet<String>,
     cache: std::collections::VecDeque<CandidatePtr>,
     user_cache: std::collections::VecDeque<CandidatePtr>,
+    /// 用户缓存队首是否为 encoder 派生词（C++ `is_constructed`）。
+    user_constructed: bool,
     user_done: bool,
 }
 
@@ -845,8 +848,23 @@ impl TableEntryTranslation {
         let Some(user_dict) = &self.user_dict else {
             return;
         };
-        for entry in user_dict.lookup_words(&self.code, true) {
+        // C++ `LazyTableTranslation::FetchUserPhrases` 先取精确条目（含
+        // encoder 派生词，注释为 `☯`），命中才短路预测查询；派生词不参与
+        // 预测补全。`lookup_words(code, false)` 扫普通 + 派生精确前缀，
+        // `lookup_words(code, true)` 只扫普通补全。
+        let entries = {
+            let exact = user_dict.lookup_words(&self.code, false);
+            if exact.is_empty() {
+                user_dict.lookup_words(&self.code, true)
+            } else {
+                exact
+            }
+        };
+        for (index, entry) in entries.into_iter().enumerate() {
             let incomplete = entry.remaining_code_length > 0;
+            if index == 0 {
+                self.user_constructed = entry.constructed;
+            }
             let entry_code = self.dictionary.decode(&entry.code).join(" ");
             let comment = apply_format(&self.comment_format, &entry.comment);
             // 用户分支：质量 +0.5。
@@ -882,7 +900,9 @@ impl TableEntryTranslation {
         let Some(table) = self.cache.front() else {
             return true;
         };
-        !(table.candidate_type() == "table" && user.candidate_type() == "completion")
+        // C++ `PreferUserPhrase`：码表精确且（用户补全或构造词）时码表优先。
+        !(table.candidate_type() == "table"
+            && (user.candidate_type() == "completion" || self.user_constructed))
     }
 }
 
@@ -893,6 +913,7 @@ impl Translation for TableEntryTranslation {
         // 推进当前偏好的一侧。
         if self.prefer_user() {
             self.user_cache.pop_front();
+            self.user_constructed = false;
         } else {
             self.cache.pop_front();
             self.fetch();
@@ -908,6 +929,7 @@ impl Translation for TableEntryTranslation {
         let table = self.cache.front().cloned();
         match (user, table) {
             (Some(user), Some(_)) if self.prefer_user() => Some(user),
+            (Some(user), None) => Some(user),
             (_, table) => table,
         }
     }

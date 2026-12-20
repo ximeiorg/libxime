@@ -521,6 +521,13 @@ impl Session {
     pub fn attach_dictionary(&mut self, data_dir: &Path, name: &str) {
         self.translators.clear();
         self.dictionaries.clear();
+        // 与 C++ `UnityTableEncoder::Load` 一致：仅启用编码器时从词典 yaml
+        // 的 `encoder` 规则载入；换方案/换词典后旧编码器必须失效。
+        self.table_encoder = if self.enable_encoder {
+            dict::dictionary::load_encoder(&data_dir.join(format!("{name}.dict.yaml")))
+        } else {
+            None
+        };
         self.add_dictionary(data_dir, name);
     }
 

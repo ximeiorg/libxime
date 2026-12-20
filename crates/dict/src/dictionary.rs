@@ -54,6 +54,15 @@ fn dict_header_config(path: &Path) -> Option<Config> {
     Config::from_yaml_str(&header).ok()
 }
 
+/// 读取词典 yaml 头部的 `encoder` 规则（对应 C++ `UnityTableEncoder::Load`
+/// 从 `reverse.bin` 的 dict settings 恢复规则编码器）。部署期词典 yaml 与
+/// 产物同目录，缺失或无规则时返回 None。
+pub fn load_encoder(dict_file: &Path) -> Option<TableEncoder> {
+    let config = dict_header_config(dict_file)?;
+    let mut encoder = TableEncoder::new();
+    encoder.load_settings(&config).then_some(encoder)
+}
+
 fn load_compiler_settings(dict_files: &[impl AsRef<Path>]) -> CompilerSettings {
     let mut settings = CompilerSettings {
         use_preset_vocabulary: false,

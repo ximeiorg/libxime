@@ -101,12 +101,14 @@ impl XimeApi {
                 session.enable_encoder = config
                     .get_bool("translator/enable_encoder")
                     .unwrap_or(false);
+                // C++ `TableTranslator` 成员默认：`encode_commit_history_ = true`、
+                // `max_phrase_length_ = 5`（table_translator.h）。
                 session.encode_commit_history = config
                     .get_bool("translator/encode_commit_history")
-                    .unwrap_or(false);
+                    .unwrap_or(true);
                 session.max_encode_phrase_length = config
                     .get_int("translator/max_phrase_length")
-                    .unwrap_or(0)
+                    .unwrap_or(5)
                     .max(0) as usize;
                 session.table_translator = translators.is_some_and(|list| {
                     list.iter().any(|item| {

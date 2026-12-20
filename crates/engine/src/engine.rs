@@ -235,7 +235,12 @@ impl Engine {
         self.processor_instances.clear();
         self.processor_instances
             .resize_with(self.processors.len(), || None);
-        self.post_processors = self.read_specs("engine/post_processors");
+        // C++ `ConcreteEngine::InitializeComponents` 恒定创建 `shape_processor`
+        // 作为后处理器（不读取 schema 的 `engine/post_processors`）。
+        self.post_processors = vec![ProcessorSpec {
+            name: "shape".to_string(),
+            when: None,
+        }];
         self.post_processor_instances.clear();
         self.post_processor_instances
             .resize_with(self.post_processors.len(), || None);
@@ -445,6 +450,17 @@ impl Engine {
         true
     }
 
+    /// `select` 的延后 select 通知版本：会话在提交收尾/预测刷新之后补发
+    /// `notify_select`（C++ 通知顺序 `commit → update → update → select`）。
+    pub fn select_deferred(&mut self, index: usize) -> bool {
+        if !self.context.set_selected_candidate(index) {
+            return false;
+        }
+        self.on_select();
+        self.sync_composition();
+        true
+    }
+
     /// 按键选词走原生提交：候选按整串输入确认（保持旧键盘路径直接上屏）。
     pub fn select_covering_input(&mut self, index: usize) -> bool {
         if !self.select_covering_input_deferred(index) {
@@ -502,7 +518,10 @@ impl Engine {
         let reached_caret_pos = end >= self.context.caret_pos();
         self.context.composition_mut().forward();
         if reached_caret_pos {
+            // C++ `Context::set_caret_pos` 无条件发 update（触发 `OnContextUpdate`
+            // 重组）；此处位置必已变化，通知在 select 通知之前。
             self.context.set_caret_pos(input_len);
+            self.context.notify_update();
         }
         self.compose();
     }
@@ -551,7 +570,14 @@ impl Engine {
         self.last_committed = if self.context.get_option("dumb") {
             String::new()
         } else {
-            crate::composition::commit_text(self.context.composition())
+            let text = crate::composition::commit_text(self.context.composition());
+            // C++ `Engine::OnCommit`: `FormatText`（全角形态转换）作用于上屏文本，
+            // 提交历史保持原始文本。
+            if self.context.get_option("full_shape") {
+                crate::composition::format_full_shape(&text)
+            } else {
+                text
+            }
         };
         self.commit_serial = self.commit_serial.wrapping_add(1);
         self.context.notify_commit();
@@ -728,7 +754,14 @@ impl Engine {
             }
         }
         if !context.has_pending_commit_composition() {
-            context.notify_unhandled_key(key);
+            // `pending_select_index` 的候选选择/确认由 Session 在按键返回后
+            // 结算（会发 commit/update/select 通知）；C++ 中这些通知发生在
+            // 处理器内部、早于 ProcessKey 末尾的 unhandled_key，因此延后补发。
+            if context.has_pending_select_index() {
+                context.defer_unhandled_key(key);
+            } else {
+                context.notify_unhandled_key(key);
+            }
         }
         false
     }

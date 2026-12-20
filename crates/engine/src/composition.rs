@@ -269,3 +269,24 @@ pub fn commit_text(segmentation: &Segmentation) -> String {
 fn slice(text: &str, start: usize, end: usize) -> &str {
     text.get(start..end).unwrap_or("")
 }
+
+/// C++ `ShapeFormatter::Format`：全角形态转换（空格→U+3000、可打印 ASCII→
+/// 全角对应字符，其余原样）。调用方按 `full_shape` 选项决定是否应用。
+pub fn format_full_shape(text: &str) -> String {
+    let bytes = text.as_bytes();
+    if bytes.iter().all(|&byte| !(0x20..=0x7e).contains(&byte)) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch == ' ' {
+            out.push('\u{3000}');
+        } else if ('!'..='~').contains(&ch) {
+            let wide = 0xFF01 + (ch as u32 - 0x21);
+            out.push(char::from_u32(wide).unwrap_or(ch));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}

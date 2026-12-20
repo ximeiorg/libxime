@@ -1887,6 +1887,101 @@
     "reset_user": true
   },
   {
+    "name": "fluid-sentence-confirm-then-return-commits-sentence",
+    "schema": "minimal_fluid",
+    "keys": [
+      "b",
+      "n",
+      "i",
+      "space",
+      "Return"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "learn-queue-express-direct-commit-combined",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "N",
+      "m",
+      "a",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "learn-queue-express-direct-commit-persist-only",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "N"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "learn-queue-express-core-upper",
+    "schema": "minimal_core_word_length",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "N",
+      "m",
+      "a",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "learn-queue-express-core-three",
+    "schema": "minimal_core_word_length",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "N",
+      "s",
+      "h",
+      "i",
+      "N",
+      "j",
+      "i",
+      "e",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "learn-queue-fluid-upper-flush-boundary",
+    "schema": "minimal_fluid",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "N",
+      "m",
+      "a",
+      "space",
+      "Return"
+    ],
+    "reset_user": true
+  },
+  {
     "name": "fluid-editor-backspace-after-confirm",
     "schema": "minimal_fluid",
     "keys": [
@@ -2584,6 +2679,1490 @@
       "a",
       "o",
       "Control+Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-inline-toggle",
+    "schema": "minimal_switch_inline",
+    "keys": [
+      "n",
+      "i",
+      "Shift_L",
+      "Release+Shift_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-inline-type-space",
+    "schema": "minimal_switch_inline",
+    "keys": [
+      "n",
+      "i",
+      "Shift_L",
+      "Release+Shift_L",
+      "h",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-inline-toggle-back",
+    "schema": "minimal_switch_inline",
+    "keys": [
+      "n",
+      "i",
+      "Shift_L",
+      "Release+Shift_L",
+      "Shift_L",
+      "Release+Shift_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-inline-modified-back",
+    "schema": "minimal_switch_inline",
+    "keys": [
+      "n",
+      "i",
+      "Shift_L",
+      "Release+Shift_L",
+      "h",
+      "Shift_L",
+      "Release+Shift_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-commit-text",
+    "schema": "minimal_switch_commit_text",
+    "keys": [
+      "n",
+      "i",
+      "Shift_L",
+      "Release+Shift_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-commit-code",
+    "schema": "minimal_switch_commit_code",
+    "keys": [
+      "n",
+      "i",
+      "Shift_L",
+      "Release+Shift_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-set",
+    "schema": "minimal_switch_set",
+    "keys": [
+      "n",
+      "i",
+      "Shift_L",
+      "Release+Shift_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-set-unset",
+    "schema": "minimal_switch_set",
+    "keys": [
+      "n",
+      "i",
+      "Shift_L",
+      "Release+Shift_L",
+      "Control_L",
+      "Release+Control_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-inline-upper",
+    "schema": "minimal_switch_inline_upper",
+    "keys": [
+      "N",
+      "i",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-inline-keypad",
+    "schema": "minimal_switch_inline_keypad",
+    "keys": [
+      "n",
+      "i",
+      "KP_1",
+      "KP_2",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-commit-text-partial",
+    "schema": "minimal_switch_commit_text",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "Shift_L",
+      "Release+Shift_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-commit-text-raw",
+    "schema": "minimal_switch_commit_text",
+    "keys": [
+      "z",
+      "z",
+      "Shift_L",
+      "Release+Shift_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-commit-code-idle",
+    "schema": "minimal_switch_commit_code",
+    "keys": [
+      "Shift_L",
+      "Release+Shift_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-commit-code-raw",
+    "schema": "minimal_switch_commit_code",
+    "keys": [
+      "z",
+      "z",
+      "Shift_L",
+      "Release+Shift_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-inline-idle",
+    "schema": "minimal_switch_inline",
+    "keys": [
+      "Shift_L",
+      "Release+Shift_L",
+      "n"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-inline-escape",
+    "schema": "minimal_switch_inline",
+    "keys": [
+      "n",
+      "i",
+      "Shift_L",
+      "Release+Shift_L",
+      "Escape"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-set-idle",
+    "schema": "minimal_switch_set",
+    "keys": [
+      "Shift_L",
+      "Release+Shift_L",
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-set-unset-composing",
+    "schema": "minimal_switch_set",
+    "keys": [
+      "Shift_L",
+      "Release+Shift_L",
+      "Control_L",
+      "Release+Control_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-inline-upper-after-lower",
+    "schema": "minimal_switch_inline_upper",
+    "keys": [
+      "n",
+      "N",
+      "i",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-inline-after-commit",
+    "schema": "minimal_switch_inline",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "n",
+      "i",
+      "Shift_L",
+      "Release+Shift_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-inline-upper-after-commit",
+    "schema": "minimal_switch_inline_upper",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "N"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-commit-text-punct",
+    "schema": "minimal_switch_commit_text",
+    "keys": [
+      ",",
+      "Shift_L",
+      "Release+Shift_L"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-commit-text-esc",
+    "schema": "minimal_switch_commit_text",
+    "keys": [
+      "Escape"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-toggle-index",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F1"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-toggle-index-cycle",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F1",
+      "F1",
+      "F1",
+      "F1"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-toggle-name",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-set-name",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F3"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-set-then-switcher",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F3",
+      "F4"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-toggle-oob",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F5"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-toggle-index1",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F6",
+      "F6"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-set-lit-index",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F7"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-set-unset-en",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F3",
+      "F8"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-unset-en-idle",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F8"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-set-unset-zh",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F3",
+      "F9"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-cycle-after-set",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F3",
+      "F10",
+      "F10"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-cycle-after-set-en",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F3",
+      "F1"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-priority-composing",
+    "schema": "minimal_kb_priority",
+    "keys": [
+      "n",
+      "F1"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-priority-idle",
+    "schema": "minimal_kb_priority",
+    "keys": [
+      "F1"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-same-whence-order",
+    "schema": "minimal_kb_priority",
+    "keys": [
+      "F2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-period-reinterpret",
+    "schema": "minimal_kb_period",
+    "keys": [
+      "n",
+      "period",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-period-twice",
+    "schema": "minimal_kb_period",
+    "keys": [
+      "n",
+      "period",
+      "period",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-period-enddot",
+    "schema": "minimal_kb_period",
+    "keys": [
+      "n",
+      "i",
+      "period",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "switch-inline-upper-mixed",
+    "schema": "minimal_switch_inline_upper",
+    "keys": [
+      "N",
+      "i",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-set-then-unset",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F3",
+      "F4"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "kb-radio-unset-idle",
+    "schema": "minimal_kb_radio",
+    "keys": [
+      "F4"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "matcher-spanned-pop",
+    "schema": "minimal_matcher",
+    "keys": [
+      "n",
+      "i",
+      ",",
+      "!"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "matcher-spanned-full",
+    "schema": "minimal_matcher",
+    "keys": [
+      "n",
+      "!"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "matcher-spanned-letter-after",
+    "schema": "minimal_matcher",
+    "keys": [
+      "n",
+      "i",
+      ",",
+      "!",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sp-prev-delim",
+    "schema": "minimal_speller_auto_prev",
+    "keys": [
+      "n",
+      "i",
+      "'"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sp-prev-delim-h",
+    "schema": "minimal_speller_auto_prev",
+    "keys": [
+      "n",
+      "i",
+      "'",
+      "h"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sp-prev-space",
+    "schema": "minimal_speller_auto_prev",
+    "keys": [
+      "n",
+      "i",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sp-prev-delim2",
+    "schema": "minimal_speller_auto_prev",
+    "keys": [
+      "n",
+      "i",
+      "'",
+      "'"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sp-maxcode-manual",
+    "schema": "minimal_speller_max_length_no_auto",
+    "keys": [
+      "n",
+      "i",
+      "h"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sp-reverse-auto-ni",
+    "schema": "minimal_reverse_auto",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sp-reverse-auto-nih",
+    "schema": "minimal_reverse_auto",
+    "keys": [
+      "n",
+      "i",
+      "h"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sp-maxcode-manual-commit",
+    "schema": "minimal_speller_maxcode_manual",
+    "keys": [
+      "n",
+      "i",
+      "h"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sp-auto-page1-ni",
+    "schema": "minimal_speller_auto_page1",
+    "keys": [
+      "n",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sp-auto-page1-nih",
+    "schema": "minimal_speller_auto_page1",
+    "keys": [
+      "n",
+      "i",
+      "h"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-pair-prefix",
+    "schema": "minimal_punct_pair_quote",
+    "keys": [
+      "n",
+      "i",
+      "'"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-pair-prefix-again",
+    "schema": "minimal_punct_pair_quote",
+    "keys": [
+      "n",
+      "i",
+      "'",
+      "'"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-pair-mixed",
+    "schema": "minimal_punct_pair_quote",
+    "keys": [
+      "n",
+      "i",
+      "'",
+      "a",
+      "'"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-pair-triple",
+    "schema": "minimal_punct_pair_quote",
+    "keys": [
+      "'",
+      "'",
+      "'"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-pair-letter-between",
+    "schema": "minimal_punct_pair_quote",
+    "keys": [
+      "'",
+      "n",
+      "'"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-fluid-pair",
+    "schema": "minimal_fluid_punct_pair",
+    "keys": [
+      "'",
+      "space",
+      "'"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-fluid-value",
+    "schema": "minimal_fluid",
+    "keys": [
+      "."
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-full-shape-comma",
+    "schema": "minimal_punct_shape",
+    "keys": [
+      ","
+    ],
+    "reset_user": true,
+    "options": {
+      "full_shape": true
+    }
+  },
+  {
+    "name": "punct-half-comma",
+    "schema": "minimal_punct_shape",
+    "keys": [
+      ","
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-digit-nodef",
+    "schema": "minimal_punct_nodef",
+    "keys": [
+      "1",
+      ".",
+      "2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-digit-space",
+    "schema": "minimal",
+    "keys": [
+      "1",
+      ".",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-digit-alpha",
+    "schema": "minimal",
+    "keys": [
+      "1",
+      ".",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-digit-trail",
+    "schema": "minimal",
+    "keys": [
+      "1",
+      "."
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-digit-commit-space",
+    "schema": "minimal_digit_separator",
+    "keys": [
+      "1",
+      ".",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-digit-commit-alpha",
+    "schema": "minimal_digit_separator",
+    "keys": [
+      "1",
+      ".",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-value-prefix",
+    "schema": "minimal_punct_value",
+    "keys": [
+      "n",
+      "i",
+      "."
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-value-prefix-follow",
+    "schema": "minimal_punct_value",
+    "keys": [
+      "n",
+      "i",
+      ".",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-fluid-value-single",
+    "schema": "minimal_fluid_punct_value",
+    "keys": [
+      "."
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-fluid-value-space",
+    "schema": "minimal_fluid_punct_value",
+    "keys": [
+      "n",
+      "i",
+      ".",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-commit-prefix",
+    "schema": "minimal_punct_commit_prefix",
+    "keys": [
+      "n",
+      "i",
+      ","
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-commit-prefix-follow",
+    "schema": "minimal_punct_commit_prefix",
+    "keys": [
+      "n",
+      "i",
+      ",",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "punct-full-shape-digit",
+    "schema": "minimal_digit_separator",
+    "keys": [
+      "1",
+      ".",
+      "2"
+    ],
+    "reset_user": true,
+    "options": {
+      "full_shape": true
+    }
+  },
+  {
+    "name": "punct-full-shape-space-use",
+    "schema": "minimal_punct_space",
+    "keys": [
+      "space"
+    ],
+    "reset_user": true,
+    "options": {
+      "full_shape": true
+    }
+  },
+  {
+    "name": "sel-cfg-next",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "n",
+      "i",
+      "F5"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-next-twice",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "n",
+      "i",
+      "F5",
+      "F5"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-prev-start",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "n",
+      "i",
+      "F6"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-nextpage",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "n",
+      "i",
+      "F7"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-prevpage",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "n",
+      "i",
+      "F7",
+      "F8"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-home",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "n",
+      "i",
+      "F5",
+      "F9"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-end",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "n",
+      "i",
+      "F5",
+      "F10"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-end-caret-not-end",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "n",
+      "i",
+      "Home",
+      "F10"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-noop-up",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "n",
+      "i",
+      "F5",
+      "Up"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-page-select1",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "n",
+      "i",
+      "F7",
+      "1"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-page-select2",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "n",
+      "i",
+      "F7",
+      "2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-page-select-oob",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "n",
+      "i",
+      "F7",
+      "3"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-linear-next",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "F2",
+      "n",
+      "i",
+      "F6"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-linear-prev-start",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "F2",
+      "n",
+      "i",
+      "F5"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-linear-left-highlight",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "F2",
+      "n",
+      "i",
+      "F6",
+      "Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-linear-nextpage",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "F2",
+      "n",
+      "i",
+      "Down"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-linear-prevpage",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "F2",
+      "n",
+      "i",
+      "Down",
+      "F7"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-vertical-stacked-left",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "F1",
+      "n",
+      "i",
+      "Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-vertical-stacked-left-right",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "F1",
+      "n",
+      "i",
+      "Left",
+      "Right"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-vertical-linear-home",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "F1",
+      "F2",
+      "n",
+      "i",
+      "Left",
+      "F5"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-vertical-linear-right",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "F1",
+      "F2",
+      "n",
+      "i",
+      "Right"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-reset-layout",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "F2",
+      "n",
+      "i",
+      "F11",
+      "Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cfg-paged-end",
+    "schema": "minimal_paged_selector",
+    "keys": [
+      "n",
+      "i",
+      "Page_Down",
+      "Page_Down",
+      "Page_Down",
+      "Page_Down"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-cycle-page-wrap",
+    "schema": "minimal_paged_cycle",
+    "keys": [
+      "n",
+      "i",
+      "Page_Down",
+      "Page_Down",
+      "Page_Down",
+      "Page_Down"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-altkeys-1",
+    "schema": "minimal_paged_altkeys",
+    "keys": [
+      "n",
+      "i",
+      "["
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-altkeys-2",
+    "schema": "minimal_paged_altkeys",
+    "keys": [
+      "n",
+      "i",
+      "]"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-altkeys-page2-1",
+    "schema": "minimal_paged_altkeys",
+    "keys": [
+      "n",
+      "i",
+      "Page_Down",
+      "["
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "sel-altkeys-digit-ignored",
+    "schema": "minimal_paged_altkeys",
+    "keys": [
+      "n",
+      "i",
+      "2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-left",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-left-right",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "Left",
+      "Right"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-rewind-multi",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-rewind-multi-twice",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "Left",
+      "Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-rewind-multi-cycle",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "Left",
+      "Left",
+      "Left"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-f5-left-char",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "F5"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-f5-at-start",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "Home",
+      "F5"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-f6-at-end",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "F6"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-f9-noloop-start",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "Home",
+      "F9"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-f10-noloop-end",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "F10"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-f7-left-syllable",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "F7"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-f8-right-syllable",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "Home",
+      "F8"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-f11-left-syllable-noloop",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "Home",
+      "F11"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-f12-right-syllable-noloop",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "Home",
+      "F12"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-kp1-rewind",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "KP_1"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-kp2-forward",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "Home",
+      "KP_2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-kp3-home-kp4-end",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "Home",
+      "KP_4",
+      "KP_3"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-right-noop",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "Home",
+      "Right"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-shift-f8-exact",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "Shift+F8"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-shift-right-fallback-ctrl",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "Home",
+      "Shift+Right"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-shift-f6-ignore-shift",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "Shift+F6"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-alt-right",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "Alt+Right"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-vertical-f5",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "F1",
+      "n",
+      "i",
+      "F5"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-vertical-kp1",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "F1",
+      "n",
+      "i",
+      "KP_1"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "nav-cfg-unset-vertical",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "F1",
+      "F2",
+      "n",
+      "i",
+      "F5"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-digit-full",
+    "schema": "minimal_fluid",
+    "keys": [
+      "n",
+      "i",
+      "1"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "fluid-digit-partial",
+    "schema": "minimal_fluid",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "express-digit-partial",
+    "schema": "minimal",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "2"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "partial-select-digit",
+    "schema": "minimal_nav_cfg",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "o",
+      "2"
     ],
     "reset_user": true
   }

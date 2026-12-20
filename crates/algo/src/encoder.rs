@@ -41,7 +41,7 @@ pub struct TableEncodingRule {
     pub coords: Vec<CodeCoords>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct TableEncoder {
     loaded: bool,
     rules: Vec<TableEncodingRule>,
@@ -57,6 +57,11 @@ impl TableEncoder {
 
     pub fn loaded(&self) -> bool {
         self.loaded
+    }
+
+    /// C++ `TableEncoder::max_phrase_length()`：规则允许的最长词组；0 表示未载入。
+    pub fn max_phrase_length(&self) -> i32 {
+        self.max_phrase_length
     }
 
     pub fn encoding_rules(&self) -> &[TableEncodingRule] {

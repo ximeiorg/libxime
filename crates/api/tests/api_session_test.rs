@@ -5150,7 +5150,7 @@ fn punctuator_commits_mapped_symbol() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\npunctuator:\n  half_shape:\n    \",\": {commit: \"，\"}\ntranslator:\n  dictionary: test\n",
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - punctuator\n    - selector\n    - express_editor\n  segmentors:\n    - punct_segmentor\n  translators:\n    - punct_translator\npunctuator:\n  half_shape:\n    \",\": {commit: \"，\"}",
     )
     .unwrap();
     let mut api = api::XimeApi::new();
@@ -6036,6 +6036,94 @@ sort: by_weight
     assert!(api.process_key(id, 0x20, 0));
     // 再次空格：对空尾段 ConfirmCurrentSelection 失败 → Commit 整个 composition。
     assert!(api.process_key(id, 0x20, 0));
+    assert_eq!(api.committed_text(id).as_deref(), Some("你好"));
+    let history = api.session(id).unwrap().commit_history();
+    assert_eq!(history.len(), 2, "{history:?}");
+    assert_eq!(history[0].text, "你好");
+    assert_eq!(history[0].commit_type, "phrase");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn fluid_editor_return_after_confirm_commits_composition() {
+    // 参考实现 `Editor::CommitComposition`：`ConfirmCurrentSelection() || Commit()`。
+    // fluid 下空格确认候选并 forward 出空尾段；Return 时无菜单可确认，
+    // 应提交整个 composition（含已确认段并触发学习），而不是把整串编码
+    // 当 raw 上屏。`Editor::Confirm` 的等价路径由 two_spaces 测试覆盖，这里
+    // 固化 Return（CommitComposition）分支。
+    let dir = std::env::temp_dir().join(format!("xime-fluid-return-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let schema = r#"# Rime schema
+schema:
+  schema_id: xime
+  name: 句式流编辑器方案
+  version: "1"
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [中文, 英文]
+  - name: full_shape
+    states: [半角, 全角]
+  - name: ascii_punct
+    reset: 0
+    states: [中文标点, 英文标点]
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - fluid_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - script_translator
+  filters:
+    - uniquifier
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+translator:
+  dictionary: test
+  enable_user_dict: true
+  enable_sentence: true
+menu:
+  page_size: 5
+"#;
+    std::fs::write(dir.join("xime.schema.yaml"), schema).unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: by_weight\n...\n你\tni\t100\n好\thao\t90\n你好\tnihao\t80\n吗\tma\t70\n百\tbai\t50\n度\tdu\t50\n百度\tbaidu\t80\n死\tsi\t60\n了\tle\t80\n吧\tba\t70\n世\tshi\t60\n界\tjie\t60\n世界\tshijie\t80\n哈\tha\t50\n㓎\tha\t50\n㓎哈\tha ha\t60\n十\tshi\t50\n是\tshi\t80\n中\tzhong\t50\n国\tguo\t50\n中国\tzhongguo\t80\n人\tren\t70\n民\tmin\t60\n人民\trenmin\t80\n我\two\t90\n爱\tai\t70\n北\tbei\t50\n京\tjing\t50\n北京\tbeijing\t70\n诺\tno\t80\n把\tba\t80\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    for ch in *b"nihao" {
+        assert!(api.process_key(id, u32::from(ch), 0));
+    }
+    // 空格：确认候选「你好」，forward 出空尾段。
+    assert!(api.process_key(id, 0x20, 0));
+    // Return：无菜单可确认 → Commit 整个 composition。
+    assert!(api.process_key(id, 0xff0d, 0));
     assert_eq!(api.committed_text(id).as_deref(), Some("你好"));
     let history = api.session(id).unwrap().commit_history();
     assert_eq!(history.len(), 2, "{history:?}");
