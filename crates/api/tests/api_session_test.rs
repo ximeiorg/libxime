@@ -266,6 +266,7 @@ fn correction_respects_tags() {
             },
         ],
     );
+    api.set_correction_enabled(id, true);
     api.set_input(id, "ni");
     let types = api.candidate_types(id).unwrap();
     assert!(!types.iter().any(|kind| kind == "correction"), "{types:?}");
@@ -317,6 +318,7 @@ fn synthetic_correction_candidate_has_comment() {
             },
         ],
     );
+    api.set_correction_enabled(id, true);
     api.set_input(id, "ni");
     let context = api.get_context(id).unwrap();
     let position = context
@@ -330,6 +332,69 @@ fn synthetic_correction_candidate_has_comment() {
         context.candidate_comments
     );
     assert_eq!(api.candidate_types(id).unwrap()[position], "correction");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn correction_requires_host_side_channel_enabled() {
+    // C++ CorrectionPriors 的 enabled 门控：schema correction/enable 之外，
+    // 宿主侧信道（nativeSetEnabled）也必须开启，同一组 taps 才产出纠错候选。
+    let dir = std::env::temp_dir().join(format!("xime-correction-gate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - correction_translator\ntranslator:\n  dictionary: test\ncorrection:\n  enable: true\n  margin: 0.0\n  min_frac_word: 0.0\n  min_frac_prefix: 0.0\n  max_candidates: 5\n",
+    )
+    .unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n诺\tno\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dict_yaml],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    let delta = plugin_correction::geometry::delta_of(8, 14);
+    api.set_correction_taps(
+        id,
+        vec![
+            plugin_correction::scoring::TapInfo {
+                letter: 'n',
+                off_x: 0.0,
+                off_y: 0.0,
+                has_offset: true,
+            },
+            plugin_correction::scoring::TapInfo {
+                letter: 'i',
+                off_x: delta.dx * 0.8,
+                off_y: delta.dy * 0.8,
+                has_offset: true,
+            },
+        ],
+    );
+    api.set_input(id, "ni");
+    let types = api.candidate_types(id).unwrap();
+    assert!(
+        !types.iter().any(|kind| kind == "correction"),
+        "priors off should not produce correction candidates: {types:?}"
+    );
+    api.set_correction_enabled(id, true);
+    api.set_input(id, "");
+    api.set_input(id, "ni");
+    let types = api.candidate_types(id).unwrap();
+    assert!(
+        types.iter().any(|kind| kind == "correction"),
+        "missing correction candidates after enabling: {types:?}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1939,6 +2004,7 @@ fn correction_translator_adds_nearby_candidate() {
             },
         ],
     );
+    api.set_correction_enabled(id, true);
     api.set_input(id, "va");
     assert!(
         api.get_context(id)
@@ -3416,6 +3482,7 @@ fn correction_custom_patch_injects_translator() {
             },
         ],
     );
+    api.set_correction_enabled(id, true);
     api.set_input(id, "va");
     assert!(
         api.get_context(id)
@@ -5364,9 +5431,58 @@ fn contextual_rerank_orders_group_by_grammar() {
         std::sync::Arc::new(engine::candidate::SimpleCandidate::new("table", 0, 2, "甲")),
         std::sync::Arc::new(engine::candidate::SimpleCandidate::new("table", 0, 2, "乙")),
     ];
-    let reordered = api::rerank_contextual(candidates, &FakeGrammar, "上文");
+    let reordered = api::rerank_contextual(candidates, &FakeGrammar, "上文", 2);
     assert_eq!(reordered[0].text(), "乙");
     assert_eq!(reordered[1].text(), "甲");
+}
+
+#[test]
+fn contextual_rerank_gates_nongroup_and_marks_rear() {
+    use engine::candidate::PhraseEntry;
+    struct RearGrammar {
+        seen: std::cell::RefCell<Vec<(String, bool)>>,
+    }
+    impl engine::poet::Grammar for RearGrammar {
+        fn query(&self, _context: &str, word: &str, is_rear: bool) -> f64 {
+            self.seen.borrow_mut().push((word.to_string(), is_rear));
+            0.0
+        }
+    }
+    let phrase = |text: &str, weight: f64| -> engine::candidate::CandidatePtr {
+        std::sync::Arc::new(engine::candidate::PhraseCandidate::new(
+            "phrase",
+            0,
+            2,
+            PhraseEntry {
+                text: text.to_string(),
+                weight,
+                ..Default::default()
+            },
+        ))
+    };
+    let grammar = RearGrammar {
+        seen: std::cell::RefCell::new(Vec::new()),
+    };
+    // sentence 非组类型直通；甲(weight 1)/乙(weight 2)同组按新权重重排。
+    let reordered = api::rerank_contextual(
+        vec![
+            std::sync::Arc::new(engine::candidate::SimpleCandidate::new(
+                "sentence", 0, 2, "句",
+            )),
+            phrase("甲", 1.0),
+            phrase("乙", 2.0),
+        ],
+        &grammar,
+        "上文",
+        2,
+    );
+    let texts: Vec<&str> = reordered.iter().map(|c| c.text()).collect();
+    assert_eq!(texts, ["句", "乙", "甲"]);
+    // 输入长度 2：甲/乙 end==2 → is_rear；句直通不评分。
+    assert_eq!(
+        *grammar.seen.borrow(),
+        vec![("甲".to_string(), true), ("乙".to_string(), true)]
+    );
 }
 
 #[test]

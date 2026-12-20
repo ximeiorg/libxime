@@ -2464,5 +2464,41 @@
       "simplification": true
     },
     "reset_user": true
+  },
+  {
+    "name": "contextual-table-reorder",
+    "schema": "minimal_contextual_table",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "s",
+      "h",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "contextual-fluid-before-text",
+    "schema": "minimal_contextual_fluid",
+    "keys": [
+      "b",
+      "space",
+      "s",
+      "h",
+      "i"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "contextual-over-limit",
+    "schema": "minimal_contextual_limit",
+    "keys": [
+      "n",
+      "i",
+      "space",
+      "a"
+    ],
+    "reset_user": true
   }
 ]

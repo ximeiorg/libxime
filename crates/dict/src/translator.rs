@@ -1053,7 +1053,7 @@ impl Translator for ScriptTranslator {
         };
         let has_reliable_phrase = system.iter().any(|candidate| {
             candidate.candidate_type() == "phrase"
-                && candidate.start() == 0
+                && candidate.start() == offset
                 && candidate.end() == offset + input.len()
         });
         let has_reliable_user_phrase =
@@ -1091,6 +1091,9 @@ impl Translator for ScriptTranslator {
                     self.always_show_comments,
                     &self.comment_format,
                 ) {
+                    let mut sentence = sentence;
+                    // C++ `ScriptTranslation`：句候选 `sentence->Offset(start_)`。
+                    sentence.offset(offset);
                     sentences.push(Arc::new(sentence));
                 }
             } else if let Some(sentence) = make_sentence_candidate_with_context(
@@ -1111,6 +1114,8 @@ impl Translator for ScriptTranslator {
             ) {
                 // 句候选 quality 保持默认 0：`Extend` 只累加 entry weight，
                 // 不设 quality。
+                let mut sentence = sentence;
+                sentence.offset(offset);
                 sentences.push(Arc::new(sentence));
             }
         }
@@ -1148,13 +1153,27 @@ impl Translator for ScriptTranslator {
         self.extended_charset = context.get_option("extended_charset");
         let preceding = if self.contextual_suggestions {
             let tags: Vec<&str> = self.tags.iter().map(String::as_str).collect();
-            match segmentation
+            // 当前正在翻译的段（尚未翻译的第一个匹配段）；已确认/已选前缀
+            // 段不参与 `GetPrecedingText(segment.start)`，否则多段组合里会
+            // 错误取到首段或整串。
+            let segment = segmentation
                 .segments()
                 .iter()
-                .find(|segment| segment.has_any_tag_in(&tags))
-            {
+                .find(|segment| {
+                    segment.status < engine::segmentation::SegmentStatus::Guess
+                        && segment.has_any_tag_in(&tags)
+                })
+                .or_else(|| {
+                    segmentation
+                        .segments()
+                        .iter()
+                        .find(|segment| segment.has_any_tag_in(&tags))
+                });
+            match segment {
                 Some(segment) if segment.start > 0 => {
-                    Some(context.composition().get_text_before(segment.start))
+                    // `Engine::compose` 在翻译期间把组合暂时移出 context，
+                    // 因此从本次传入的工作 `segmentation` 取已确认前缀文本。
+                    Some(segmentation.get_text_before(segment.start))
                 }
                 Some(_) => Some(
                     context
@@ -1186,9 +1205,12 @@ impl Translator for ScriptTranslator {
         if preceding.is_empty() {
             return Some(translation);
         }
+        // C++ `ContextualWeighted` 收到的是 `Query` 的段输入切片
+        // （`segments->input().substr(segment.start, len)`），`is_rear`
+        // 以它为准，不能用整串 segmentation input。
         Some(Box::new(ContextualTranslation::new(
             translation,
-            segmentation.input().to_string(),
+            input.to_string(),
             preceding,
             grammar,
         )))

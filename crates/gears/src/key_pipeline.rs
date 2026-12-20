@@ -14,6 +14,7 @@ use engine::key_event::{KeyEvent, KeySequence};
 use engine::processor::{ProcessResult, Processor};
 use engine::segmentation::{Segment, Segmentation};
 use engine::segmentor::Segmentor;
+use engine::spans::Spans;
 use fancy_regex::Regex;
 
 const XK_BACKSPACE: u32 = 0xff08;
@@ -690,7 +691,8 @@ impl Processor for Selector {
     }
 }
 
-/// `navigator`：翻页与候选高亮。
+/// `navigator`：光标导航（Rewind/Forward 按切分点跳转或逐字符移动）、翻页；
+/// linear 布局下另接管 Selector 的 Left/Right 候选高亮。
 #[derive(Default)]
 pub struct Navigator;
 
@@ -699,7 +701,7 @@ impl Processor for Navigator {
         &mut self,
         key: &KeyEvent,
         context: &mut Context,
-        _config: &Config,
+        config: &Config,
     ) -> ProcessResult {
         if key.release() || key.alt() || key.super_key() {
             return ProcessResult::Noop;
@@ -748,14 +750,43 @@ impl Processor for Navigator {
                 context.highlight(next);
                 ProcessResult::Accepted
             }
-            XK_LEFT | XK_RIGHT if !vertical && has_menu => {
-                let current = context.highlighted_index();
-                let next = if code == XK_LEFT {
-                    current.saturating_sub(1)
+            XK_LEFT | XK_RIGHT if !vertical => {
+                let is_left = code == XK_LEFT;
+                // C++ Selector 键位：stacked 不绑 Left/Right，直达 Navigator；
+                // linear 绑定 Prev/NextCandidate，仅 caret 在输入末尾且非边界
+                // 时高亮，否则交还 Navigator 移光标。
+                let linear = context.get_option("_linear") || context.get_option("_horizontal");
+                if linear
+                    && has_menu
+                    && context.caret_pos() >= context.input().len()
+                    && selector_arrow_highlight(context, is_left)
+                {
+                    return ProcessResult::Accepted;
+                }
+                // C++ `Navigator::Rewind`/`Forward`：多段时按 spans 跳转，
+                // 否则逐字符移动；恒消费按键，光标移动触发 update 重组。
+                context.begin_editing();
+                let confirmed = context.composition().get_confirmed_position();
+                let spans = context.spans();
+                let caret = context.caret_pos();
+                let delimiters = config.get_string("speller/delimiter").unwrap_or_default();
+                let target = if spans.count_in(confirmed, spans.end()) > 1
+                    && spans.has_vertex(caret)
+                {
+                    if is_left {
+                        navigator_jump_left(&spans, &delimiters, context.input(), confirmed, caret)
+                    } else {
+                        navigator_jump_right(&spans, &delimiters, context.input(), confirmed, caret)
+                    }
+                } else if is_left {
+                    caret.saturating_sub(1)
                 } else {
-                    current.saturating_add(1)
+                    (caret + 1).min(context.input().len())
                 };
-                context.highlight(next);
+                if target != caret {
+                    context.set_caret_pos(target);
+                    context.notify_update();
+                }
                 ProcessResult::Accepted
             }
             XK_HOME | 0xff95 => {
@@ -830,6 +861,90 @@ fn next_syllable_end(context: &Context, caret: usize) -> usize {
         context.input().len()
     } else {
         spans.next_stop(caret)
+    }
+}
+
+/// C++ `Selector::PreviousCandidate`/`NextCandidate` 的 linear 键位分支：
+/// 高亮移动并打 `paging` 标签；Next 越过菜单末尾时 C++ `Prepare` 吞键不动
+/// 返回 true，Prev 在首候选时返回 false 交还 Navigator。
+fn selector_arrow_highlight(context: &mut Context, is_left: bool) -> bool {
+    let index = context.highlighted_index();
+    if is_left {
+        if index == 0 {
+            return false;
+        }
+        context.highlight(index - 1);
+    } else {
+        let count = context.menu().map_or(0, |menu| menu.candidate_count());
+        if index + 1 >= count {
+            return true;
+        }
+        context.highlight(index + 1);
+    }
+    if let Some(segment) = context.composition_mut().segments_mut().last_mut() {
+        segment.tags.insert("paging".to_string());
+    }
+    true
+}
+
+/// C++ `Navigator::SkipDelimiterBackward`/`SkipDelimiterForward`。
+fn skip_delimiters_backward(input: &str, delimiters: &str, mut pos: usize) -> usize {
+    while pos > 0 && delimiters.contains(input.as_bytes()[pos - 1] as char) {
+        pos -= 1;
+    }
+    pos
+}
+
+fn skip_delimiters_forward(input: &str, delimiters: &str, mut pos: usize) -> usize {
+    while pos + 1 < input.len() && delimiters.contains(input.as_bytes()[pos] as char) {
+        pos += 1;
+    }
+    pos
+}
+
+/// C++ `Navigator::JumpLeft`（Rewind 分支，loop=true）：跳到前一个切分点；
+/// caret 已越过翻译末尾时跳到翻译末尾；已在首切分点则迴转到输入结尾
+/// （未翻译完）或自结尾向前找。
+fn navigator_jump_left(
+    spans: &Spans,
+    delimiters: &str,
+    input: &str,
+    start_pos: usize,
+    caret_pos: usize,
+) -> usize {
+    let end_of_translation = spans.end();
+    let end_of_input = input.len();
+    let span_start_pos = skip_delimiters_backward(input, delimiters, caret_pos);
+    if span_start_pos > end_of_translation {
+        end_of_translation
+    } else if span_start_pos <= start_pos {
+        if end_of_input > end_of_translation {
+            end_of_input
+        } else {
+            start_pos.max(spans.previous_stop(end_of_input))
+        }
+    } else {
+        start_pos.max(spans.previous_stop(span_start_pos))
+    }
+}
+
+/// C++ `Navigator::JumpRight`（Forward 分支，loop=true）。
+fn navigator_jump_right(
+    spans: &Spans,
+    delimiters: &str,
+    input: &str,
+    start_pos: usize,
+    caret_pos: usize,
+) -> usize {
+    let end_of_translation = spans.end();
+    let end_of_input = input.len();
+    let span_end_pos = skip_delimiters_forward(input, delimiters, caret_pos);
+    if span_end_pos == end_of_input {
+        spans.next_stop(start_pos)
+    } else if span_end_pos >= end_of_translation {
+        end_of_input
+    } else {
+        spans.next_stop(span_end_pos)
     }
 }
 

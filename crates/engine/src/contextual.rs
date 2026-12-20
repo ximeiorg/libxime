@@ -58,13 +58,16 @@ impl ContextualTranslation {
         }
     }
 
-    /// 拉一批（≤32）：组类型按 (end, type) 分组求值，换组时先排空上一组；
-    /// 非组类型直通缓存。
+    /// 拉一批（缓存未消费部分 ≤32，同 C++ `cache_.size()` 随 pop 递减）：
+    /// 组类型按 (end, type) 分组求值，换组时先排空上一组；非组类型直通缓存。
     fn replenish(&mut self) {
         let mut queue: Vec<CandidatePtr> = Vec::new();
         let mut end_pos = 0;
         let mut last_type = String::new();
-        while !self.source.exhausted() && self.cache.len() + queue.len() < CONTEXTUAL_SEARCH_LIMIT {
+        while !self.source.exhausted()
+            && self.cache.len().saturating_sub(self.cache_pos) + queue.len()
+                < CONTEXTUAL_SEARCH_LIMIT
+        {
             let Some(candidate) = self.source.peek() else {
                 break;
             };

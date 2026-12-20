@@ -48,6 +48,9 @@ fn real_wubi_dictionary_correction() {
     api.set_input(id, "as");
     let candidates = api.get_context(id).unwrap().candidates;
     eprintln!("wubi correction candidates={candidates:?}");
+    api.set_correction_enabled(id, true);
+    api.set_input(id, "as");
+    let candidates = api.get_context(id).unwrap().candidates;
     assert!(candidates.iter().any(|text| text == "式"), "{candidates:?}");
     assert!(
         api.candidate_types(id)
@@ -176,6 +179,9 @@ fn real_wubi_schema_with_correction_patch() {
     api.set_input(id, "as");
     let candidates = api.get_context(id).unwrap().candidates;
     eprintln!("real wubi correction={candidates:?}");
+    api.set_correction_enabled(id, true);
+    api.set_input(id, "as");
+    let candidates = api.get_context(id).unwrap().candidates;
     assert!(candidates.iter().any(|text| text == "式"), "{candidates:?}");
     assert!(
         api.candidate_types(id)

@@ -16,7 +16,7 @@ use crate::channel::ChannelModel;
 use crate::geometry::FreqTable;
 use crate::scoring::{
     CodeLookup, CodeState, CorrectionConfig, CorrectionLookup, CorrectionScorer, LookupEntry,
-    TapInfo,
+    TapInfo, align_taps,
 };
 
 pub struct DictionaryLookup<'a> {
@@ -100,6 +100,9 @@ pub struct CorrectionTranslator {
     channel: Option<ChannelModel>,
     user_dict_disabled: bool,
     tags: Vec<String>,
+    /// 宿主侧信道开关（C++ `CorrectionPriors::enabled()`）：与 schema 的
+    /// `correction/enable` 相互独立，两者均为真纠错才生效。
+    priors_enabled: bool,
 }
 
 impl CorrectionTranslator {
@@ -120,6 +123,7 @@ impl CorrectionTranslator {
             channel: None,
             user_dict_disabled: false,
             tags: vec!["abc".to_string()],
+            priors_enabled: false,
         }
     }
 
@@ -136,8 +140,9 @@ impl CorrectionTranslator {
         &mut self.config
     }
 
+    /// 宿主侧信道开关（C++ `CorrectionPriors::SetEnabled`），不覆盖 schema 配置。
     pub fn set_enabled(&mut self, enabled: bool) {
-        self.config.enable = enabled;
+        self.priors_enabled = enabled;
     }
 
     pub fn set_user_dict_disabled(&mut self, disabled: bool) {
@@ -166,7 +171,7 @@ impl Translator for CorrectionTranslator {
         input: &str,
         segmentation: &Segmentation,
     ) -> Option<Box<dyn Translation>> {
-        if !self.config.enable || self.taps.len() != input.len() {
+        if !self.config.enable || !self.priors_enabled {
             return None;
         }
         if !segmentation.segments().is_empty()
@@ -176,6 +181,7 @@ impl Translator for CorrectionTranslator {
         {
             return None;
         }
+        let taps = align_taps(&self.taps, input)?;
         let lookup = DictionaryLookup {
             dictionary: &self.dictionary,
             user_dict: self.user_dict.as_ref(),
@@ -185,7 +191,7 @@ impl Translator for CorrectionTranslator {
         };
         let scorer =
             CorrectionScorer::new(self.config.clone(), self.freq.as_ref(), &self.dict_name);
-        let hits = scorer.correct(&lookup, input, &self.taps);
+        let hits = scorer.correct(&lookup, input, &taps);
         if hits.is_empty() {
             return None;
         }

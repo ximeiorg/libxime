@@ -322,6 +322,55 @@ def simplifier_t2s_dict_schema(schema_id: str, name: str, dictionary: str) -> st
         )
         + "simplifier:\n  opencc_config: t2s.json\n  tips: all\n"
     )
+# W2.6：上下文建议批量补充方案的大码表——单码 `a` 40 个互异词条，
+# 配合 `menu/page_size: 50` 观察 C++ Replenish 32 上限的逐批补充。
+CONTEXTUAL_DICT = """---
+name: contextual
+version: "1"
+sort: by_weight
+...
+你	ni	100
+匐	a	50
+匑	a	51
+匒	a	52
+匓	a	53
+匔	a	54
+匕	a	55
+化	a	56
+北	a	57
+匘	a	58
+匙	a	59
+匚	a	60
+匛	a	61
+匜	a	62
+匝	a	63
+匞	a	64
+匟	a	65
+匠	a	66
+匡	a	67
+匢	a	68
+匣	a	69
+匤	a	70
+匥	a	71
+匦	a	72
+匧	a	73
+匨	a	74
+匩	a	75
+匪	a	76
+匫	a	77
+匬	a	78
+匭	a	79
+匮	a	80
+匯	a	81
+匰	a	82
+匱	a	83
+匲	a	84
+匳	a	85
+匴	a	86
+匵	a	87
+匶	a	88
+匷	a	89
+"""
 
 
 def build_synthetic(out: Path) -> None:
@@ -332,6 +381,7 @@ def build_synthetic(out: Path) -> None:
     write(out / "auto.dict.yaml", AUTO_DICT)
     write(out / "auto_multi.dict.yaml", AUTO_MULTI_DICT)
     write(out / "auto_recurse.dict.yaml", AUTO_RECURSE_DICT)
+    write(out / "contextual.dict.yaml", CONTEXTUAL_DICT)
     write(out / "trad.dict.yaml", TRAD_DICT)
     write(out / "simp.dict.yaml", SIMP_DICT)
     write(out / "corr_many.dict.yaml", CORR_MANY_DICT)
@@ -882,6 +932,55 @@ def build_synthetic(out: Path) -> None:
             "  dictionary: test\n  contextual_suggestions: true\n",
             1,
         ),
+        # W2.6：上下文建议补充口径——码表组类型 / fluid `GetTextBefore`
+        # 前置文本 / >32 逐批补充（独立大码表与大页宽）。
+        "minimal_contextual_table": minimal_schema(
+            "minimal_contextual_table",
+            "上下文建议码表方案",
+            "table_translator",
+        )
+        .replace(
+            "engine:\n",
+            GRAMMAR_CONFIG + "engine:\n",
+            1,
+        )
+        .replace(
+            "  dictionary: test\n",
+            "  dictionary: test\n  contextual_suggestions: true\n",
+            1,
+        ),
+        "minimal_contextual_fluid": minimal_schema(
+            "minimal_contextual_fluid",
+            "上下文建议流式方案",
+            "script_translator",
+        )
+        .replace(
+            "engine:\n",
+            GRAMMAR_CONFIG + "engine:\n",
+            1,
+        )
+        .replace(
+            "  dictionary: test\n",
+            "  dictionary: test\n  contextual_suggestions: true\n",
+            1,
+        )
+        .replace("    - express_editor\n", "    - fluid_editor\n", 1),
+        "minimal_contextual_limit": minimal_schema(
+            "minimal_contextual_limit",
+            "上下文建议批量方案",
+            "script_translator",
+        )
+        .replace(
+            "engine:\n",
+            GRAMMAR_CONFIG + "engine:\n",
+            1,
+        )
+        .replace(
+            "  dictionary: test\n",
+            "  dictionary: contextual\n  contextual_suggestions: true\n",
+            1,
+        )
+        .replace("  page_size: 5\n", "  page_size: 50\n", 1),
         # W2.7：history_translator 回填近期提交 / echo_translator 原文兜底。
         "minimal_history": minimal_schema(
             "minimal_history",

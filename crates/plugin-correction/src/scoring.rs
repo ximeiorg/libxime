@@ -370,6 +370,31 @@ fn letter_index(ch: char) -> Option<usize> {
     }
 }
 
+/// 侧信道 taps 与编码的对齐（`CorrectionPriors::TapsFor`）：组合编码可能与
+/// tap 序列不完全一致（上屏后残留、反查、T9 等），取尾部 `code.len()` 个，
+/// 按位置逐个判定——字母一致才用它的落点，不一致则该位置标记为「无几何
+/// 证据」（off=0、has_offset=false），仍允许语言项驱动救回；至少一半位置
+/// 对得上才采用，避免彻底错位时拿别人的落点乱打分。
+pub fn align_taps(taps: &[TapInfo], code: &str) -> Option<Vec<TapInfo>> {
+    let n = code.len();
+    if n == 0 || taps.len() < n {
+        return None;
+    }
+    let mut out: Vec<TapInfo> = taps[taps.len() - n..].to_vec();
+    let mut matched = 0;
+    for (i, tap) in out.iter_mut().enumerate() {
+        if tap.letter == code.as_bytes()[i] as char {
+            matched += 1;
+        } else {
+            tap.has_offset = false;
+        }
+    }
+    if matched * 2 < n {
+        return None;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,5 +444,45 @@ mod tests {
         let adjusted = scorer.adjust_lookup("ni", lookup);
         assert_eq!(adjusted.state, CodeState::Prefix);
         assert_eq!(adjusted.lang_weight, 2.5);
+    }
+
+    fn tap(letter: char, off_x: f32) -> TapInfo {
+        TapInfo {
+            letter,
+            off_x,
+            off_y: 0.0,
+            has_offset: true,
+        }
+    }
+
+    #[test]
+    fn align_taps_takes_tail_and_marks_mismatched_positions() {
+        let taps = vec![tap('x', 0.1), tap('n', 0.2), tap('i', 0.885)];
+        let aligned = align_taps(&taps, "ni").unwrap_or_default();
+        assert_eq!(aligned.len(), 2);
+        assert_eq!(aligned[0].letter, 'n');
+        assert!(aligned[0].has_offset);
+        assert_eq!(aligned[1].off_x, 0.885);
+        // 字母不一致的位置保留但标记无几何证据
+        let mixed = align_taps(&[tap('q', 0.5), tap('i', 0.3)], "ni").unwrap_or_default();
+        assert_eq!(mixed.len(), 2);
+        assert!(!mixed[0].has_offset);
+        assert!(mixed[1].has_offset);
+    }
+
+    #[test]
+    fn align_taps_requires_tail_length_and_half_match() {
+        // taps 少于编码长度：不猜
+        assert!(align_taps(&[tap('n', 0.0)], "ni").is_none());
+        // 一半以上位置不符：整体放弃
+        assert!(align_taps(&[tap('q', 0.0), tap('w', 0.0)], "ni").is_none());
+        // 尾部 2 个中恰好 1 个相符（matched*2 >= n）仍采用
+        let half = align_taps(&[tap('x', 0.0), tap('n', 0.0), tap('q', 0.0)], "ni");
+        let half = half.unwrap_or_default();
+        assert_eq!(half.len(), 2);
+        assert!(half[0].has_offset);
+        assert!(!half[1].has_offset);
+        // 空编码
+        assert!(align_taps(&[tap('n', 0.0)], "").is_none());
     }
 }

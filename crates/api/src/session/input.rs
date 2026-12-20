@@ -391,8 +391,16 @@ impl Session {
                 .unwrap_or(false)
             && let Some(grammar) = &self.grammar
         {
-            let preceding = self.last_committed.clone().unwrap_or_default();
-            collected = rerank_contextual(collected, grammar.as_ref(), &preceding);
+            // C++ `GetPrecedingText`（start=0 影子口径）：提交历史末条。
+            let preceding = self
+                .engine
+                .context()
+                .commit_history()
+                .last()
+                .map(|record| record.text.clone())
+                .unwrap_or_default();
+            collected =
+                rerank_contextual(collected, grammar.as_ref(), &preceding, lookup_input.len());
         }
         if shadow_path
             && self.charset_filter
@@ -883,19 +891,26 @@ impl Session {
             let _ = self.maybe_auto_select();
             return true;
         }
-        // 输入没变（标点同键换候选等）：引擎逐段翻译可能已产出段菜单，
-        // 同步给 context 菜单（保留处理器移动过的高亮）。
-        if self.engine.context().menu().is_none()
-            && self
-                .engine
-                .context()
-                .composition()
-                .segments()
-                .last()
-                .and_then(|segment| segment.menu.as_ref())
-                .is_some()
-        {
+        // 输入没变（标点同键换候选、光标导航重组等）：段菜单比 context 菜单
+        // 镜像新或镜像为空时，以段菜单为准重建（保留处理器移动过的高亮）；
+        // C++ `RimeGetContext` 直接读末段段菜单。重建还要求本轮重组确实
+        // 新翻译过段且内容与镜像有差——保留段的懒链可能已被会话管线掏空，
+        // 照搬反而会把镜像写坏。
+        let segment_menu_ready = self
+            .engine
+            .context()
+            .composition()
+            .segments()
+            .last()
+            .and_then(|segment| segment.menu.as_ref())
+            .is_some();
+        let mirror_stale = segment_menu_ready
+            && self.engine.last_key_recomposed()
+            && self.engine.last_compose_retranslated()
+            && segment_menu_diverges(&self.engine);
+        if segment_menu_ready && (self.engine.context().menu().is_none() || mirror_stale) {
             let highlighted = self.engine.context().highlighted_index();
+            self.engine.context_mut().clear_menu();
             self.sync_segment_menu();
             if highlighted > 0 {
                 self.engine.context_mut().highlight(highlighted);
@@ -1006,7 +1021,43 @@ impl Session {
         menu.add_translation(translation);
         menu.prepare(self.page_size);
     }
+}
 
+/// 末段段菜单的已备候选与 context 菜单镜像是否有差（按文本/注释/preedit
+/// 逐位比较）；没有镜像视为有差。
+fn segment_menu_diverges(engine: &Engine) -> bool {
+    let context = engine.context();
+    let Some(seg_menu) = context
+        .composition()
+        .segments()
+        .last()
+        .and_then(|segment| segment.menu.as_ref())
+    else {
+        return false;
+    };
+    let Some(context_menu) = context.menu() else {
+        return true;
+    };
+    let seg_count = seg_menu.borrow().candidate_count();
+    if seg_count != context_menu.candidate_count() {
+        return true;
+    }
+    (0..seg_count).any(|index| {
+        match (
+            seg_menu.borrow().candidate_at(index),
+            context_menu.candidate_at(index),
+        ) {
+            (Some(left), Some(right)) => {
+                left.text() != right.text()
+                    || left.comment() != right.comment()
+                    || left.preedit() != right.preedit()
+            }
+            _ => true,
+        }
+    })
+}
+
+impl Session {
     /// W1.7：引擎组件链的翻译流——末段段菜单优先（逐段翻译的并集流），
     /// 没有时取整串兜底菜单（`install_context_menu_fallback` 产物）。
     fn take_engine_translations(&mut self) -> Vec<Box<dyn Translation>> {

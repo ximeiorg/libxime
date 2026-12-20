@@ -646,11 +646,20 @@ fn capture_step(session: &mut api::Session, status: &api::XimeStatus, commit: &s
                 }
             }
         }
-    } else if let Some(menu) = session.active_context_mut().menu_mut()
-        && let Some(page) = menu.create_page(5, 0)
-    {
-        for cand in page.candidates {
-            push_candidate(&cand);
+    } else {
+        // C++ `RimeGetContext` 先按 schema `menu/page_size` 预取
+        // （`CreatePage(page_size, 0)`），oracle.cpp 随后再 `CreatePage(5, 0)`；
+        // 候选列表取 `menu->candidate_count()` 的已备全量。
+        let page_size = session.page_size().max(1);
+        if let Some(menu) = session.active_context_mut().menu_mut() {
+            let _ = menu.create_page(page_size, 0);
+            let _ = menu.create_page(5, 0);
+            let count = menu.candidate_count();
+            for index in 0..count {
+                if let Some(cand) = menu.get_candidate_at(index) {
+                    push_candidate(&cand);
+                }
+            }
         }
     }
     step["menu"] = json!({ "count": candidates.len(), "candidates": candidates });
@@ -820,6 +829,8 @@ fn run_case(api: &mut api::XimeApi, dir: &Path, case: &Value) -> Value {
             })
             .collect();
         api.set_correction_taps(sid, taps);
+        // 宿主侧信道开关（C++ oracle 同口径 `correction_set_enabled(1)`）。
+        api.set_correction_enabled(sid, true);
     }
 
     // 通知器（回调持有 sink 的 Arc，与后续借用无关）

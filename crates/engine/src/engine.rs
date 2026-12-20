@@ -56,6 +56,12 @@ pub struct Engine {
     filter_instances: Vec<Option<Box<dyn Filter>>>,
     /// 已同步到组合的 Context `update_serial`。
     composed_update_serial: u64,
+    /// 最近一次 `process_key` 是否重组过组合（光标导航等不改输入
+    /// 的按键经 update 触发；Session 据此刷新 context 菜单镜像）。
+    last_key_recomposed: bool,
+    /// 最近一次 `compose` 是否新翻译过段（重建了段菜单；保留段的
+    /// 懒链可能已被会话管线掏空，Session 据此判断镜像是否可信）。
+    last_compose_retranslated: bool,
     /// 最近一次提交上屏的文本。
     last_committed: String,
     commit_serial: u64,
@@ -81,6 +87,8 @@ impl Default for Engine {
             filter_factories: BTreeMap::new(),
             filters: Vec::new(),
             filter_instances: Vec::new(),
+            last_key_recomposed: false,
+            last_compose_retranslated: false,
             composed_update_serial: 0,
             last_committed: String::new(),
             commit_serial: 0,
@@ -271,6 +279,7 @@ impl Engine {
     pub fn compose(&mut self) {
         let input = self.context.input().to_string();
         let caret_pos = self.context.caret_pos();
+        self.last_compose_retranslated = false;
         // 保留旧组合的段（`ConcreteEngine::CalculateSegmentation` 复用
         // `composition()` 而非新建 Segmentation）。
         let mut segmentation = std::mem::take(&mut self.context.composition_inner());
@@ -398,6 +407,7 @@ impl Engine {
                 segment.status = crate::segmentation::SegmentStatus::Guess;
                 segment.menu = Some(std::cell::RefCell::new(menu));
                 segment.selected_index = 0;
+                self.last_compose_retranslated = true;
             }
         }
     }
@@ -411,6 +421,16 @@ impl Engine {
             return true;
         }
         false
+    }
+
+    /// 最近一次 `process_key` 是否重组过组合。
+    pub fn last_key_recomposed(&self) -> bool {
+        self.last_key_recomposed
+    }
+
+    /// 最近一次 `compose` 是否新翻译过段（重建了段菜单）。
+    pub fn last_compose_retranslated(&self) -> bool {
+        self.last_compose_retranslated
     }
 
     /// 原生选择语义：`Context::Select` 状态 + `ConcreteEngine::OnSelect`
@@ -646,7 +666,7 @@ impl Engine {
             self.confirm_current_selection();
         }
         // 处理器改过输入/组合或选项后收尾重组。
-        self.sync_composition();
+        self.last_key_recomposed = self.sync_composition();
         result
     }
 

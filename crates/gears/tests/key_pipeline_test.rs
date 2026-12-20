@@ -5,6 +5,7 @@ use engine::candidate::SimpleCandidate;
 use engine::context::Context;
 use engine::key_event::KeyEvent;
 use engine::processor::Processor;
+use engine::segmentation::Segment;
 use gears::{AsciiComposer, ExpressEditor, Navigator, Selector, Speller};
 
 fn context_with_candidate(text: &str) -> Context {
@@ -210,6 +211,9 @@ fn editor_moves_caret_and_deletes_at_position() {
 #[test]
 fn navigator_highlights_candidates_with_arrows() {
     let mut context = context_with_candidate("甲");
+    // C++ Selector 键位只在 linear 布局绑定 Left/Right（stacked 直达
+    // Navigator 移光标）；Rust 的 Navigator 代为接管这份高亮。
+    context.set_option("_linear", true);
     context
         .ensure_menu()
         .add_candidate(Arc::new(SimpleCandidate::new("phrase", 0, 1, "乙")));
@@ -225,6 +229,72 @@ fn navigator_highlights_candidates_with_arrows() {
         engine::processor::ProcessResult::Accepted
     );
     assert_eq!(context.highlighted_index(), 0);
+}
+
+#[test]
+fn navigator_arrows_move_caret_in_stacked_layout() {
+    let mut context = Context::new();
+    context.set_input("ni");
+    context.set_caret_pos(2);
+    let config = Config::default();
+    let mut navigator = gears::Navigator;
+    // stacked：Selector 不绑 Left/Right，Navigator 逐字符移光标并发 update。
+    assert_eq!(
+        navigator.process_key(&KeyEvent::new(0xff51, 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.caret_pos(), 1);
+    assert_eq!(
+        navigator.process_key(&KeyEvent::new(0xff51, 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.caret_pos(), 0);
+    let serial = context.update_serial();
+    // 首切分点再 Left：不动也不发 update，仍消费按键。
+    assert_eq!(
+        navigator.process_key(&KeyEvent::new(0xff51, 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.caret_pos(), 0);
+    assert_eq!(context.update_serial(), serial);
+    assert_eq!(
+        navigator.process_key(&KeyEvent::new(0xff53, 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.caret_pos(), 1);
+}
+
+#[test]
+fn navigator_left_jumps_between_syllable_spans() {
+    let mut context = Context::new();
+    context.set_input("nihao");
+    {
+        let comp = context.composition_mut();
+        comp.reset("nihao");
+        comp.add_segment(Segment::new(0, 2));
+        comp.forward();
+        comp.add_segment(Segment::new(2, 5));
+    }
+    context.set_caret_pos(5);
+    let config = Config::default();
+    let mut navigator = gears::Navigator;
+    // 多段且 caret 落在顶点：按切分点跳转而非逐字符。
+    assert_eq!(
+        navigator.process_key(&KeyEvent::new(0xff51, 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.caret_pos(), 2);
+    assert_eq!(
+        navigator.process_key(&KeyEvent::new(0xff51, 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.caret_pos(), 0);
+    // 首个切分点再 Left：迴转到结尾前的上一个停点。
+    assert_eq!(
+        navigator.process_key(&KeyEvent::new(0xff51, 0), &mut context, &config),
+        engine::processor::ProcessResult::Accepted
+    );
+    assert_eq!(context.caret_pos(), 2);
 }
 
 #[test]
