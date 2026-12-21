@@ -1,6 +1,38 @@
 use engine::filter::Filter;
 use plugin_lua::{LuaCandidate, LuaRuntime};
 
+fn lua_memory_fixture(tag: &str) -> LuaRuntime {
+    let dir = std::env::temp_dir().join(format!("xime-lua-mem-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict_yaml = dir.join("test.dict.yaml");
+    std::fs::write(
+        &dict_yaml,
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n\
+         你\tni\t10\n尼\tnini\t5\n你\tnini\t8\n你好\tni hao\t9\n",
+    )
+    .unwrap();
+    let table = dir.join("test.table.bin");
+    let prism = dir.join("test.prism.bin");
+    dict::dictionary::DictCompiler::compile(&[&dict_yaml], &table, &prism).unwrap();
+    let dictionary = dict::dictionary::Dictionary::open(&table, &prism).unwrap();
+    let syllabary = (0..dictionary.table().num_syllables())
+        .map(|id| dictionary.table().get_syllable_by_id(id as i32))
+        .collect();
+    let mut user = dict::user_dictionary::UserDictionary::new();
+    user.set_syllabary(syllabary);
+    user.load();
+    let lua = LuaRuntime::new();
+    let config = config::Config::from_yaml_str(
+        "schema:\n  schema_id: xime\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    lua.set_schema_config(&config);
+    lua.set_dictionary_named(std::sync::Arc::new(dictionary), "test", Some(user), "test");
+    let _ = std::fs::remove_dir_all(&dir);
+    lua
+}
+
 #[test]
 fn runs_lua_54_stdlib() {
     let lua = LuaRuntime::new();
@@ -207,17 +239,17 @@ fn reverse_lookup_returns_empty_without_database() {
 
 #[test]
 fn memory_exposes_user_dictionary_facade() {
-    let lua = LuaRuntime::new();
+    let lua = lua_memory_fixture("user-facade");
     let value = lua
         .eval_text(
             r#"
-            local mem = Memory(nil, nil)
+            local mem = Memory(nil, { config = __xime_config })
             local ud = mem.user_dict
-            return tostring(ud:loaded()) .. ":" .. ud:name()
+            return tostring(ud.loaded) .. ":" .. ud.name
             "#,
         )
         .unwrap();
-    assert_eq!(value, "true:");
+    assert_eq!(value, "true:test");
 }
 
 #[test]
@@ -269,16 +301,207 @@ fn key_event_parses_modifiers_and_named_keys() {
 
 #[test]
 fn memory_exposes_dictionary_facade() {
-    let lua = LuaRuntime::new();
+    let lua = lua_memory_fixture("dict-facade");
     let value = lua
         .eval_text(
             r#"
-            local mem = Memory(nil, nil, "ns")
-            return tostring(mem.lang_name) .. ":" .. #mem.dict:lookup_words("ni", false)
+            local mem = Memory(nil, { config = __xime_config })
+            local it = mem.dict:lookup_words("ni", false, 10)
+            local other = Memory(nil, { config = __xime_config }, "other")
+            return mem.lang_name .. ":" .. mem.dict.name .. ":" .. tostring(mem.dict.loaded)
+              .. ":" .. tostring(it.size) .. ":" .. tostring(other.dict) .. ":" .. other.lang_name
             "#,
         )
         .unwrap();
-    assert_eq!(value, "ns:0");
+    assert_eq!(value, "test:test:true:1:nil:");
+}
+
+#[test]
+fn memory_respects_enable_user_dict() {
+    let lua = lua_memory_fixture("user-off");
+    let config = config::Config::from_yaml_str(
+        "schema:\n  schema_id: xime\ntranslator:\n  dictionary: test\n  enable_user_dict: false\n",
+    )
+    .unwrap();
+    lua.set_schema_config(&config);
+    let value = lua
+        .eval_text(
+            r#"
+            local mem = Memory(nil, { config = __xime_config })
+            return tostring(mem.user_dict) .. ":" .. tostring(mem:user_lookup("x", false))
+              .. ":" .. tostring(mem.dict ~= nil) .. ":" .. mem.lang_name
+            "#,
+        )
+        .unwrap();
+    assert_eq!(value, "nil:false:true:test");
+}
+
+#[test]
+fn memory_dictionary_iterator_and_decode_match_cpp() {
+    let lua = lua_memory_fixture("dict-iter");
+    let value = lua
+        .eval_text(
+            r#"
+            local mem = Memory(nil, { config = __xime_config })
+            local it = mem.dict:lookup_words("ni", false, 10)
+            local count = 0
+            local text = ""
+            local syllable = ""
+            local partial_len = -1
+            local fields = ""
+            for entry in it:iter() do
+              count = count + 1
+              text = entry.text
+              fields = entry.custom_code .. "/" .. tostring(entry.commit_count) .. "/" ..
+                tostring(entry.remaining_code_length) .. "/" .. entry.comment
+              syllable = table.concat(mem:decode(entry.code), ",")
+              local bad = Code()
+              bad:push(tonumber(entry.code:print()))
+              bad:push(99999)
+              partial_len = #mem:decode(bad)
+            end
+            local predictive = mem:dict_lookup("nini", true, 100)
+            local ptexts = {}
+            for entry in mem:iter_dict() do ptexts[#ptexts + 1] = entry.text end
+            table.sort(ptexts)
+            local iter2 = mem:dictiter_lookup("ni", false, 10)
+            local ecount = 0
+            for _ in iter2:iter() do ecount = ecount + 1 end
+            local missing = mem:dict_lookup("missing", false, 10)
+            return table.concat({
+              tostring(count), text, syllable, tostring(partial_len), fields,
+              tostring(it.size), tostring(it.exhausted),
+              tostring(predictive), table.concat(ptexts, ","),
+              tostring(iter2.size), tostring(iter2.exhausted), tostring(ecount),
+              tostring(missing), tostring(#mem:decode(Code())),
+            }, "|")
+            "#,
+        )
+        .unwrap();
+    assert_eq!(value, "1|你|ni|1|/0/0/|1|true|true|你,尼|1|true|1|false|0");
+}
+
+#[test]
+fn memory_user_lookup_update_and_transactions() {
+    let lua = lua_memory_fixture("user-ops");
+    let value = lua
+        .eval_text(
+            r#"
+            local mem = Memory(nil, { config = __xime_config })
+            local updated = mem:update_userdict({ text = "新", code = "xin" }, 1, "")
+            local tick1 = mem.user_dict.tick
+            local wrong = mem.user_dict:update_entry(
+              { text = "旧", custom_code = "jiu" }, 1, "", "other")
+            local right = mem.user_dict:update_entry(
+              { text = "旧", custom_code = "jiu" }, 1, "", "test")
+            local found = mem:user_lookup("xin", false)
+            local names = {}
+            for entry in mem:iter_user() do
+              names[#names + 1] = entry.text .. "/" .. entry.custom_code .. "/" ..
+                tostring(entry.commit_count)
+            end
+            local wrong_lang = mem:update_entry(
+              { text = "错", custom_code = "cuo" }, 1, "", "other")
+            local right_lang = mem:update_entry(
+              { text = "对", custom_code = "dui" }, 1, "", "test")
+            local prefix_exact = mem:user_lookup("x", false)
+            mem:update_userdict({ text = "你好", custom_code = "ni hao" }, 1, "")
+            local ut = mem.user_dict:lookup_words("ni", false, 0)
+            local ut_texts = {}
+            for entry in ut:iter() do ut_texts[#ut_texts + 1] = entry.text end
+            table.sort(ut_texts)
+            mem:start_session()
+            mem:update_userdict({ text = "回滚", custom_code = "hg" }, 1, "")
+            local during = mem:user_lookup("hg", false)
+            local discarded = mem:discard_session()
+            local after = mem:user_lookup("hg", false)
+            mem:start_session()
+            mem:update_userdict({ text = "提交", custom_code = "tj" }, 1, "")
+            local finished = mem:finish_session()
+            local kept = mem:user_lookup("tj", false)
+            local del = mem:update_userdict({ text = "新", custom_code = "xin" }, -1, "")
+            local gone = mem:user_lookup("xin", false)
+            return table.concat({
+              tostring(updated), tostring(tick1), tostring(wrong), tostring(right),
+              tostring(found), table.concat(names, ","), tostring(wrong_lang),
+              tostring(right_lang), tostring(prefix_exact), table.concat(ut_texts, ","),
+              tostring(ut.size), tostring(ut.exhausted),
+              tostring(during), tostring(discarded), tostring(after),
+              tostring(finished), tostring(kept), tostring(del), tostring(gone),
+            }, "|")
+            "#,
+        )
+        .unwrap();
+    assert_eq!(
+        value,
+        "true|1|false|true|true|新/xin /1|false|true|false|你好|1|true|true|true|false|true|true|true|false"
+    );
+}
+
+#[test]
+fn memory_update_candidate_and_memorize_commit_entry() {
+    let lua = lua_memory_fixture("candidate-memorize");
+    let value = lua
+        .eval_text(
+            r#"
+            local mem = Memory(nil, { config = __xime_config })
+            local phrase = Phrase(mem, "phrase", 0, 2, { text = "词组", custom_code = "cizu" })
+            local ok = mem:update_candidate(phrase, 1)
+            local wrong_phrase = Phrase({ lang_name = "other" }, "phrase", 0, 2,
+              { text = "错组", custom_code = "cuozu" })
+            local bad = mem:update_candidate(wrong_phrase, 1)
+            local simple = Candidate("simple", 0, 2, "简单", "")
+            local simple_ok = mem:update_candidate(simple, 1)
+            local found = mem:user_lookup("cizu", false)
+            local texts = {}
+            for entry in mem:iter_user() do texts[#texts + 1] = entry.text end
+            local calls = 0
+            __xime_calls = 0
+            __xime_last_text = ""
+            __xime_commit_update = nil
+            __xime_commit_update_entry = nil
+            mem:memorize(function(commit)
+              __xime_calls = __xime_calls + 1
+              __xime_last_text = "old"
+            end)
+            mem:memorize(function(commit)
+              __xime_calls = __xime_calls + 1
+              __xime_last_text = commit:get()[1].text
+              __xime_commit_update = tostring(commit:update(1))
+              __xime_commit_update_entry = tostring(
+                commit:update_entry({ text = "词", custom_code = "ci" }, 1, ""))
+            end)
+            return table.concat({
+              tostring(ok), tostring(bad), tostring(simple_ok), tostring(found),
+              table.concat(texts, ","),
+            }, "|")
+            "#,
+        )
+        .unwrap();
+    assert_eq!(value, "true|false|false|true|词组");
+    lua.run_memorize("你好");
+    assert_eq!(
+        lua.eval_text(
+            r#"
+            return table.concat({
+              tostring(__xime_calls), __xime_last_text, __xime_commit_update,
+              __xime_commit_update_entry,
+              tostring(Memory and true),
+            }, "|")
+            "#
+        )
+        .unwrap(),
+        "1|你好|true|true|true"
+    );
+    let user = lua
+        .eval_text(
+            r#"
+            local mem = Memory(nil, { config = __xime_config })
+            return tostring(mem:user_lookup("ci", false))
+            "#,
+        )
+        .unwrap();
+    assert_eq!(user, "true");
 }
 
 #[test]

@@ -314,7 +314,6 @@ impl XimeApi {
                         .clone()
                 };
                 let lua_config = session.engine.schema().config().clone();
-                let lua_user_db_path = session.user_db_path.clone();
                 let lua_dictionary = lua_config.get_string("translator/dictionary");
                 let configure_runtime = |lua: &std::sync::Arc<
                     std::sync::Mutex<plugin_lua::LuaRuntime>,
@@ -333,11 +332,17 @@ impl XimeApi {
                             let table = artifact_path(dir, &format!("{dictionary}.table.bin"));
                             let prism = artifact_path(dir, &format!("{dictionary}.prism.bin"));
                             if let Ok(dict) = dict::dictionary::open_shared(&table, &prism) {
-                                lua.set_dictionary(dict, correction_user.clone());
+                                let user_name = match dictionary.find('.') {
+                                    Some(dot) if dot != 0 => dictionary[..dot].to_string(),
+                                    _ => dictionary.clone(),
+                                };
+                                lua.set_dictionary_named(
+                                    dict,
+                                    dictionary.clone(),
+                                    correction_user.clone(),
+                                    user_name,
+                                );
                                 lua.set_data_dir(dir.clone());
-                                if let Some(path) = &lua_user_db_path {
-                                    lua.set_user_db_path(path.clone());
-                                }
                             }
                         }
                         let mut reverse_names = std::collections::BTreeSet::new();

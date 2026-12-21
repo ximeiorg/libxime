@@ -946,3 +946,14 @@
 - [x] **清理与测试**：删除旧 prelude 配置表实现与 convert 的 lua_literal/config_item_to_lua；api 更新 2 条（map:get_value API、Schema 属性断言）+ 新增 `lua_config_writes_back_to_engine_schema`；plugin-lua 新增 4 条（ConfigValue/List+Map/路径+COW/文件+写回快照，53 passed）。
 - [x] **验证**：两侧探针 13 用例（ca–cl）除 `tostring(bad.config)` 表示外逐字段零差异，7 个保存 YAML 逐字节一致；golden **382 cases / 0 差异 / 13 登记 / 0 过期**；全量 **1228 passed / 0 failed**；fmt/clippy 过。未提交 git。
 - 下一步：W3.5 Dictionary/UserDictionary/Iterator/Memory（或 W3.7 调用协议/活对象回接；W3.4 边界见 D-135）。
+
+### 本轮（W3.5：完整 Dictionary/UserDictionary/Iterator/Memory，2026-12-21）
+
+- [x] **真实查询语义**：`Dictionary::lookup_words_iter(code,predictive,limit)` 返回 `(prism 命中键数, 词条)`，`limit` 按 C++ `ExpandSearch` 上限（0→不限）且保留重复词条；`UserDictionary::lookup_words_cpp` 复刻 `UserDictionary::LookupWords`（DB 键前缀扫描、`is_exact_match` 看 `key[len]==' '`、非预测遇非精确即停、limit 只限非精确、精确段权重降序稳定排序、`custom_code` 保留尾空格、多音节精确前缀怪癖）；新增 `UserDictionary::loaded()/has_dirty()`，`ensure_user_dict` 调 `load()`，`run_lua_update` 末按 dirty 统一落盘。
+- [x] **Dictionary/UserDictionary 对象**：`mem.dict`/`mem.user_dict` 影子对象对齐 C++ 绑定（`lookup_words` 返回迭代器对象、`decode` 返回音节字符串数组并遇空截断、`name`/`loaded`/`tick` 属性、`UserDictionary:update_entry` 语言名门控）；native 词条 wire 扩为 8 字段（text/comment/preedit/weight/commit_count/custom_code/remaining_code_length/code ids），Lua 解码为 `DictEntry` 对象。
+- [x] **迭代器与 Memory**：`__xime_make_entry_iterator` 改为只有 `iter()` 方法与 `exhausted`/`size` 属性（移除影子 peek/next；`iter()` 返回 `(next_func, iterator)`，通用 for / `iter_dict`/`iter_user` 可用）；`Memory` namespace 缺省 `"translator"`，按 `{ns}/dictionary`、`enable_user_dict`、`user_dict` 与 `Language::get_language_component` 决定 dict/user/lang_name 归属（native info 提供 present/name/loaded/tick）；`dict_lookup` 返回 prism 键数>0 且固定重置 iter（limit=ExpandSearch 上限）；`user_lookup` 重置 uter；`decode` 走 `Dictionary::Decode`；`update_userdict`/`update_entry`/`update_candidate`（Sentence 上游 bug 照抄、语言门控）/`start_session`/`finish_session`/`discard_session`（native 事务）/`disconnect` 按 C++ 实现；`memorize` 单槽覆盖、空文本不回调、错误 log.error 不中止。
+- [x] **CommitEntry**：`get/update_entry/update` 对齐 `CommitEntryReg`（memory/user loaded 检查、`update` 逐元素 `UpdateEntry(e, commit)` 恒 true、`update_entry` 返回实际更新结果）。
+- [x] **测试**：plugin-lua 更新 2 条旧影子测试 + 新增 4 条（字典查询/预测/迭代/decode 截断、用户查询/更新/语言门控/事务/删除、update_candidate 门控 + 单槽 memorize + CommitEntry get/update、enable_user_dict 关闭）；api `lua_memory_iterators_and_userdict_fields` 改默认 namespace（旧脚本传 `"test"` namespace 在 C++ 下无 `test/dictionary` 应为空）。
+- [x] **验证**：`check_golden.sh` synthetic **382 cases / 0 差异 / 13 条登记 / 0 过期**；全量 **1232 passed / 0 failed**；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 通过。未提交 git。
+- 边界（归 W3.7）：迭代器为 eager 快照；`run_lua_memorize(text)` 仍只传提交文本构造单元素 CommitEntry（真实组合 elements/code 待调用协议重做）；对象为影子表 + native 共享状态而非 userdata 指针；引擎侧 `UserDictionary::lookup_words` 特化路径未动。
+- 下一步：W3.6 Reverse/OpenCC/Regex/UserDb/TableDb/DbAccessor（或 W3.7 调用协议/活对象回接）。

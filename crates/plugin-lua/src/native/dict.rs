@@ -10,9 +10,10 @@ use crate::native::schema::*;
 
 pub(crate) struct DictionaryState {
     pub(crate) dict: Arc<Dictionary>,
+    pub(crate) dict_name: String,
     pub(crate) user: Option<dict::user_dictionary::UserDictionary>,
+    pub(crate) user_name: String,
     pub(crate) named: HashMap<String, Arc<Dictionary>>,
-    pub(crate) user_db_path: Option<std::path::PathBuf>,
 }
 
 pub(crate) fn dictionaries() -> &'static Mutex<HashMap<u64, DictionaryState>> {
@@ -20,50 +21,106 @@ pub(crate) fn dictionaries() -> &'static Mutex<HashMap<u64, DictionaryState>> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn lua_bool(value: &Value) -> bool {
+    !matches!(value, Value::Nil | Value::Bool(false))
+}
+
+fn push_token(out: &mut String, value: &str) {
+    out.push_str(&value.len().to_string());
+    out.push(':');
+    out.push_str(value);
+}
+
+fn str_value(vm: &mut Vm, text: &str) -> Value {
+    Value::Str(vm.heap.intern(text.as_bytes()))
+}
+
+/// 词条 wire（与 `convert::push_entry_tokens` 同序）：text/comment/preedit/
+/// weight/commit_count/custom_code/remaining_code_length/code ids。
 pub(crate) fn encode_entries(entries: &[dict::user_dictionary::DictEntry]) -> String {
     let mut out = String::new();
     for entry in entries {
-        let text = entry.text.as_str();
-        let weight = entry.weight.to_string();
-        let code = entry.custom_code.as_str();
-        out.push_str(&format!(
-            "{}:{}{}:{}{}:{};",
-            text.len(),
-            text,
-            weight.len(),
-            weight,
-            code.len(),
-            code
-        ));
+        push_token(&mut out, &entry.text);
+        push_token(&mut out, &entry.comment);
+        push_token(&mut out, &entry.preedit);
+        push_token(&mut out, &format_f64(entry.weight));
+        push_token(&mut out, &entry.commit_count.to_string());
+        push_token(&mut out, &entry.custom_code);
+        push_token(&mut out, &entry.remaining_code_length.to_string());
+        let code = entry
+            .code
+            .iter()
+            .map(|value| value.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        push_token(&mut out, &code);
     }
     out
 }
 
+fn parse_code_csv(text: &str) -> Vec<i32> {
+    text.split(',')
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.trim().parse::<i32>().ok())
+        .collect()
+}
+
+fn byte_string(value: &Value) -> String {
+    lua_bytes(value).unwrap_or_default()
+}
+
+/// `__xime_dict_lookup(id, code, predictive, limit)` → `(keys_count, entries_blob)`。
+///
+/// 对齐 C++ `Dictionary::LookupWords`：`limit` 是 `ExpandSearch` 上限
+/// （0 表示不限），返回 prism 命中键数与按迭代器顺序排列的词条。
+pub(crate) fn native_dict_lookup(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
+    let id = match vm.nat_arg(fs, nargs, 0) {
+        Value::Int(id) if id > 0 => id as u64,
+        _ => {
+            let empty = str_value(vm, "");
+            return Ok(vm.nat_return(fs, &[Value::Int(0), empty]));
+        }
+    };
+    let code = byte_string(&vm.nat_arg(fs, nargs, 1));
+    let predictive = lua_bool(&vm.nat_arg(fs, nargs, 2));
+    let limit = match vm.nat_arg(fs, nargs, 3) {
+        Value::Int(limit) if limit > 0 => limit as usize,
+        _ => 0,
+    };
+    let (count, entries) = {
+        let registry = dictionaries().lock().expect("dictionary registry");
+        registry
+            .get(&id)
+            .map(|state| state.dict.lookup_words_iter(&code, predictive, limit))
+            .unwrap_or_default()
+    };
+    let encoded = encode_entries(&entries);
+    let blob = str_value(vm, &encoded);
+    Ok(vm.nat_return(fs, &[Value::Int(count as i64), blob]))
+}
+
+/// 兼容旧 `Component.Translator` 影子 `query` 的词条查询。
 pub(crate) fn native_dict_entries(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
     let id = match vm.nat_arg(fs, nargs, 0) {
         Value::Int(id) => id as u64,
         _ => return Ok(vm.nat_return(fs, &[Value::Nil])),
     };
-    let code = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
-    let predictive = matches!(vm.nat_arg(fs, nargs, 2), Value::Bool(true));
+    let code = byte_string(&vm.nat_arg(fs, nargs, 1));
+    let predictive = lua_bool(&vm.nat_arg(fs, nargs, 2));
     let limit = match vm.nat_arg(fs, nargs, 3) {
         Value::Int(limit) if limit > 0 => limit as usize,
-        _ => usize::MAX,
+        _ => 0,
     };
     let entries = {
         let registry = dictionaries().lock().expect("dictionary registry");
         registry
             .get(&id)
-            .map(|state| {
-                let mut entries = state.dict.lookup_words(&code, predictive);
-                entries.truncate(limit);
-                entries
-            })
+            .map(|state| state.dict.lookup_words_iter(&code, predictive, limit).1)
             .unwrap_or_default()
     };
     let encoded = encode_entries(&entries);
-    let value = Value::Str(vm.heap.intern(encoded.as_bytes()));
-    Ok(vm.nat_return(fs, &[value]))
+    let blob = str_value(vm, &encoded);
+    Ok(vm.nat_return(fs, &[blob]))
 }
 
 pub(crate) fn native_named_dict_entries(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
@@ -71,12 +128,12 @@ pub(crate) fn native_named_dict_entries(vm: &mut Vm, fs: u32, nargs: u32) -> Res
         Value::Int(id) => id as u64,
         _ => return Ok(vm.nat_return(fs, &[Value::Nil])),
     };
-    let namespace = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
-    let code = lua_bytes(&vm.nat_arg(fs, nargs, 2)).unwrap_or_default();
-    let predictive = matches!(vm.nat_arg(fs, nargs, 3), Value::Bool(true));
+    let namespace = byte_string(&vm.nat_arg(fs, nargs, 1));
+    let code = byte_string(&vm.nat_arg(fs, nargs, 2));
+    let predictive = lua_bool(&vm.nat_arg(fs, nargs, 3));
     let limit = match vm.nat_arg(fs, nargs, 4) {
         Value::Int(limit) if limit > 0 => limit as usize,
-        _ => usize::MAX,
+        _ => 0,
     };
     let entries = {
         let mut registry = dictionaries().lock().expect("dictionary registry");
@@ -84,9 +141,7 @@ pub(crate) fn native_named_dict_entries(vm: &mut Vm, fs: u32, nargs: u32) -> Res
             return Ok(vm.nat_return(fs, &[Value::Nil]));
         };
         if namespace.is_empty() {
-            let mut entries = state.dict.lookup_words(&code, predictive);
-            entries.truncate(limit);
-            entries
+            state.dict.lookup_words_iter(&code, predictive, limit).1
         } else {
             if !state.named.contains_key(&namespace) {
                 let data_dir = data_dirs().lock().expect("data dirs").get(&id).cloned();
@@ -109,69 +164,196 @@ pub(crate) fn native_named_dict_entries(vm: &mut Vm, fs: u32, nargs: u32) -> Res
             let Some(dict) = state.named.get(&namespace) else {
                 return Ok(vm.nat_return(fs, &[Value::Nil]));
             };
-            let mut entries = dict.lookup_words(&code, predictive);
-            entries.truncate(limit);
-            entries
+            dict.lookup_words_iter(&code, predictive, limit).1
         }
     };
     let encoded = encode_entries(&entries);
-    let value = Value::Str(vm.heap.intern(encoded.as_bytes()));
-    Ok(vm.nat_return(fs, &[value]))
+    let blob = str_value(vm, &encoded);
+    Ok(vm.nat_return(fs, &[blob]))
 }
 
-pub(crate) fn native_user_entries(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
+/// `__xime_user_lookup(id, code, predictive, limit)` → 词条 blob。
+///
+/// 对齐 C++ `UserDictionary::LookupWords`（含 DB 键前缀语义与排序）。
+pub(crate) fn native_user_lookup(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
     let id = match vm.nat_arg(fs, nargs, 0) {
-        Value::Int(id) => id as u64,
-        _ => return Ok(vm.nat_return(fs, &[Value::Nil])),
+        Value::Int(id) if id > 0 => id as u64,
+        _ => {
+            let empty = str_value(vm, "");
+            return Ok(vm.nat_return(fs, &[empty]));
+        }
     };
-    let code = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
-    let predictive = matches!(vm.nat_arg(fs, nargs, 2), Value::Bool(true));
+    let code = byte_string(&vm.nat_arg(fs, nargs, 1));
+    let predictive = lua_bool(&vm.nat_arg(fs, nargs, 2));
+    let limit = match vm.nat_arg(fs, nargs, 3) {
+        Value::Int(limit) if limit > 0 => limit as usize,
+        _ => 0,
+    };
     let entries = {
+        let registry = dictionaries().lock().expect("dictionary registry");
+        registry
+            .get(&id)
+            .and_then(|state| state.user.as_ref())
+            .map(|user| user.lookup_words_cpp(&code, predictive, limit))
+            .unwrap_or_default()
+    };
+    let encoded = encode_entries(&entries);
+    let blob = str_value(vm, &encoded);
+    Ok(vm.nat_return(fs, &[blob]))
+}
+
+/// `__xime_user_update(id, text, custom_code, code_csv, commits, prefix)` → bool。
+///
+/// 词条字段来自 Lua 侧 `DictEntry` 视图；`code_csv` 为空时由
+/// `UserDictionary` 用音节表翻译 `code` ids。
+pub(crate) fn native_user_update(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
+    let id = match vm.nat_arg(fs, nargs, 0) {
+        Value::Int(id) if id > 0 => id as u64,
+        _ => return Ok(vm.nat_return(fs, &[Value::Bool(false)])),
+    };
+    let text = byte_string(&vm.nat_arg(fs, nargs, 1));
+    let custom_code = byte_string(&vm.nat_arg(fs, nargs, 2));
+    let code = parse_code_csv(&byte_string(&vm.nat_arg(fs, nargs, 3)));
+    let commits = match vm.nat_arg(fs, nargs, 4) {
+        Value::Int(commits) => commits as i32,
+        Value::Float(commits) => commits as i32,
+        _ => 0,
+    };
+    let prefix = byte_string(&vm.nat_arg(fs, nargs, 5));
+    let entry = dict::user_dictionary::DictEntry {
+        text,
+        custom_code,
+        code,
+        ..dict::user_dictionary::DictEntry::default()
+    };
+    let updated = {
         let mut registry = dictionaries().lock().expect("dictionary registry");
         registry
             .get_mut(&id)
             .and_then(|state| state.user.as_mut())
-            .map(|user| user.lookup_words(&code, predictive))
-            .unwrap_or_default()
-    };
-    let encoded = encode_entries(&entries);
-    let value = Value::Str(vm.heap.intern(encoded.as_bytes()));
-    Ok(vm.nat_return(fs, &[value]))
-}
-
-pub(crate) fn native_user_update(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
-    let id = match vm.nat_arg(fs, nargs, 0) {
-        Value::Int(id) => id as u64,
-        _ => return Ok(vm.nat_return(fs, &[Value::Bool(false)])),
-    };
-    let text = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
-    let code = lua_bytes(&vm.nat_arg(fs, nargs, 2)).unwrap_or_default();
-    let commits = match vm.nat_arg(fs, nargs, 3) {
-        Value::Int(commits) => commits as i32,
-        _ => 1,
-    };
-    let updated = {
-        let mut registry = dictionaries().lock().expect("dictionary registry");
-        let Some(state) = registry.get_mut(&id) else {
-            return Ok(vm.nat_return(fs, &[Value::Bool(false)]));
-        };
-        let entry = dict::user_dictionary::DictEntry {
-            text,
-            custom_code: code,
-            ..dict::user_dictionary::DictEntry::default()
-        };
-        let updated = state
-            .user
-            .as_mut()
-            .is_some_and(|user| user.update_entry(&entry, commits));
-        if updated
-            && let Some(path) = &state.user_db_path
-            && let Some(user) = &mut state.user
-        {
-            let mut db = dict::user_db::LevelDbUserDb::new(path);
-            user.sync_to_leveldb(&mut db);
-        }
-        updated
+            .is_some_and(|user| user.update_entry_with_prefix(&entry, commits, &prefix))
     };
     Ok(vm.nat_return(fs, &[Value::Bool(updated)]))
+}
+
+/// `__xime_user_transaction(id, op)`：`start` / `finish` / `discard`。
+pub(crate) fn native_user_transaction(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
+    let id = match vm.nat_arg(fs, nargs, 0) {
+        Value::Int(id) if id > 0 => id as u64,
+        _ => return Ok(vm.nat_return(fs, &[Value::Bool(false)])),
+    };
+    let op = byte_string(&vm.nat_arg(fs, nargs, 1));
+    let result = {
+        let mut registry = dictionaries().lock().expect("dictionary registry");
+        let Some(user) = registry.get_mut(&id).and_then(|state| state.user.as_mut()) else {
+            return Ok(vm.nat_return(fs, &[Value::Bool(false)]));
+        };
+        match op.as_str() {
+            "start" => user.new_transaction(),
+            "finish" => user.commit_pending_transaction(),
+            "discard" => user.revert_recent_transaction(),
+            _ => false,
+        }
+    };
+    Ok(vm.nat_return(fs, &[Value::Bool(result)]))
+}
+
+/// `__xime_dict_info(id)` → `(present, name, loaded)`。
+pub(crate) fn native_dict_info(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
+    let id = match vm.nat_arg(fs, nargs, 0) {
+        Value::Int(id) if id > 0 => id as u64,
+        _ => {
+            let empty = str_value(vm, "");
+            return Ok(vm.nat_return(fs, &[Value::Bool(false), empty, Value::Bool(false)]));
+        }
+    };
+    let info = {
+        let registry = dictionaries().lock().expect("dictionary registry");
+        registry
+            .get(&id)
+            .map(|state| (state.dict_name.clone(), state.dict.loaded()))
+    };
+    match info {
+        Some((name, loaded)) => {
+            let name = str_value(vm, &name);
+            Ok(vm.nat_return(fs, &[Value::Bool(true), name, Value::Bool(loaded)]))
+        }
+        None => {
+            let empty = str_value(vm, "");
+            Ok(vm.nat_return(fs, &[Value::Bool(false), empty, Value::Bool(false)]))
+        }
+    }
+}
+
+/// `__xime_user_info(id)` → `(present, name, loaded, tick)`。
+pub(crate) fn native_user_info(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
+    let id = match vm.nat_arg(fs, nargs, 0) {
+        Value::Int(id) if id > 0 => id as u64,
+        _ => {
+            let empty = str_value(vm, "");
+            return Ok(vm.nat_return(
+                fs,
+                &[Value::Bool(false), empty, Value::Bool(false), Value::Int(0)],
+            ));
+        }
+    };
+    let info = {
+        let registry = dictionaries().lock().expect("dictionary registry");
+        registry.get(&id).and_then(|state| {
+            state
+                .user
+                .as_ref()
+                .map(|user| (state.user_name.clone(), user.loaded(), user.tick() as i64))
+        })
+    };
+    match info {
+        Some((name, loaded, tick)) => {
+            let name = str_value(vm, &name);
+            Ok(vm.nat_return(
+                fs,
+                &[
+                    Value::Bool(true),
+                    name,
+                    Value::Bool(loaded),
+                    Value::Int(tick),
+                ],
+            ))
+        }
+        None => {
+            let empty = str_value(vm, "");
+            Ok(vm.nat_return(
+                fs,
+                &[Value::Bool(false), empty, Value::Bool(false), Value::Int(0)],
+            ))
+        }
+    }
+}
+
+/// `__xime_dict_decode(id, code_csv)` → token 串（字符串数组）。
+///
+/// 对齐 C++ `Dictionary::Decode`：逐音节取拼写，遇空串返回已累积的前缀。
+pub(crate) fn native_dict_decode(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
+    let id = match vm.nat_arg(fs, nargs, 0) {
+        Value::Int(id) if id > 0 => id as u64,
+        _ => {
+            let empty = str_value(vm, "");
+            return Ok(vm.nat_return(fs, &[empty]));
+        }
+    };
+    let code = parse_code_csv(&byte_string(&vm.nat_arg(fs, nargs, 1)));
+    let mut out = String::new();
+    {
+        let registry = dictionaries().lock().expect("dictionary registry");
+        if let Some(state) = registry.get(&id) {
+            for syllable_id in code {
+                let syllable = state.dict.table().get_syllable_by_id(syllable_id);
+                if syllable.is_empty() {
+                    break;
+                }
+                push_token(&mut out, &syllable);
+            }
+        }
+    }
+    let blob = str_value(vm, &out);
+    Ok(vm.nat_return(fs, &[blob]))
 }

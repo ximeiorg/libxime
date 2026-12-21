@@ -181,6 +181,16 @@ impl Session {
             }
         }
         self.sync_lua_schema_config();
+        // Lua 插件（Dictionary/UserDictionary/Memory）写入的用户词条不直接
+        // 同步落盘；交给会话的写线程/表模式统一持久化（对齐
+        // `UserDictionary::UpdateEntry` 对 db 的即时写入语义）。
+        if self
+            .user_dict
+            .as_ref()
+            .is_some_and(|user_dict| user_dict.has_dirty())
+        {
+            self.persist_user_dict();
+        }
     }
 
     /// 把 Lua 对 `env.engine.schema.config` 的写入回写引擎 schema 配置

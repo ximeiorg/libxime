@@ -207,6 +207,9 @@ local function __xime_ensure_entry(value)
         items[index] = math.floor(tonumber(item) or 0)
       end
       rawset(entry, "_code", __xime_new_code(items))
+    elseif type(value.code) == "string" and value.custom_code == nil then
+      -- 兼容旧测试/脚本的扁平表：字符串 code 视作用户自定义码。
+      entry.custom_code = value.code
     end
   end
   return entry
@@ -1751,140 +1754,284 @@ end
 Component.Translator = Component.Translator
 
 function __xime_decode_entries(encoded)
+  local tokens = __xime_wire_tokens(tostring(encoded or ""))
   local out = {}
-  local pos = 1
-  while pos <= #encoded do
-    local function take()
-      local colon = string.find(encoded, ":", pos, true)
-      if not colon then return nil end
-      local len = tonumber(string.sub(encoded, pos, colon - 1))
-      local value = string.sub(encoded, colon + 1, colon + len)
-      pos = colon + len + 1
-      return value
-    end
-    local text = take()
-    if not text then break end
-    local weight = tonumber(take() or "0") or 0
-    local code = take() or ""
-    out[#out + 1] = {
-      text = text,
-      weight = weight,
-      code = code,
-      commit_count = 0,
-      custom_code = "",
-      remaining_code_length = 0,
-      quality_len = 0,
-    }
-    if string.sub(encoded, pos, pos) == ";" then pos = pos + 1 end
+  local index = 1
+  while index <= #tokens do
+    local entry
+    entry, index = __xime_decode_entry_at(tokens, index)
+    out[#out + 1] = entry
   end
   return out
 end
 
-local function __xime_make_entry_iterator(entries)
-  local iterator = { _entries = entries or {}, _index = 0 }
-  iterator.size = #iterator._entries
-  iterator.exhausted = iterator.size == 0
-  function iterator:iter()
-    self._index = 0
-    self.exhausted = false
-    return function()
-      self._index = self._index + 1
-      local entry = self._entries[self._index]
-      if entry == nil then self.exhausted = true end
-      return entry
+-- W3.5：C++ `DictEntryIteratorReg` / `UserDictEntryIteratorReg` 影子对象：
+-- 只有 `iter()` 方法与 `exhausted`/`size` 属性（无 peek/next 扩展方法）。
+-- `iter()` 返回 (next_func, iterator) 两个值，供通用 for 直接使用。
+local entry_iterator_mt = {
+  __index = function(self, key)
+    local iterator = self
+    if key == "exhausted" then return rawget(iterator, "_exhausted") end
+    if key == "size" then return #(rawget(iterator, "_entries") or {}) end
+    if key == "iter" then
+      return function(state)
+        return function(iterator_state, _control)
+          if rawget(iterator_state, "_exhausted") then return nil end
+          local entries = rawget(iterator_state, "_entries") or {}
+          local index = rawget(iterator_state, "_index") or 1
+          local entry = entries[index]
+          rawset(iterator_state, "_index", index + 1)
+          if index + 1 > #entries then rawset(iterator_state, "_exhausted", true) end
+          return entry
+        end, state
+      end
     end
-  end
-  function iterator:peek() return self._entries[self._index + 1] end
-  function iterator:next()
-    self._index = self._index + 1
-    local entry = self._entries[self._index]
-    if entry == nil then self.exhausted = true end
-    return entry
-  end
-  return iterator
+    return nil
+  end,
+  __newindex = function() end,
+}
+
+function __xime_make_entry_iterator(entries)
+  entries = entries or {}
+  return setmetatable({
+    _entries = entries,
+    _index = 1,
+    _exhausted = #entries == 0,
+  }, entry_iterator_mt)
 end
 
+-- ---- Dictionary / UserDictionary 影子对象（W3.5） ----
+local dict_mt = {}
+local userdict_mt = {}
+local function __xime_language_component(name)
+  local text = tostring(name or "")
+  local dot = string.find(text, ".", 1, true)
+  if dot ~= nil and dot ~= 1 then return string.sub(text, 1, dot - 1) end
+  return text
+end
+local function __xime_code_csv(code)
+  if type(code) ~= "table" then error("Code expected") end
+  local items = rawget(code, "_items")
+  if type(items) ~= "table" then error("Code expected") end
+  local parts = {}
+  for index, value in ipairs(items) do
+    parts[index] = tostring(math.floor(tonumber(value) or 0))
+  end
+  return table.concat(parts, ",")
+end
+local function __xime_decode_entry_blob(blob)
+  return __xime_decode_entries(blob)
+end
+local function __xime_dict_lookup_entries(id, code, predictive, limit)
+  local count, blob = __xime_dict_lookup(id, code, predictive, limit)
+  return tonumber(count) or 0, __xime_decode_entry_blob(blob or "")
+end
+local function __xime_make_dictionary(id, display_name)
+  return setmetatable({ _id = id, _name = display_name or "" }, dict_mt)
+end
+local function __xime_make_user_dict(id, display_name)
+  return setmetatable({ _id = id, _name = display_name or "" }, userdict_mt)
+end
+dict_mt.__index = function(self, key)
+  local id = rawget(self, "_id") or 0
+  if key == "lookup_words" then
+    return function(dictionary, code, predictive, limit)
+      local _, entries = __xime_dict_lookup_entries(
+        rawget(dictionary, "_id") or 0, tostring(code or ""),
+        predictive and true or false, tonumber(limit) or 0)
+      return __xime_make_entry_iterator(entries)
+    end
+  end
+  if key == "decode" then
+    return function(dictionary, code)
+      local csv = __xime_code_csv(code)
+      local blob = id ~= 0 and __xime_dict_decode(id, csv) or ""
+      return __xime_wire_tokens(tostring(blob or ""))
+    end
+  end
+  if key == "name" then
+    local present, info_name = __xime_dict_info(id)
+    if present and info_name ~= "" then return info_name end
+    return rawget(self, "_name") or ""
+  end
+  if key == "loaded" then
+    local present, _, loaded = __xime_dict_info(id)
+    return present == true and loaded == true
+  end
+  return nil
+end
+dict_mt.__newindex = function() end
+userdict_mt.__index = function(self, key)
+  local id = rawget(self, "_id") or 0
+  if key == "lookup_words" then
+    return function(user_dict, code, predictive, limit)
+      local blob = id ~= 0 and __xime_user_lookup(id, tostring(code or ""),
+        predictive and true or false, tonumber(limit) or 0) or ""
+      return __xime_make_entry_iterator(__xime_decode_entry_blob(blob))
+    end
+  end
+  if key == "update_entry" then
+    return function(user_dict, entry, commits, prefix, lang_name)
+      if tostring(lang_name or "") ~= user_dict.name then return false end
+      return __xime_user_update_entry(user_dict, entry, commits, prefix)
+    end
+  end
+  if key == "name" then
+    local present, info_name = __xime_user_info(id)
+    if present and info_name ~= "" then return info_name end
+    return rawget(self, "_name") or ""
+  end
+  if key == "loaded" then
+    local present, _, loaded = __xime_user_info(id)
+    return present == true and loaded == true
+  end
+  if key == "tick" then
+    local present, _, _, tick = __xime_user_info(id)
+    if not present then return 0 end
+    return tonumber(tick) or 0
+  end
+  return nil
+end
+userdict_mt.__newindex = function() end
+function __xime_user_update_entry(user_dict, entry, commits, prefix)
+  local id = rawget(user_dict, "_id") or 0
+  if id == 0 then return false end
+  local normalized = __xime_ensure_entry(entry)
+  local code_items = rawget(normalized, "_code")
+  local code_csv = ""
+  if type(code_items) == "table" then
+    local items = rawget(code_items, "_items") or {}
+    local parts = {}
+    for index, value in ipairs(items) do
+      parts[index] = tostring(math.floor(tonumber(value) or 0))
+    end
+    code_csv = table.concat(parts, ",")
+  end
+  return __xime_user_update(id, tostring(rawget(normalized, "_text") or ""),
+    tostring(rawget(normalized, "_custom_code") or ""), code_csv,
+    math.floor(tonumber(commits) or 0), tostring(prefix or "")) == true
+end
+-- W3.5：C++ `MemoryReg` 影子对象。
 local memory_mt = {}
 memory_mt.__index = function(self, key)
-  -- C++ `MemoryReg` vars_get：`lang_name` 是属性（不是方法）。
   if key == "lang_name" then
-    if rawget(self, "_lang_name") ~= nil then return rawget(self, "_lang_name") end
-    return tostring(rawget(self, "namespace") or "")
+    local user = rawget(self, "_user_dict")
+    if user ~= nil then return user.name end
+    local dict = rawget(self, "_dict")
+    if dict ~= nil then return __xime_language_component(dict.name) end
+    return ""
   end
+  if key == "dict" then return rawget(self, "_dict") end
+  if key == "user_dict" then return rawget(self, "_user_dict") end
   return memory_mt[key]
 end
+memory_mt.__newindex = function() end
 function memory_mt:dict_lookup(code, predictive, limit)
-  local encoded = __xime_dict_entries(__xime_memory_id or 0, tostring(code or ""),
-    predictive and true or false, tonumber(limit) or 0)
-  self.dict_entries = __xime_decode_entries(encoded or "")
-  return #self.dict_entries > 0
+  local dict = rawget(self, "_dict")
+  local matched = 0
+  local entries = {}
+  if dict ~= nil and dict.loaded then
+    matched, entries = __xime_dict_lookup_entries(rawget(dict, "_id") or 0,
+      tostring(code or ""), predictive and true or false, tonumber(limit) or 0)
+  end
+  rawset(self, "_iter", __xime_make_entry_iterator(entries))
+  return matched > 0
 end
 function memory_mt:user_lookup(code, predictive)
-  local encoded = __xime_user_entries(__xime_memory_id or 0, tostring(code or ""),
-    predictive and true or false)
-  self.user_entries = __xime_decode_entries(encoded or "")
-  return #self.user_entries > 0
+  local user = rawget(self, "_user_dict")
+  local entries = {}
+  if user ~= nil and user.loaded then
+    local id = rawget(user, "_id") or 0
+    local blob = __xime_user_lookup(id, tostring(code or ""),
+      predictive and true or false, 0) or ""
+    entries = __xime_decode_entry_blob(blob)
+  end
+  rawset(self, "_uter", __xime_make_entry_iterator(entries))
+  return #entries > 0
 end
 function memory_mt:dictiter_lookup(code, predictive, limit)
   self:dict_lookup(code, predictive, limit)
-  return __xime_make_entry_iterator(self.dict_entries)
+  return rawget(self, "_iter")
 end
 function memory_mt:useriter_lookup(code, predictive)
   self:user_lookup(code, predictive)
-  return __xime_make_entry_iterator(self.user_entries)
+  return rawget(self, "_uter")
 end
-function memory_mt:iter_dict()
-  local i = 0
-  local entries = self.dict_entries or {}
-  return function()
-    i = i + 1
-    return entries[i]
-  end
-end
-function memory_mt:iter_user()
-  local i = 0
-  local entries = self.user_entries or {}
-  return function()
-    i = i + 1
-    return entries[i]
-  end
+function memory_mt:memorize(func)
+  rawset(self, "_memorize_callback", func)
 end
 function memory_mt:decode(code)
-  return self:dict_lookup(code, true, 1000) and self.dict_entries or {}
+  local dict = rawget(self, "_dict")
+  if dict == nil or not dict.loaded then return {} end
+  local csv = __xime_code_csv(code)
+  local blob = __xime_dict_decode(rawget(dict, "_id") or 0, csv)
+  return __xime_wire_tokens(tostring(blob or ""))
+end
+function memory_mt:iter_dict()
+  local iterator = rawget(self, "_iter")
+  if iterator == nil then return end
+  return iterator:iter()
+end
+function memory_mt:iter_user()
+  local iterator = rawget(self, "_uter")
+  if iterator == nil then return end
+  return iterator:iter()
 end
 function memory_mt:update_userdict(entry, commits, prefix)
-  if type(entry) ~= "table" then return false end
-  local code = tostring(entry.code or entry.custom_code or "")
-  if code == "" then return false end
-  return __xime_user_update(__xime_memory_id or 0, tostring(entry.text or ""),
-    code, tonumber(commits) or 1, tostring(prefix or "")) == true
+  local user = rawget(self, "_user_dict")
+  if user == nil or not user.loaded then return false end
+  return __xime_user_update_entry(user, entry, commits, prefix)
 end
-function memory_mt:update_entry(entry, commits, prefix, lang)
-  if lang and lang ~= "" and lang ~= self.lang_name then return false end
-  return self:update_userdict(entry, commits, prefix)
+function memory_mt:update_entry(entry, commits, prefix, lang_name)
+  local user = rawget(self, "_user_dict")
+  if user == nil or not user.loaded then return false end
+  if tostring(lang_name or "") ~= self.lang_name then return false end
+  return __xime_user_update_entry(user, entry, commits, prefix)
 end
 function memory_mt:update_candidate(candidate, commits)
-  if type(candidate) ~= "table" then return false end
-  local entry = { text = candidate.text,
-    code = candidate.code or candidate.custom_code or "" }
-  return self:update_userdict(entry, commits or 1, "")
-end
-function memory_mt:start_session() end
-function memory_mt:finish_session() end
-function memory_mt:discard_session() end
-__xime_memorize_callbacks = {}
-function memory_mt:memorize(func)
-  self.memorize_func = func
-  if type(func) == "function" then
-    table.insert(__xime_memorize_callbacks, { func = func, memory = self })
+  local user = rawget(self, "_user_dict")
+  if user == nil or not user.loaded then return false end
+  local state = __xime_state_of(candidate)
+  if state == nil then return false end
+  local count = tonumber(commits) or 1
+  local result = false
+  for _, item in ipairs(__xime_genuine_states(state)) do
+    if item._class == "Sentence" then
+      if tostring(item._lang or "") == self.lang_name then
+        -- C++ 原文在 components 循环里更新的是整句 entry（上游怪癖，照抄）。
+        for _ in ipairs(item._components or {}) do
+          result = __xime_user_update_entry(user, item._entry, count, "")
+            or result
+        end
+      end
+    elseif item._class == "Phrase" then
+      if tostring(item._lang or "") == self.lang_name then
+        result = __xime_user_update_entry(user, item._entry, count, "") or result
+      end
+    end
   end
+  return result
 end
-function memory_mt:clear_dict() self.dict_entries = {} end
-function memory_mt:clear_user() self.user_entries = {} end
+function memory_mt:start_session()
+  local user = rawget(self, "_user_dict")
+  if user == nil then return false end
+  return __xime_user_transaction(rawget(user, "_id") or 0, "start") == true
+end
+function memory_mt:finish_session()
+  local user = rawget(self, "_user_dict")
+  if user == nil then return false end
+  return __xime_user_transaction(rawget(user, "_id") or 0, "finish") == true
+end
+function memory_mt:discard_session()
+  local user = rawget(self, "_user_dict")
+  if user == nil then return false end
+  return __xime_user_transaction(rawget(user, "_id") or 0, "discard") == true
+end
 function memory_mt:disconnect()
-  self:clear_dict()
-  self:clear_user()
+  rawset(self, "_dict", nil)
+  rawset(self, "_user_dict", nil)
 end
+
 -- W3.3：Spans 影子对象对齐 C++ `SpansReg`（translator_commons.h 的
 -- `Spans`）。内部按升序去重顶点表存储；`count`/`vertices`/`_start`/`_end`
 -- 是属性（C++ `vars_get`，原影子写成方法且多出 `iter`）；方法
@@ -2198,40 +2345,52 @@ function __xime_fire_commit(text)
 end
 
 function Memory(engine, schema, namespace)
-  local lang_name = nil
-  if type(schema) == "table" and type(schema.config) == "table"
-      and type(schema.config.get_string) == "function" then
-    lang_name = schema.config:get_string("translator/dictionary")
+  local ns = "translator"
+  if namespace ~= nil then ns = tostring(namespace) end
+  local config = nil
+  if type(schema) == "table" and type(schema.config) == "table" then
+    config = schema.config
   end
-  if lang_name == nil or lang_name == "" then
-    lang_name = namespace or ""
+  local function config_string(path)
+    if config == nil or type(config.get_string) ~= "function" then return nil end
+    local value = config:get_string(path)
+    if value == nil then return nil end
+    return tostring(value)
   end
-  local m = setmetatable({ engine = engine, schema = schema, namespace = namespace,
-    _lang_name = (namespace ~= nil and namespace ~= "") and tostring(namespace) or (lang_name or "") }, memory_mt)
-  local user = {}
-  function user:loaded() return true end
-  function user:name() return tostring(namespace or "") end
-  function user:lookup_words(code, predictive)
-    local encoded = __xime_user_entries(__xime_memory_id or 0, tostring(code or ""),
-      predictive and true or false)
-    return __xime_decode_entries(encoded or "")
+  local function config_bool(path)
+    if config == nil or type(config.get_bool) ~= "function" then return true end
+    local value = config:get_bool(path)
+    if value == nil then return true end
+    return value == true
   end
-  user.tick = 0
-  function user:update_entry(entry, commits, prefix, lang)
-    if lang and lang ~= "" and lang ~= m.lang_name then return false end
-    local updated = m:update_userdict(entry, commits, prefix)
-    if updated then user.tick = user.tick + 1 end
-    return updated
+  local id = __xime_memory_id or 0
+  local dict = nil
+  local dict_name = config_string(ns .. "/dictionary")
+  if dict_name ~= nil and dict_name ~= "" then
+    local present, native_name, loaded = __xime_dict_info(id)
+    if present and loaded and (native_name == "" or native_name == dict_name) then
+      dict = __xime_make_dictionary(id, dict_name)
+    end
   end
-  local dict = {}
-  function dict:lookup_words(code, predictive)
-    local encoded = __xime_dict_entries(__xime_memory_id or 0, tostring(code or ""),
-      predictive and true or false, 100)
-    return __xime_decode_entries(encoded or "")
+  local user = nil
+  if config_bool(ns .. "/enable_user_dict") then
+    local raw_name = config_string(ns .. "/user_dict")
+    if raw_name == nil or raw_name == "" then raw_name = dict_name end
+    if raw_name ~= nil and raw_name ~= "" then
+      local user_name = __xime_language_component(raw_name)
+      local present, native_name = __xime_user_info(id)
+      if present and (native_name == "" or native_name == user_name) then
+        user = __xime_make_user_dict(id, user_name)
+      end
+    end
   end
-  function dict:decode(code) return dict:lookup_words(code, true) end
-  m.user_dict = user
-  m.dict = dict
+  local m = setmetatable({
+    engine = engine, schema = schema, namespace = ns,
+    _dict = dict, _user_dict = user, _iter = nil, _uter = nil,
+    _memorize_callback = nil,
+  }, memory_mt)
+  __xime_memories = __xime_memories or {}
+  __xime_memories[#__xime_memories + 1] = m
   return m
 end
 
@@ -2745,29 +2904,32 @@ end
 function commit_entry_methods:update_entry(entry, commit, prefix)
   local memory = rawget(self, "_memory")
   if memory == nil then return false end
-  local user = memory.user_dict
-  if user == nil then return false end
-  return user:update_entry(entry, math.floor(tonumber(commit) or 1),
-    tostring(prefix or ""), nil) and true or false
+  local user = rawget(memory, "_user_dict")
+  if user == nil or not user.loaded then return false end
+  return __xime_user_update_entry(user, entry, commit, prefix)
 end
 function commit_entry_methods:update(commit)
   local memory = rawget(self, "_memory")
   if memory == nil then return false end
-  local user = memory.user_dict
-  if user == nil then return false end
+  local user = rawget(memory, "_user_dict")
+  if user == nil or not user.loaded then return false end
   for _, entry in ipairs(rawget(self, "_entries") or {}) do
-    user:update_entry(entry, math.floor(tonumber(commit) or 1), "", nil)
+    __xime_user_update_entry(user, entry, commit, "")
   end
   return true
 end
 
 function __xime_run_memorize(text)
   local content = tostring(text or "")
-  for _, item in ipairs(__xime_memorize_callbacks or {}) do
-    local func = type(item) == "function" and item or item.func
-    local memory = type(item) == "table" and item.memory or nil
-    if type(func) == "function" then
-      pcall(func, __xime_new_commit_entry(memory, content))
+  if content == "" then return true end
+  for _, memory in ipairs(__xime_memories or {}) do
+    local callback = rawget(memory, "_memorize_callback")
+    if callback ~= nil then
+      local commit = __xime_new_commit_entry(memory, content)
+      local ok, result = pcall(callback, commit)
+      if not ok and log and log.error then
+        log.error("LuaMemory::Memorize error: " .. tostring(result))
+      end
     end
   end
   return true

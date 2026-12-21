@@ -4315,7 +4315,7 @@ fn lua_memory_iterators_and_userdict_fields() {
         r#"
 local M = {}
 function M.func(input, env)
-  local mem = Memory(env.engine, env.engine.schema, "test")
+  local mem = Memory(env.engine, env.engine.schema)
   local iterator = mem:dictiter_lookup("ni", false)
   local count = 0
   for _ in iterator:iter() do count = count + 1 end

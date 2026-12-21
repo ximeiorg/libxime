@@ -70,15 +70,28 @@ impl LuaRuntime {
         dictionary: Arc<Dictionary>,
         user: Option<dict::user_dictionary::UserDictionary>,
     ) {
+        self.set_dictionary_named(dictionary, "", user, "");
+    }
+
+    /// 注入会话会话字典与名称（`Dictionary.name` / `UserDictionary.name`
+    /// 与 `Memory` 的 namespace 归属由此决定；W3.5）。
+    pub fn set_dictionary_named(
+        &self,
+        dictionary: Arc<Dictionary>,
+        dict_name: impl Into<String>,
+        user: Option<dict::user_dictionary::UserDictionary>,
+        user_name: impl Into<String>,
+    ) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         dictionaries().lock().expect("dictionary registry").insert(
             id,
             DictionaryState {
                 dict: dictionary,
+                dict_name: dict_name.into(),
                 user,
+                user_name: user_name.into(),
                 named: HashMap::new(),
-                user_db_path: None,
             },
         );
         self.dictionary_id.store(id, Ordering::Relaxed);
@@ -149,18 +162,6 @@ impl LuaRuntime {
     pub fn update_context(&self, input: &str) {
         let script = format!("return __xime_update_last_context({})", lua_string(input));
         let _ = self.eval(&script);
-    }
-
-    pub fn set_user_db_path(&self, path: impl Into<std::path::PathBuf>) {
-        let id = self.dictionary_id.load(Ordering::Relaxed);
-        if id != 0
-            && let Some(state) = dictionaries()
-                .lock()
-                .expect("dictionary registry")
-                .get_mut(&id)
-        {
-            state.user_db_path = Some(path.into());
-        }
     }
 
     pub fn set_data_dir(&self, dir: impl Into<std::path::PathBuf>) {

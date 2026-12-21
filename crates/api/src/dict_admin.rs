@@ -66,6 +66,7 @@ impl XimeApi {
             }
         }
         self.loaded_user_dicts.insert(loaded_key);
+        entry.load();
         entry.shared_clone()
     }
 
