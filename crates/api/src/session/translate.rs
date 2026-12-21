@@ -180,6 +180,23 @@ impl Session {
                 runtime.fire_update();
             }
         }
+        self.sync_lua_schema_config();
+    }
+
+    /// 把 Lua 对 `env.engine.schema.config` 的写入回写引擎 schema 配置
+    /// （W3.4：C++ 中 Lua 拿到的 `schema->config()` 与引擎是同一对象）。
+    pub(crate) fn sync_lua_schema_config(&mut self) {
+        let mut update = None;
+        for runtime in &self.lua_runtimes {
+            if let Ok(runtime) = runtime.lock()
+                && let Some(config) = runtime.take_schema_config_update()
+            {
+                update = Some(config);
+            }
+        }
+        if let Some(config) = update {
+            *self.engine.schema_mut().config_mut() = config;
+        }
     }
 
     /// 删除候选时通知 Lua。

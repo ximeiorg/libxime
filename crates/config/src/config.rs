@@ -86,6 +86,12 @@ impl Config {
         }
     }
 
+    /// 用给定根节点构造 Config（W3.4 Lua Config 对象回写引擎时用；
+    /// 根可以是 `ConfigItem::Null`，对齐 C++ `ConfigData::root` 空指针）。
+    pub fn from_root_item(root: ConfigItem) -> Self {
+        Self::from_root(root)
+    }
+
     pub fn modified(&self) -> bool {
         self.modified
     }

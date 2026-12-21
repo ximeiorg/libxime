@@ -33,20 +33,18 @@ impl LuaProcessor {
         keycode: u32,
         modifier: i32,
         input: &str,
-        candidates: &[String],
-        types: &[String],
+        candidates: &[engine::candidate::CandidatePtr],
         selected: usize,
     ) -> (i32, Option<String>, Option<String>) {
         self.runtime
             .lock()
             .map(|runtime| {
-                runtime.run_processor_with_types(
+                runtime.run_processor_with_candidates(
                     &self.module,
                     keycode,
                     modifier,
                     input,
                     candidates,
-                    types,
                     selected,
                 )
             })

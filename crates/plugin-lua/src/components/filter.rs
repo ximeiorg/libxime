@@ -95,28 +95,16 @@ impl LuaFilter {
         if !self.matches_segments(segments) {
             return translation;
         }
-        let mut input = Vec::new();
         let mut original: Vec<CandidatePtr> = Vec::new();
         while let Some(candidate) = translation.peek() {
             original.push(candidate.clone());
-            let mut item = LuaCandidate {
-                text: candidate.text().to_string(),
-                comment: candidate.comment(),
-                kind: candidate.candidate_type().to_string(),
-                start: candidate.start() as i64,
-                end: candidate.end() as i64,
-                quality: candidate.quality(),
-            };
-            if item.kind.is_empty() {
-                item.kind = "Simple".to_string();
-            }
-            input.push(item);
             if !translation.next() {
                 break;
             }
         }
+        let blobs: Vec<String> = original.iter().map(encode_candidate_blob).collect();
         let output = match self.runtime.lock() {
-            Ok(runtime) => runtime.run_filter(&self.module, &input, input_text),
+            Ok(runtime) => runtime.run_filter_blobs(&self.module, &blobs, input_text),
             Err(_) => return Box::new(fifo_from(original)),
         };
         if let Err(error) = &output
@@ -221,23 +209,11 @@ struct LuaFilterTranslation {
 }
 
 impl LuaFilterTranslation {
-    fn pull_source(&mut self, max: usize) -> (Vec<LuaCandidate>, bool) {
+    fn pull_source(&mut self, max: usize) -> (Vec<CandidatePtr>, bool) {
         let mut chunk = Vec::new();
         if let Some(source) = self.source.as_mut() {
             // 批量向上游要：上游也是惰性过滤器时，这一次请求只跨一次解释器。
-            let mut candidates = Vec::new();
-            source.pull(&mut candidates, max.min(4096));
-            chunk.reserve(candidates.len());
-            for candidate in candidates {
-                chunk.push(LuaCandidate {
-                    text: candidate.text().to_string(),
-                    comment: candidate.comment(),
-                    kind: candidate.candidate_type().to_string(),
-                    start: candidate.start() as i64,
-                    end: candidate.end() as i64,
-                    quality: candidate.quality(),
-                });
-            }
+            source.pull(&mut chunk, max.min(4096));
         }
         let eof = match self.source.as_ref() {
             Some(source) => source.exhausted(),
@@ -294,9 +270,7 @@ impl LuaFilterTranslation {
                 }
                 // 出错时保留上游剩余候选，不能把候选清空。
                 let (rest, _) = self.pull_source(usize::MAX);
-                for item in rest {
-                    self.buffer.push_back(to_candidate(item));
-                }
+                self.buffer.extend(rest);
                 self.finished = true;
                 break;
             }

@@ -950,6 +950,11 @@ fn main() {
     let ledger = load_ledger(args.ledger.as_deref());
 
     let mut api = api::XimeApi::new();
+    // 对齐 C++ oracle driver 的 `traits.distribution_name = "oracle"`。
+    api.set_distribution_identity(api::DistributionIdentity {
+        distribution_name: "oracle".to_string(),
+        ..Default::default()
+    });
     api.set_data_dir(&args.dir);
     if !args.no_deploy {
         match api.deploy(&args.dir) {

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dict::dictionary::Dictionary;
+use engine::candidate::CandidatePtr;
 use luna_core::runtime::value::Value;
 use luna_core::version::LuaVersion;
 use luna_core::vm::{LuaError, SendVm, Vm};
@@ -16,6 +17,9 @@ use crate::native::{component_module, install_native_libraries};
 /// `rime_api` 的 Lua 侧垫片，放在 `.lua` 里便于查看与格式化。
 pub(crate) const PRELUDE: &str = include_str!("prelude.lua");
 
+/// `rime_api` 与 `log` 全局（早于 prelude；见 `globals.lua` 头注）。
+pub(crate) const GLOBALS: &str = include_str!("globals.lua");
+
 /// 流式过滤器一次推进的结果。
 #[derive(Default)]
 pub(crate) struct FilterStep {
@@ -28,6 +32,8 @@ pub(crate) struct FilterStep {
 pub struct LuaRuntime {
     vm: SendVm,
     dictionary_id: Arc<AtomicU64>,
+    /// 当前 `env.engine.schema.config` 在 Rust 配置 arena 中的 id（W3.4）。
+    schema_config_id: AtomicU64,
 }
 
 impl LuaRuntime {
@@ -45,7 +51,14 @@ impl LuaRuntime {
         let runtime = Self {
             vm: SendVm::from_vm(vm),
             dictionary_id: Arc::new(AtomicU64::new(0)),
+            schema_config_id: AtomicU64::new(0),
         };
+        // `rime_api` 与 `log`：C++ 侧在 `lua_init` 的 `types_init` 阶段建表，
+        // 早于 package.path 与 `rime.lua`。目录值经 `configure_search_paths`
+        // 更新（初值空串；`Deployer` 默认值见各函数注释）。
+        if let Err(error) = runtime.eval(GLOBALS) {
+            eprintln!("lua globals error: {}", runtime.error_text(&error));
+        }
         if let Err(error) = runtime.eval(PRELUDE) {
             eprintln!("lua prelude error: {}", runtime.error_text(&error));
         }
@@ -97,6 +110,38 @@ impl LuaRuntime {
         let _ = self.eval(&format!("__xime_engine_spans = {{{list}}}"));
     }
 
+    /// 把当前组合（全部段含 status/tags 与输入）同步给 Lua 影子 context。
+    ///
+    /// C++ 的 `ctx.composition` 是活指针，Lua 组件随时看到真状态；Rust
+    /// 影子在每次 Lua 组件调用前刷新，避免拿到上一轮的分段（W3.3）。
+    pub fn set_engine_composition(&self, segmentation: &engine::segmentation::Segmentation) {
+        let list = segmentation
+            .segments()
+            .iter()
+            .map(|segment| {
+                let tags = segment
+                    .tags
+                    .iter()
+                    .map(|tag| lua_string(tag))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(
+                    "{{start={},_end={},status=\"{}\",tags=Set({{{}}})}}",
+                    segment.start,
+                    segment.end,
+                    segment_status_name(segment.status),
+                    tags
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let _ = self.eval(&format!("__xime_engine_segments = {{{list}}}"));
+        let _ = self.eval(&format!(
+            "__xime_composition_input = {}",
+            lua_string(segmentation.input())
+        ));
+    }
+
     /// 把最新输入同步进已建 Lua env 的 context（同 `__xime_update_context`）。
     ///
     /// 通知（update/select/delete 等）之前必须先同步，否则 Lua 侧看到的
@@ -126,6 +171,25 @@ impl LuaRuntime {
                 .expect("data dirs")
                 .insert(id, dir.into());
         }
+    }
+
+    /// 注入部署器身份（C++ `traits.distribution_*` → `Deployer` 字段 →
+    /// lua `rime_api.get_distribution_*`/`get_user_id`）。`user_id` 为空
+    /// 时保持 `Deployer` 构造默认 "unknown"。
+    pub fn set_rime_api_identity(&self, name: &str, code: &str, version: &str, user_id: &str) {
+        let user_id = if user_id.is_empty() {
+            "unknown"
+        } else {
+            user_id
+        };
+        let script = format!(
+            "__xime_dist_name = {}\n__xime_dist_code = {}\n__xime_dist_ver = {}\n__xime_user_id = {}",
+            lua_string(name),
+            lua_string(code),
+            lua_string(version),
+            lua_string(user_id),
+        );
+        let _ = self.eval(&script);
     }
 
     pub fn set_reverse_db(&self, name: &str, db: storage::reverse::ReverseDb) {
@@ -180,28 +244,30 @@ impl LuaRuntime {
     pub fn configure_search_paths(&self, user_dir: &std::path::Path, shared_dir: &std::path::Path) {
         let user = lua_string(&user_dir.to_string_lossy());
         let shared = lua_string(&shared_dir.to_string_lossy());
+        let _ = self.eval(&format!("__xime_user_dir = {user}"));
+        let _ = self.eval(&format!("__xime_shared_dir = {shared}"));
+        // C++ `modules.cc` 的 `lua_init`：package.path 前缀 = user/shared 的
+        // `lua/` 目录各两种形式（`?.lua` 与 `?/init.lua`），再接原有 path；
+        // user 优先于 shared。
         let _ = self.eval(&format!(
-            "rime_api = {{
-               get_rime_version = function() return \"0.1.0\" end,
-               get_user_data_dir = function() return {user} end,
-               get_shared_data_dir = function() return {shared} end,
-               get_sync_dir = function() return {user} end,
-               get_distribution_name = function() return \"Xime\" end,
-               get_distribution_code_name = function() return \"xime\" end,
-               get_distribution_version = function() return \"0.1.0\" end,
-               get_user_id = function() return \"xime\" end,
-               get_time_ms = function() return os.time() * 1000 end,
-             }}"
+            "package.path = {user} .. \"/lua/?.lua;\" \
+             .. {user} .. \"/lua/?/init.lua;\" \
+             .. {shared} .. \"/lua/?.lua;\" \
+             .. {shared} .. \"/lua/?/init.lua;\" \
+             .. package.path"
         ));
-        for dir in [user_dir, shared_dir] {
-            let lua_dir = dir.join("lua");
-            self.add_package_path(&lua_dir.to_string_lossy());
-        }
+        // C++ `rime.lua` 加载：user 优先，user 不存在才退 shared；脚本
+        // 错误记录（LOG(ERROR)）但不中止。
         for dir in [user_dir, shared_dir] {
             let rime = dir.join("rime.lua");
             if rime.is_file() {
-                if let Ok(source) = std::fs::read_to_string(&rime) {
-                    let _ = self.eval(&source);
+                match std::fs::read_to_string(&rime) {
+                    Ok(source) => {
+                        if let Err(error) = self.eval(&source) {
+                            eprintln!("rime.lua error: {}", self.error_text(&error));
+                        }
+                    }
+                    Err(error) => eprintln!("rime.lua read error: {error}"),
                 }
                 break;
             }
@@ -255,9 +321,39 @@ impl LuaRuntime {
     /// coroutine, collecting every `yield(candidate)`.
     /// Publish the current schema config to Lua (`env.engine.schema.config`).
     pub fn set_schema_config(&self, config: &config::Config) {
-        let literal = config_item_to_lua(config.root());
-        let script = format!("__xime_set_config({literal})");
-        let _ = self.eval(&script);
+        // W3.4：`env.engine.schema.config` 改为 Rust arena 中的 Config 对象，
+        // 与 C++ `schema->config()` 共享同一份可写配置（写回引擎见
+        // `take_schema_config_update`）。
+        let id = crate::native::config::import_config(config, true);
+        self.schema_config_id.store(id, Ordering::Relaxed);
+        let _ = self.eval(&format!("__xime_set_config({id})"));
+        // Phrase/Sentence 的 language()->name()：引擎侧按方案字典名提供
+        // （与 C++ Phrase 持有的 Language 同名，探针实证 test 方案为 "test"）。
+        if let Some(language) = config
+            .get_string("translator/dictionary")
+            .filter(|name| !name.is_empty())
+        {
+            let _ = self.eval(&format!("__xime_language_name = {}", lua_string(&language)));
+        }
+    }
+
+    /// 取出 Lua 对 `env.engine.schema.config` 的写入快照（自上次取出后
+    /// 有修改才返回 Some），供 Session 回写引擎 schema 配置。
+    pub fn take_schema_config_update(&self) -> Option<config::Config> {
+        let id = self.schema_config_id.load(Ordering::Relaxed);
+        if id == 0 {
+            return None;
+        }
+        crate::native::config::take_schema_update(id)
+    }
+
+    /// 当前 `env.engine.schema.config` 的快照（测试用）。
+    pub fn schema_config_snapshot(&self) -> Option<config::Config> {
+        let id = self.schema_config_id.load(Ordering::Relaxed);
+        if id == 0 {
+            return None;
+        }
+        crate::native::config::snapshot_config(id)
     }
 
     pub fn set_commit_history(&self, history: &[String]) {
@@ -360,6 +456,53 @@ impl LuaRuntime {
         types: &[String],
         selected: usize,
     ) -> (i32, Option<String>, Option<String>) {
+        let blobs: Vec<String> = Vec::new();
+        self.run_processor_setup(
+            module, keycode, modifier, input, candidates, types, &blobs, selected,
+        )
+    }
+
+    /// 处理器上下文菜单的完整候选版本：传 wire 串，Lua 侧解出真实
+    /// Phrase/Sentence/Candidate 视图（`ctx.menu` / `ctx:get_candidate`）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_processor_with_candidates(
+        &self,
+        module: &str,
+        keycode: u32,
+        modifier: i32,
+        input: &str,
+        candidates: &[CandidatePtr],
+        selected: usize,
+    ) -> (i32, Option<String>, Option<String>) {
+        let texts = candidates
+            .iter()
+            .map(|candidate| candidate.text().to_string())
+            .collect::<Vec<_>>();
+        let types = candidates
+            .iter()
+            .map(|candidate| candidate.candidate_type().to_string())
+            .collect::<Vec<_>>();
+        let blobs = candidates
+            .iter()
+            .map(encode_candidate_blob)
+            .collect::<Vec<_>>();
+        self.run_processor_setup(
+            module, keycode, modifier, input, &texts, &types, &blobs, selected,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_processor_setup(
+        &self,
+        module: &str,
+        keycode: u32,
+        modifier: i32,
+        input: &str,
+        candidates: &[String],
+        types: &[String],
+        blobs: &[String],
+        selected: usize,
+    ) -> (i32, Option<String>, Option<String>) {
         let module = component_module(module);
         let list = candidates
             .iter()
@@ -371,8 +514,13 @@ impl LuaRuntime {
             .map(|kind| lua_string(kind))
             .collect::<Vec<_>>()
             .join(",");
+        let blob_list = blobs
+            .iter()
+            .map(|blob| lua_string(blob))
+            .collect::<Vec<_>>()
+            .join(",");
         let setup = format!(
-            "__xime_context_candidates = {{{list}}}; __xime_context_candidate_types = {{{type_list}}}; __xime_selected_index = {selected}; ",
+            "__xime_context_candidates = {{{list}}}; __xime_context_candidate_types = {{{type_list}}}; __xime_context_candidate_blobs = {{{blob_list}}}; __xime_selected_index = {selected}; ",
         );
         let script = format!(
             "{setup}return __xime_run_processor({}, {}, {}, {})",
@@ -402,6 +550,17 @@ impl LuaRuntime {
     /// Run a `lua_translator` module: call `func(input, segment, env)` and
     /// collect every yielded candidate.
     pub fn run_translator(&self, module: &str, input: &str) -> Option<Vec<LuaCandidate>> {
+        self.run_translator_with_input(module, input, input)
+    }
+
+    /// `input` 是段对应的输入片段（C++ `Translator::Query` 的入参），
+    /// `full_input` 是整串输入（`ctx.input` 的真值，C++ 里从活 context 读）。
+    pub fn run_translator_with_input(
+        &self,
+        module: &str,
+        input: &str,
+        full_input: &str,
+    ) -> Option<Vec<LuaCandidate>> {
         let module = component_module(module);
         // 直接调用，不每次拼 Lua 源码再编译。
         let function = self.vm.get_global("__xime_run_translator");
@@ -411,6 +570,7 @@ impl LuaRuntime {
         let args = [
             Value::Str(self.vm.intern_str(module)),
             Value::Str(self.vm.intern_str(input)),
+            Value::Str(self.vm.intern_str(full_input)),
         ];
         let values = match self.vm.call_value(function, &args) {
             Ok(values) => values,
@@ -429,11 +589,30 @@ impl LuaRuntime {
         input: &[LuaCandidate],
         input_text: &str,
     ) -> Result<Vec<LuaCandidate>, LuaError> {
+        let blobs = input
+            .iter()
+            .map(encode_lua_candidate_blob)
+            .collect::<Vec<_>>();
+        self.run_filter_blobs(module, &blobs, input_text)
+    }
+
+    /// 用 wire 编码的候选驱动 Lua 过滤器（非流式路径）。
+    pub(crate) fn run_filter_blobs(
+        &self,
+        module: &str,
+        blobs: &[String],
+        input_text: &str,
+    ) -> Result<Vec<LuaCandidate>, LuaError> {
         let module = component_module(module);
+        let list = blobs
+            .iter()
+            .map(|blob| lua_string(blob))
+            .collect::<Vec<_>>()
+            .join(",");
         let script = format!(
             "return __xime_run_filter({}, {{{}}}, {})",
             lua_string(module),
-            candidates_to_lua(input),
+            list,
             lua_string(input_text)
         );
         let encoded = self.eval_text(&script)?;
@@ -461,7 +640,7 @@ impl LuaRuntime {
         &self,
         id: i64,
         want: usize,
-        chunk: &[LuaCandidate],
+        chunk: &[CandidatePtr],
         eof: bool,
     ) -> FilterStep {
         let function = self.vm.get_global("__xime_filter_step");
@@ -473,17 +652,13 @@ impl LuaRuntime {
         }
         let trace = std::env::var_os("XIME_LUA_TRACE").is_some();
         let t_start = std::time::Instant::now();
-        let mut args = Vec::with_capacity(3 + chunk.len() * 6);
+        let mut args = Vec::with_capacity(3 + chunk.len());
         args.push(Value::Int(id));
         args.push(Value::Int(want as i64));
         args.push(Value::Bool(eof));
         for candidate in chunk {
-            args.push(Value::Str(self.vm.intern_str(&candidate.text)));
-            args.push(Value::Str(self.vm.intern_str(&candidate.comment)));
-            args.push(Value::Str(self.vm.intern_str(&candidate.kind)));
-            args.push(Value::Int(candidate.start));
-            args.push(Value::Int(candidate.end));
-            args.push(Value::Float(candidate.quality));
+            let blob = encode_candidate_blob(candidate);
+            args.push(Value::Str(self.vm.intern_str(&blob)));
         }
         let t_args = t_start.elapsed();
         let values = match self.vm.call_value(function, &args) {
@@ -593,5 +768,16 @@ impl LuaRuntime {
 impl Default for LuaRuntime {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// engine 段状态 → C++ `SegmentReg::get_status` 的字符串名。
+fn segment_status_name(status: engine::segmentation::SegmentStatus) -> &'static str {
+    use engine::segmentation::SegmentStatus;
+    match status {
+        SegmentStatus::Void => "kVoid",
+        SegmentStatus::Guess => "kGuess",
+        SegmentStatus::Selected => "kSelected",
+        SegmentStatus::Confirmed => "kConfirmed",
     }
 }

@@ -17,6 +17,17 @@ pub struct XimeApi {
     pub(super) data_dir: Option<std::path::PathBuf>,
     pub(super) correction_freq_path: Option<std::path::PathBuf>,
     pub(super) correction_channel_path: Option<std::path::PathBuf>,
+    /// 部署器身份（C++ `traits.distribution_*` → `Deployer`）。
+    pub(super) identity: DistributionIdentity,
+}
+
+/// 宿主/部署器身份，注入 lua `rime_api.get_distribution_*`/`get_user_id`。
+#[derive(Default, Clone)]
+pub struct DistributionIdentity {
+    pub distribution_name: String,
+    pub distribution_code_name: String,
+    pub distribution_version: String,
+    pub user_id: String,
 }
 
 impl XimeApi {
@@ -393,6 +404,12 @@ impl XimeApi {
         for session in self.sessions.values_mut() {
             session.bind_switcher_data_dir(&dir);
         }
+    }
+
+    /// 设置部署器身份（对齐 C++ `rime_start` 的 traits → `Deployer`）。
+    /// 未设置时取 `Deployer` 构造默认（distribution_* 空、user_id 空）。
+    pub fn set_distribution_identity(&mut self, identity: DistributionIdentity) {
+        self.identity = identity;
     }
 
     pub fn lookup(&mut self, session_id: u64, input: &str) -> Vec<String> {

@@ -24,6 +24,7 @@ impl XimeApi {
             let built = dir.join("build").join(format!("{schema_id}.schema.yaml"));
             built.is_file().then_some(built)
         });
+        let identity = self.identity.clone();
         let loaded = schema_path
             .as_ref()
             .and_then(|path| Self::load_schema_config_cached(path).ok());
@@ -319,6 +320,12 @@ impl XimeApi {
                     std::sync::Mutex<plugin_lua::LuaRuntime>,
                 >| {
                     if let Ok(lua) = lua.lock() {
+                        lua.set_rime_api_identity(
+                            &identity.distribution_name,
+                            &identity.distribution_code_name,
+                            &identity.distribution_version,
+                            &identity.user_id,
+                        );
                         lua.set_schema_config(&lua_config);
                         if let Some(dictionary) = &lua_dictionary
                             && let Some(dir) = &data_dir

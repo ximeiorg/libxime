@@ -34,6 +34,7 @@ pub mod c_api_levers;
 pub mod c_api_table;
 
 pub use deploy::{COMPILE_FORMAT, COMPILE_FORMAT_FILE, compile_format_matches};
+pub use facade::DistributionIdentity;
 pub use facade::XimeApi;
 pub use rerank::rerank_contextual;
 pub use session::Session;

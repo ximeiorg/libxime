@@ -439,6 +439,17 @@ unsafe extern "C" fn initialize(traits: *mut XimeTraits) {
     }
     with_api(|api| {
         api.set_data_dir(user);
+        // C++ `rime_start`：traits.distribution_* → `Deployer` 字段，
+        // lua `rime_api.get_distribution_*` 经此读取。
+        let dist_name = unsafe { text(traits.distribution_name) }.unwrap_or("");
+        let dist_code = unsafe { text(traits.distribution_code_name) }.unwrap_or("");
+        let dist_ver = unsafe { text(traits.distribution_version) }.unwrap_or("");
+        api.set_distribution_identity(crate::DistributionIdentity {
+            distribution_name: dist_name.to_string(),
+            distribution_code_name: dist_code.to_string(),
+            distribution_version: dist_ver.to_string(),
+            user_id: String::new(),
+        });
         let config_path = std::path::Path::new(user).join("xime_user_config.txt");
         if config_path.is_file() {
             let _ = api.load_user_config(config_path);

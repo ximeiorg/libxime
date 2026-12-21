@@ -31,23 +31,6 @@
       "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
     },
     {
-      "id": "lua-translate-0-menu-candidates-0-text",
-      "work_item": "W3.7",
-      "case": "lua-translate",
-      "step": 0,
-      "field": "menu.candidates[0].text",
-      "input": {
-        "schema": "minimal_lua",
-        "keys": [
-          "n",
-          "i"
-        ]
-      },
-      "cpp": "你",
-      "rust": "你!",
-      "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
-    },
-    {
       "id": "lua-translate-0-menu-candidates-0-preedit",
       "work_item": "W3.7",
       "case": "lua-translate",
@@ -65,23 +48,6 @@
       "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
     },
     {
-      "id": "lua-translate-0-menu-candidates-1-text",
-      "work_item": "W3.7",
-      "case": "lua-translate",
-      "step": 0,
-      "field": "menu.candidates[1].text",
-      "input": {
-        "schema": "minimal_lua",
-        "keys": [
-          "n",
-          "i"
-        ]
-      },
-      "cpp": "你好",
-      "rust": "你好!",
-      "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
-    },
-    {
       "id": "lua-translate-0-menu-candidates-1-preedit",
       "work_item": "W3.7",
       "case": "lua-translate",
@@ -96,23 +62,6 @@
       },
       "cpp": "n",
       "rust": "",
-      "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
-    },
-    {
-      "id": "lua-translate-0-menu-candidates-2-text",
-      "work_item": "W3.7",
-      "case": "lua-translate",
-      "step": 0,
-      "field": "menu.candidates[2].text",
-      "input": {
-        "schema": "minimal_lua",
-        "keys": [
-          "n",
-          "i"
-        ]
-      },
-      "cpp": "诺",
-      "rust": "诺!",
       "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
     },
     {
@@ -147,23 +96,6 @@
       },
       "cpp": "1",
       "rust": "2",
-      "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
-    },
-    {
-      "id": "lua-translate-1-menu-candidates-0-text",
-      "work_item": "W3.7",
-      "case": "lua-translate",
-      "step": 1,
-      "field": "menu.candidates[0].text",
-      "input": {
-        "schema": "minimal_lua",
-        "keys": [
-          "n",
-          "i"
-        ]
-      },
-      "cpp": "你",
-      "rust": "你!",
       "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
     },
     {
@@ -220,24 +152,6 @@
       "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
     },
     {
-      "id": "lua-select-0-menu-candidates-0-text",
-      "work_item": "W3.7",
-      "case": "lua-select",
-      "step": 0,
-      "field": "menu.candidates[0].text",
-      "input": {
-        "schema": "minimal_lua",
-        "keys": [
-          "n",
-          "i",
-          "space"
-        ]
-      },
-      "cpp": "你",
-      "rust": "你!",
-      "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
-    },
-    {
       "id": "lua-select-0-menu-candidates-0-preedit",
       "work_item": "W3.7",
       "case": "lua-select",
@@ -256,24 +170,6 @@
       "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
     },
     {
-      "id": "lua-select-0-menu-candidates-1-text",
-      "work_item": "W3.7",
-      "case": "lua-select",
-      "step": 0,
-      "field": "menu.candidates[1].text",
-      "input": {
-        "schema": "minimal_lua",
-        "keys": [
-          "n",
-          "i",
-          "space"
-        ]
-      },
-      "cpp": "你好",
-      "rust": "你好!",
-      "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
-    },
-    {
       "id": "lua-select-0-menu-candidates-1-preedit",
       "work_item": "W3.7",
       "case": "lua-select",
@@ -289,24 +185,6 @@
       },
       "cpp": "n",
       "rust": "",
-      "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
-    },
-    {
-      "id": "lua-select-0-menu-candidates-2-text",
-      "work_item": "W3.7",
-      "case": "lua-select",
-      "step": 0,
-      "field": "menu.candidates[2].text",
-      "input": {
-        "schema": "minimal_lua",
-        "keys": [
-          "n",
-          "i",
-          "space"
-        ]
-      },
-      "cpp": "诺",
-      "rust": "诺!",
       "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
     },
     {
@@ -346,24 +224,6 @@
       "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
     },
     {
-      "id": "lua-select-1-menu-candidates-0-text",
-      "work_item": "W3.7",
-      "case": "lua-select",
-      "step": 1,
-      "field": "menu.candidates[0].text",
-      "input": {
-        "schema": "minimal_lua",
-        "keys": [
-          "n",
-          "i",
-          "space"
-        ]
-      },
-      "cpp": "你",
-      "rust": "你!",
-      "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
-    },
-    {
       "id": "lua-select-1-menu-candidates-0-preedit",
       "work_item": "W3.7",
       "case": "lua-select",
@@ -379,42 +239,6 @@
       },
       "cpp": "ni",
       "rust": "",
-      "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
-    },
-    {
-      "id": "lua-select-2-commit",
-      "work_item": "W3.7",
-      "case": "lua-select",
-      "step": 2,
-      "field": "commit",
-      "input": {
-        "schema": "minimal_lua",
-        "keys": [
-          "n",
-          "i",
-          "space"
-        ]
-      },
-      "cpp": "你",
-      "rust": "你!",
-      "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
-    },
-    {
-      "id": "lua-select-2-commit-history-0-text",
-      "work_item": "W3.7",
-      "case": "lua-select",
-      "step": 2,
-      "field": "commit_history[0].text",
-      "input": {
-        "schema": "minimal_lua",
-        "keys": [
-          "n",
-          "i",
-          "space"
-        ]
-      },
-      "cpp": "你",
-      "rust": "你!",
       "reason": "Lua 翻译/过滤协程、候选字段与引擎同步待对齐参考实现"
     }
   ]

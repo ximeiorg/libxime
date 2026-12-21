@@ -877,3 +877,72 @@
 - [x] **审计**：对 W2 顶层未勾项逐条核对实现——`enable_*` 全量开关（`enable_completion`/`enable_word_completion` 缺省回落/`enable_sentence`/`enable_user_dict`/`enable_charset_filter`/`enable_correction`/`enable_encoder`/`strict_spelling`/`encode_commit_history`）逐项确认读取且消费；W2.4 独立配置与惰性扩容（`fetch`/`fetch_user` 的 `LazyTableTranslation` 语义）；W2.5 全部 processor 组件（ascii_composer/recognizer/key_binder/speller/punctuator/selector/navigator/express/fluid）在 `key_pipeline.rs`；W2.6 reverse_lookup_filter 多实例/tags/原地注释、single_char_filter genuine 解包、cjk_minifier（charset_filter）、unity_table_encoder（D-123）、memory 学习（D-125）。
 - [x] **结论**：W2 剩余清单中「学习衰减属 W4.7、纠错接入属 W4.4、T9 增量属 W7」均为按计划划归其他工作包的事项，不阻塞 W2 收口；W2.1/W2.2/W2.4/W2.5/W2.6 顶层全部打勾并写入关账注记（销账依据 + 差分证据）。
 - [x] **验证**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 通过；全量测试 0 failed；`check_golden.sh` **382 cases / 0 差异 / 23 条已登记 / 0 过期** rc=0。无代码改动，未提交 git。
+
+### 本轮（W3 开工：分支 w3-lua，W3.0 路线冻结 + W3.1 本机时区，2026-12-21）
+
+- [x] **分支**：按用户要求从 main 切出 `w3-lua` 开发分支。
+- [x] **W3.0 决策门**（D-128）：对比两条路线后冻结——保留 luna-core（路线 2）。关键证据：luna-core 标准库完整、唯一硬缺口是 os.date/os.time UTC-only（而万象需要本地时区）；C++ 参考嵌入 PUC Lua 5.4，探针实测输出 `2026-12-21|+0800|CST`；路线 1 需重写 ~1500 行绑定为 unsafe C FFI，风险远大于收益。
+- [x] **vendor**：luna-core 4.0.3 源码入仓 `crates/luna-core`（VENDOR.md 记录补丁清单），plugin-lua 改 path 依赖，vendored crate 单独放宽 clippy lints 保持上游排版。
+- [x] **W3.1 本机时区补丁**：unix64 下 `os.date`（无 `!`）走 `localtime_r`、`os.time(table)` 走 libc `mktime`（isdst 按 PUC `getboolfield` 语义）、`%z`/`%Z`/`%+` 用真实 gmtoff/zone（原硬编码 `+0000`/`UTC`）；非 unix64 保留上游回退。
+- [x] **验证**：plugin-lua 新增 2 测试（期望值经 libc 独立计算）；oracle/Rust 探针 `os.date("%Y-%m-%d|%z|%Z")` 逐字段一致；golden **382 cases / 0 差异 / 23 条已登记 / 0 过期**；全量测试 **1199 passed / 0 failed**（132 个测试目标，含 vendored luna-core 自带单测）；fmt/clippy 通过。未提交 git。
+- 附带发现：夹具 shim 的 table-yield 仅 Rust 支持、C++ 只收真 `Candidate`（账本 23 条 W3.7 登记差异根源，后续夹具应改真 Candidate）；两个 `lua_translator@*` 共存时第二个候选可能丢失（待 W3.7 排查）。
+
+### 本轮（W3.1 收口：rime_api/log/require/rime.lua，2026-12-21）
+
+- [x] **rime_api 全表对齐 C++ `RimeApiReg`**：VM 创建即安装（globals.lua）；`get_rime_version`="1.18.0"、`get_sync_dir`="sync"、`get_user_id`="unknown"；修复 `get_user_data_dir` 返回 table 的 bug；打通 `traits.distribution_*` → `XimeApi::set_distribution_identity` → lua 链路（c_api `initialize` 同步注入；oracle-diff 注入 "oracle" 对齐 driver）。
+- [x] **新增 regex_match/search/replace**：boost::regex 语义（match 整串、search 全捕获组、replace format_all `$&`/`` $` ``/`$'`/`$$`/`$N`）。
+- [x] **get_time_ms** 改单调钟；**log.info/warning/error** 真输出；**package.path** 补 `?/init.lua` 并修复 user/shared 顺序 bug；**rime.lua** 错误不吞。
+- [x] **验证**：plugin-lua 新增 6 测试全过；两侧探针 rime_api 输出逐字段一致（43 差全为已登记形态）；golden **382/0/23/0**；**1205 passed / 0 failed**；fmt/clippy 过。未提交 git。
+- 附带发现：多 lua_translator 共存**无候选丢失**——之前观察到的丢失源于夹具 shim 的 table-yield（C++ 不支持、Rust 候选位置错位）；探针全用真 `Candidate` 后两侧一致。
+
+### 本轮（W3.2：KeyEvent/KeySequence 接真实实现，2026-12-21）
+
+- [x] **key_mt 修正**：X11 标准位掩码（修复 super 位 16→1<<26、补 caps、release 恒 false 三个行为错误）；repr/parse 走 native（engine::key_event 全表），移除 `_repr` 缓存与自制 named 表。
+- [x] **KeySequence 新增**：构造/repr 往返/parse 失败清空/toKeyEvent，对齐 C++ `KeySequenceReg`。
+- [x] **验证**：plugin-lua 新增 4 测试全过；两侧探针 key 候选文本零差异；golden **382/0/23/0**；**1209 passed / 0 failed**；fmt/clippy 过。未提交 git。
+
+### 本轮（W3.3 第一刀：Engine + Context API 面对齐，2026-12-21）
+
+- [x] **Context**：补 9 方法（get_script_text/push_input/pop_input/delete_input/confirm_previous_selection/reopen_previous_selection/clear_previous_segment/reopen_previous_segment/clear_transient_options）+ caret_pos 属性 + commit_history 属性对象；get_property 空串语义、select/highlight/confirm/commit 返回值对齐。
+- [x] **Engine/Schema**：compose/apply_schema/active_engine/process_key(bool)；Schema 属性化（schema_id/schema_name/page_size/select_keys）。
+- [x] **config_mt 对齐 C++ ConfigValue**：修掉数值配置（page_size 等）读不到的 bug（YAML 标量存 String，get_int 原只认 number）。
+- [x] **验证**：plugin-lua 新增 6 测试（41 passed）；两侧探针只读面 ctx 候选零差异；golden **382/0/23/0**；**1215 passed / 0 failed**；fmt/clippy 过。未提交 git。
+- 剩余（归 W3.7）：Context 写操作对引擎真状态的即时联动（活对象回接，需 Session/Engine 共享 Context）。
+
+### 本轮（W3.3 第二刀：Composition / Segmentation / Segment，2026-12-21）
+
+- [x] **Segment**：`segment_mt` 全方法（clear/close/reopen/has_tag/get_candidate_at/get_selected_candidate/active_text/spans）+ 全局 `Segment(start,end)`；`start↔_start` 同义；`tags` 读取改副本（对齐 C++ 按值返回 std::set，`seg.tags["x"]=true` 不再回流）。
+- [x] **Segmentation**：reset_input/add_segment 三规则/forward/trim/get_at 等 14 方法 + input/size 属性；兼容旧夹具 add_segment(start,end,tags)。
+- [x] **Composition**：push_back 值拷贝、has_finished_composition 退格判定、spans 等；继承 Segmentation 方法。
+- [x] **translator 调用前刷新真组合**：新增 `set_engine_composition`/`run_translator_with_input`，修掉「translator 看到的 ctx.composition 是上一轮分段且 status 恒 kGuess」的真实差异（C++ `(0,2)/kVoid` vs Rust `(0,1)/kGuess`）；translator 的 `segment` 参数按真实段取。
+- [x] **验证**：plugin-lua 新增 3 测试全过（44 passed）；两侧探针 8 用例 seg 候选文本零差异（剩余 47 差为既有 sentence/preedit 形态）；golden **382/0/23/0**；**1218 passed / 0 failed**；fmt/clippy 过。未提交 git。
+- 下一步：W3.3 其余对象（Spans 属性化、Candidate/Translation/Menu/Phrase/Sentence/CommitEntry）。
+
+### 本轮（W3.3 第三刀：Spans 属性化对齐，2026-12-21）
+
+- [x] **spans_mt 重写**：`count`/`vertices`/`_start`/`_end` 改属性（C++ `SpansReg` vars_get）；remove `count()`/`vertices()` 方法、`iter()`、`add()`；新增 `add_span`/`add_vertex`/`previous_stop`/`next_stop`/`has_vertex`/`count_between`，语义对照 `translator_commons.cc`（二分去重、副本 getter、负值忽略 setter、开区间计数）。
+- [x] **调用点**：prelude 两处 `spans:add` → `add_span`；旧测试 2 处改属性式。
+- [x] **验证**：plugin-lua 新增 1 测试（45 passed）；两侧探针 9 用例（新增 ri 全 API）spans 候选零差异；golden **382/0/23/0**；**1219 passed / 0 failed**；fmt/clippy 过。未提交 git。
+- 下一步：W3.3 其余对象（Candidate/Translation/Menu/Phrase/Sentence/CommitEntry——`cand_mt:spans` 返回 Spans 对象归此轮）。
+
+### 本轮（W3.3 第四刀：Candidate/Phrase/Sentence/Translation/Menu/CommitEntry 收口 + 候选 wire，2026-12-21）
+
+- [x] **候选视图模型**：Candidate/Phrase/Sentence 三视图（独立 metatable 属性/方法）；`get_dynamic_type`/`get_genuine(s)`/`to_phrase`/`to_sentence`/`to_shadow_candidate`/`to_uniquified_candidate`/`append`/`spans()` 返回 Spans 对象，setter 按 C++ dynamic_cast 限制（Phrase text 改写无效）；ShadowCandidate 忽略 inherit 第 5 参（C++ 绑定行为）。
+- [x] **Code/DictEntry/Phrase/Sentence**：Code push/print；DictEntry 拷贝/字段/code 副本语义；Phrase(memory,...) 共享 entry、code 活引用、lang_name；Sentence 无全局构造器（对齐 C++）经 wire/内部工厂构造，word_lengths 副本、entrys 副本、entry 活；`Memory.lang_name` 改属性并从 schema 字典取语言名。
+- [x] **Translation/Menu/CommitEntry**：Translation(func,..) 构造预取、iter 共享游标、exhausted 属性；Menu MergedTranslation 选举+prepare 懒拉取（candidate_count=已备数）；CommitEntry 三方法无字段；`__xime_run_memorize` 传 CommitEntry。
+- [x] **Rust→Lua 候选 wire 全字段**：`encode_candidate_blob`（Phrase/Sentence Entry/Code/spans/word_lengths/components + Shadow/Uniquified 递归）接入 run_filter/流式 filter_step/processor 上下文候选；修 `decode_candidates` 分号切断 bug；SegmentReg::spans 仅 genuine Phrase 贡献。
+- [x] **验证**：plugin-lua 新增 4 测试（49 passed）；api 2 个旧测试改 ShadowCandidate 改写；两侧探针 a–k 逐字段零差异，objf 真实 Phrase/Sentence 字段零差异（仅 Sentence entry.weight 差：grammar 缺省惩罚 -12 vs -13.8155，归 W6；合并候选 comment 归属差归 W3.7）；金标清 10 条过期登记（23→13），golden **382/0 差异/13 登记/0 过期**；全量 **1223 passed / 0 failed**；fmt/clippy 过。未提交 git。
+- 下一步：W3.4 Config/ConfigValue/List/Map/Item（或 W3.7 调用协议/活对象回接；W3.3 对象 API 面已收口，活对象回接与 W3.7/W6 残差见 D-134）。
+
+### 本轮（W3.4：Config 对象族化到 Rust arena 后端 + 引擎回写，2026-12-21）
+
+- [x] **Rust 后端 `native/config.rs`**：节点 arena（id 模拟 shared_ptr，0=空指针）+ `ConfigStore`；`__xime_config_call` 单入口覆盖 Config/ConfigItem/ConfigValue/ConfigList/ConfigMap 全方法/属性；构造器 `Config(path)`/`ConfigValue(x)`/`ConfigList()`/`ConfigMap()`。
+- [x] **路径与 COW**：`/@n`、`@next`、`@before n`、`@after n`、`@last`；写路径沿途浅克隆容器（旧句柄留旧节点，探针 cow=5|changed）、缺失容器按下一路径键定型（x/y/z/@0/a）、类型冲突失败不改树；`is_*` 复现 C++ `!p || ...` 怪癖。
+- [x] **标量语义**：GetBool（仅 true/false 大小写无关）、GetInt（0x 十六进制全串→int 截断，回退 stoi 前缀，越界失败）、GetDouble（十进制/十六进制浮点/inf/nan 前缀扫描，含 `-0` 符号、溢出失败）、SetDouble（`%.6f`）；`v.value = 布尔` 报参数错误。
+- [x] **静态类型视图**：5 个 metatable；`element`/`get_item`/`get_value`/`get_list`/`get_map`/`get_obj` 按 C++ pushdata 静态类型；set_* 与 list/map 变更参数类型检查；每次返回新包装表（`==` 恒 false）。
+- [x] **YAML 读写**：纯 Rust 发射器对齐 C++ `EmitYaml`+yaml-cpp（缩进 2、depth>=3 flow、Literal/DoubleQuoted、空容器、无末尾换行），7 个探针文件逐字节一致；加载经 config crate，空/注释目录文件按空文档成功、失败清空根。
+- [x] **回写引擎**：`set_schema_config` 导入 arena 为 schema_bound 条目，`take_schema_config_update` 按 generation 取修改快照；`Session::run_lua_update` 末 `sync_lua_schema_config` 回写 `engine.schema.config`（api 测试实证）。
+- [x] **Schema 对象**：`native_schema_source` 改为编译后返回 Config 对象 id；Schema/env schema 代理对象（name/page_size/select_keys 按 `FetchUsefulConfigItems`；config 赋值报参数错误）；保留 get_id/get_name 扩展。
+- [x] **清理与测试**：删除旧 prelude 配置表实现与 convert 的 lua_literal/config_item_to_lua；api 更新 2 条（map:get_value API、Schema 属性断言）+ 新增 `lua_config_writes_back_to_engine_schema`；plugin-lua 新增 4 条（ConfigValue/List+Map/路径+COW/文件+写回快照，53 passed）。
+- [x] **验证**：两侧探针 13 用例（ca–cl）除 `tostring(bad.config)` 表示外逐字段零差异，7 个保存 YAML 逐字节一致；golden **382 cases / 0 差异 / 13 登记 / 0 过期**；全量 **1228 passed / 0 failed**；fmt/clippy 过。未提交 git。
+- 下一步：W3.5 Dictionary/UserDictionary/Iterator/Memory（或 W3.7 调用协议/活对象回接；W3.4 边界见 D-135）。

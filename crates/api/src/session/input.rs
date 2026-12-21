@@ -67,10 +67,10 @@ impl Session {
             segment.spans = seed_spans;
             segment.spans.add_span(start, end);
         }
-        let segments = self.segmentation();
         for runtime in &self.lua_runtimes {
             if let Ok(runtime) = runtime.lock() {
-                runtime.set_engine_segments(&segments);
+                // W3.3：带上段 status 与当前真实分段（对齐 C++ 活 ctx）。
+                runtime.set_engine_composition(self.engine.context().composition());
                 runtime.set_engine_spans(&self.syllable_spans);
                 // 引擎翻译期间建的 filter 协程同步的还是上一轮分段；
                 // 段标签更新后重新同步 ctx，filter 函数才能看到本轮段。

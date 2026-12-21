@@ -3,7 +3,10 @@
 //! 每个文件负责一类 API：注册表与它的 `native_*` 绑定放在一起，
 //! 便于对照上游的 Lua 接口逐条核对。
 
+pub(crate) mod api;
+pub(crate) mod config;
 pub(crate) mod dict;
+pub(crate) mod key;
 pub(crate) mod opencc;
 pub(crate) mod projection;
 pub(crate) mod regex;
@@ -12,7 +15,10 @@ pub(crate) mod userdb;
 
 use luna_core::vm::Vm;
 
+pub(crate) use api::*;
+pub(crate) use config::*;
 pub(crate) use dict::*;
+pub(crate) use key::*;
 pub(crate) use opencc::*;
 pub(crate) use projection::*;
 pub(crate) use regex::*;
@@ -40,6 +46,17 @@ pub(crate) fn install_native_libraries(vm: &mut Vm) {
     let regex_new = vm.native(native_regex_new);
     let regex_find = vm.native(native_regex_find);
     let regex_match = vm.native(native_regex_match);
+    let api_rime_version = vm.native(native_api_rime_version);
+    let api_monotonic_ms = vm.native(native_api_monotonic_ms);
+    let api_log = vm.native(native_api_log);
+    let api_regex_match = vm.native(native_api_regex_match);
+    let api_regex_search = vm.native(native_api_regex_search);
+    let api_regex_replace = vm.native(native_api_regex_replace);
+    let key_from_repr = vm.native(native_key_from_repr);
+    let key_repr = vm.native(native_key_repr);
+    let keyseq_from_repr = vm.native(native_keyseq_from_repr);
+    let keyseq_repr = vm.native(native_keyseq_repr);
+    let config_call = vm.native(native_config_call);
     let _ = vm.set_global("__xime_projection_new", new);
     let _ = vm.set_global("__xime_projection_load", load);
     let _ = vm.set_global("__xime_projection_apply", apply);
@@ -60,6 +77,17 @@ pub(crate) fn install_native_libraries(vm: &mut Vm) {
     let _ = vm.set_global("__xime_regex_new", regex_new);
     let _ = vm.set_global("__xime_regex_find", regex_find);
     let _ = vm.set_global("__xime_regex_match", regex_match);
+    let _ = vm.set_global("__xime_api_rime_version", api_rime_version);
+    let _ = vm.set_global("__xime_api_monotonic_ms", api_monotonic_ms);
+    let _ = vm.set_global("__xime_api_log", api_log);
+    let _ = vm.set_global("__xime_api_regex_match", api_regex_match);
+    let _ = vm.set_global("__xime_api_regex_search", api_regex_search);
+    let _ = vm.set_global("__xime_api_regex_replace", api_regex_replace);
+    let _ = vm.set_global("__xime_key_from_repr", key_from_repr);
+    let _ = vm.set_global("__xime_key_repr", key_repr);
+    let _ = vm.set_global("__xime_keyseq_from_repr", keyseq_from_repr);
+    let _ = vm.set_global("__xime_keyseq_repr", keyseq_repr);
+    let _ = vm.set_global("__xime_config_call", config_call);
 }
 
 /// A Lua VM plus the standard libraries used by Rime Lua scripts.

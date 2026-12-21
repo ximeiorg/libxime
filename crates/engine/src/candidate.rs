@@ -186,6 +186,18 @@ impl ShadowCandidate {
         &self.item
     }
 
+    pub fn own_text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn own_comment(&self) -> &str {
+        &self.comment
+    }
+
+    pub fn inherits_comment(&self) -> bool {
+        self.inherit_comment
+    }
+
     /// 替换内层候选，保留外层类型/文本/注释/继承设置。
     pub fn with_item(&self, item: CandidatePtr) -> Self {
         Self {
@@ -290,6 +302,14 @@ impl UniquifiedCandidate {
 
     pub fn items(&self) -> &[CandidatePtr] {
         &self.items
+    }
+
+    pub fn own_text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn own_comment(&self) -> &str {
+        &self.comment
     }
 
     /// 替换指定位置的成员，保留其余成员与外层字段。

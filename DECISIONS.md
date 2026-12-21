@@ -766,3 +766,103 @@
   2. 学习衰减（正提交 tick 与读时衰减）划归 W4.7、纠错接入划归 W4.4、T9 增量划归 W7——这三项在 plan 的对应工作包内有完整条目，W2 不重复实现；W2.2「剩余」据此收口。
   3. W2.4 惰性扩容确认对齐 C++ `LazyTableTranslation`（fetch/fetch_user 按需取数 + exhausted 语义）；W2.5 全部 processor 组件与 W2.6 全部 filter 组件逐项指出实现位置（`crates/gears/src/key_pipeline.rs`、`crates/gears/src/reverse_lookup.rs`、`crates/engine/src/charset_filter.rs` 等），顶层框全部打勾。
 - 依据：合成 **382 cases / 0 差异 / 23 条已登记 / 0 过期**（`check_golden.sh` rc=0）；全量测试 0 failed；fmt/clippy 通过。生产代码无新增 unwrap/expect/DBG。未提交 git。
+
+## D-128 W3.0：Lua 运行时路线冻结——保留 luna-core 并 vendor 入仓补 libc 时区（2026-12-21）
+
+- 背景：W3.0 决策门要求在补 API 前比较两条路线。C++ 参考实现（`plugins/lua/thirdparty/lua5.4`）嵌入 PUC Lua 5.4，`os.date`/`os.time` 走 libc `localtime_r`/`mktime`；Rust 侧 plugin-lua（~1500 行绑定 + native 6 模块）建立在 luna-core 4.0.3 的 Rust API 上。
+- 证据：
+  1. luna-core 4.0.3 标准库盘点完整（base/coroutine/math/string/table/utf8/os_io/package/debug/bit32/gc/strformat/strpack），5.4 方言带方言级测试；
+  2. 唯一硬缺口 = `os.date`/`os.time` UTC-only（`strip_prefix(b"!")` 后恒走纯 Rust `gmtime`，`%z` 硬编码 `+0000`、`%Z` 硬编码 `UTC`），而万象日期脚本依赖本地时区（plan W3.9「日期时区」）；
+  3. 万象脚本无 C 扩展模块依赖；
+  4. oracle 探针证实 C++ 侧输出 `2026-12-21|+0800|CST`（真实本地时区），UTC-only 的 Rust 侧无法对齐。
+- 决定：选路线 2（保留 luna-core）。
+  1. **vendor 入仓**：`crates/luna-core`（源码来自 crates.io 精确版本 4.0.3，MIT OR Apache-2.0；`VENDOR.md` 记录补丁清单），plugin-lua 改 path 依赖。放弃同级仓库 + `[patch]` 方案（用户确认入仓），补丁随 `w3-lua` 分支可审查；vendored crate 的 `[lints.clippy] all = "allow"` 保持上游排版式不动（re-vendor diff 干净），自有补丁由测试覆盖。
+  2. **libc 本地时间补丁**（unix64，覆盖 macOS/Linux/64 位 Android；非 unix64 保留上游 UTC 回退）：`Tm` 增 `gmtoff`/`isdst`/`zone`；`os.date` 无 `!` 走 `localtime_r`、有 `!` 走 `gmtime_r`（均 libc）；`os.time(table)` 走 libc `mktime`，isdst 按 PUC `getboolfield`（缺省 -1 让 libc 判 DST）；5.3+ 规范化字段回写经本地时区；`%z`/`%Z`/`%+` 输出真实时区。
+  3. **冻结**：仅此一套 Lua 兼容层；W3 后续缺口在 vendored 副本内逐项补齐并差分验证，不再引入第二套运行时。
+- 验证：`plugin-lua` 新增 2 测试（期望值由测试经 libc 独立计算，不假设机器时区）全过；oracle/Rust 探针 `os.date("%Y-%m-%d|%z|%Z")` 输出逐字段一致；golden 382 cases / 0 差异 / 23 登记 / 0 过期；全量测试 0 failed；fmt/clippy 通过。未提交 git。
+- 附带发现：夹具 shim 的 table-yield（`yield{...}`）仅 Rust 支持，C++ librime-lua 的 `yield` 是 `lua_yield` 只收真 `Candidate` userdata——这正是账本 23 条 W3.7 登记差异的根源；后续 Lua 差分夹具应改用真 `Candidate` 构造器（两边都有）。另见一个待查项：schema 挂两个 `lua_translator@*` 时，排第二个的候选可能丢失（探针观察，未入账，待 W3.7 排查）。
+
+## D-129 W3.1：rime_api/log/require/rime.lua 全面对齐（2026-12-21）
+
+- 背景：W3.1 剩余项收口。对照 C++ `types.cc` 的 `RimeApiReg`/`LogReg` 与 `modules.cc` 的 `lua_init`，逐项修复 Rust 侧偏差。
+- 关键修正：
+  1. **时机**：`rime_api` 与 `log` 全局改为 VM 创建即安装（新增 `globals.lua`，对齐 C++ `types_init` 在 `rime.lua` 之前建表），不再是 `configure_search_paths` 的临时表。
+  2. **bug 修复**：`get_user_data_dir` 原返回单元素 table（`return {user}`），任何 concat 都会炸（prelude 的 UserDb 从未拿到路径）；改回 string。
+  3. **值对齐**：`get_rime_version`="1.18.0"（参考树 CMake `set(rime_version 1.18.0)`）；`get_sync_dir`="sync"（`Deployer` 构造默认，原错回 user dir）；`get_user_id`="unknown"（`Deployer` 默认，原 "xime"）。
+  4. **identity 链路打通**：新增 `XimeApi::set_distribution_identity`（`DistributionIdentity{name,code,version,user_id}`）→ `LuaRuntime::set_rime_api_identity`，`switch_schema` 组装时注入；c_api `initialize` 亦从 `XimeTraits.distribution_*` 注入（产品进程 setup 链路）。oracle-diff driver 注入 `"oracle"` 对齐 `oracle.cpp:632` 的 `traits.distribution_name="oracle"`。
+  5. **regex 三函数**：`rime_api.regex_match/search/replace`（boost::regex 语义：match 整串；search 返回全部捕获组、未参与组空串、失败 nil；replace 全局替换 + format_all 的 `$&`/`` $` ``/`$'`/`$$`/`$N`）。`regex` crate 实现，非法 pattern 转 lua error（对齐 boost `regex_error` 可观察行为）。注：`%d` 这类 Lua 风格转义 boost 也不认，脚本须写 `\d`。
+  6. **get_time_ms**：墙钟（`os.time()*1000`）改单调钟（`Instant`，对齐 C++ `steady_clock`）；`log.info/warning/error` 真输出（stderr），`warn/debug` 保留 no-op（C++ LogReg 无此二键，万象脚本习惯用）。
+  7. **require/rime.lua**：package.path 前缀补 `?/init.lua` 两种形式 × user/shared，并修复顺序 bug（原循环各自插最前致 shared 反超 user，C++ 是 user 优先）；`rime.lua` 错误记录不吞（对齐 `LOG(ERROR)`）。
+- 验证：plugin-lua 新增 6 测试全过；三 lua_translator（api/date/extra）+ 真 `Candidate` yield 探针两侧对比，rime_api 输出逐字段一致；剩余 43 差全为已登记形态（sentence `!` 后缀/空 preedit/preedit 分隔）。golden 382/0/23/0；1205 passed / 0 failed；fmt/clippy 过。未提交 git。
+- 附带发现（W3.7 之前记录的「第二个 lua_translator 候选丢失」的真相）：夹具 shim 的 table-yield 候选在 Rust 侧参与合并排序，位置与 C++ 错位（C++ 只收真 Candidate）——探针全用真 `Candidate` 后两侧候选序列完全一致，多 lua_translator 共存本身没有丢失问题。
+
+## D-130 W3.2：Lua KeyEvent/KeySequence 接真实实现（2026-12-21）
+
+- 背景：prelude 的 `KeyEvent` 是自制 shim，与 C++ `KeyEventReg`/`KeySequenceReg` 有三处**行为错误**与多处语义缺口。engine 层 `KeyEvent`/`KeySequence`/`key_table`（X11 全表 2567 行，与 C++ `key_table.cc` 同源生成）早已完整，本轮全部接到 Lua。
+- 修正的错误（原 shim）：
+  1. `super()` 用位 16——X11 里 16 是 Mod5，Super 是 `1<<26`；`super+…` 组合键判断必错；
+  2. `caps()` 缺失（Lock=2 无对应方法）；
+  3. `release()` 读 `self._release` 字段——数字 modifier 构造时根本不存在，恒 false；
+  4. `repr` 返回构造时的原始字符串缓存（`_repr`）或 `string.format("0x%x")`——C++ 是标准化 repr（修饰名循环+键名表+4/6 位 hex+`(unknown)`）；
+  5. 字符串构造走自制 named 表（10 个键）——C++ 走全量 keysym 表。
+- 决定：谓词（shift/ctrl/alt/caps/super/release）与 eq/lt 保持纯 Lua（位掩码是 X11 标准常量，与 `key_table.h` 同源）；查表类（repr/parse/KeySequence）经 native 桥（`native/key.rs` 4 函数）调 `engine::key_event`，单一真源。`KeySequence` 为全局构造器 + mt（repr/parse/toKeyEvent），对齐 C++ `KeySequenceReg`。
+- 验证：plugin-lua 新增 4 测试（谓词位掩码、repr 含 hex 两档与 `(unknown)`、parse 失败语义与 eq/lt、KeySequence 往返/清空/toKeyEvent）；两侧探针 5 用例（真 `Candidate` yield，pcall 暴露错误）key 候选文本零差异；剩余 33 差全为已登记形态。golden 382/0/23/0；1209 passed / 0 failed；fmt/clippy 过。未提交 git。
+
+## D-131 W3.3：Engine + Context API 面对齐（影子层），活对象联动归 W3.7（2026-12-21）
+
+- 背景：W3.3 要求真实 userdata 对象。现实约束：Rust 侧 `Engine.context` 是值类型，Lua 调用发生在 Rust 持有 `&mut Session/&mut Engine` 的栈内，无法同时把真 Context 借给 Lua native（C++ 靠裸指针共享单线程）。因此 W3.3 拆两阶段：本轮做 **API 面与 Lua 可观察语义**（影子层），活对象回接随 W3.7 调用协议重做（需 Session/Engine 共享 Context 状态模型）。
+- 本轮改动（对照 C++ `ContextReg`/`EngineReg`/`SchemaReg`/`ConfigValue`）：
+  1. Context 补全 9 个缺失方法 + `caret_pos`/`commit_history` 属性（CommitHistory 对象 9 方法/属性）；`get_property` 语义修正为不存在返回空串（原 nil）；`select/highlight/confirm/commit` 返回值与 notifier 触发对齐；`is_composing` 含 composition 态。
+  2. Engine 补 `compose`/`apply_schema`/`active_engine`；`process_key` 返回 bool。Schema 属性化（schema_id/schema_name/page_size/select_keys + 兼容 get_id/get_name）。
+  3. `config_mt` 对齐 C++ `ConfigValue` 文本语义——**修掉 page_size 等数值配置读不到的 bug**：config crate 的 YAML 标量统一存 String，原 Lua get_int 只认 number。现 get_int 支持 0x hex/十进制前缀、get_bool 只认 true/false、get_string 标量转文本。
+- 探针实证（6 用例只读面）：ctx 候选文本零差异。**已知架构差**：translator 路径下 Context 写操作（push_input/clear/selected 等）C++ 立即联动引擎（notifications 7 个 update、input 真变），Rust 影子只改 Lua 表（notifications 1 个、引擎 input 不变）——已记入 plan W3.3 剩余项，归 W3.7 活对象回接。
+- 附带发现：C++ 侧 lua_translator 里 `ctx:set_option()` 触发 oracle SIGSEGV（-11，oracle 独有的重入崩溃？），探针回避该路径；`schema.config` 的 `get_string/get_int` 标量类型语义差异已由 ConfigValue 对齐解决。golden 382/0/23/0；1215 passed / 0 failed；fmt/clippy 过。未提交 git。
+
+## D-132 W3.3：Composition / Segmentation / Segment 对齐 + translator 调用前刷新真组合（2026-12-21）
+
+- 背景：W3.3 第二刀。按 C++ `SegmentReg`/`SegmentationReg`/`CompositionReg` 逐条对齐 Lua 影子对象，并用探针实证修掉一处真实差异（translator 看到的 composition 是上一轮分段）。
+- 决定：
+  1. **Segment**：`_start`/`_end`/`length`/`status`/`selected_index`/`prompt`/`menu` 属性 + `start↔_start` 同义；方法 `clear`（不清区间）/`close`/`reopen`（`start+length` 为原终点，等于 caret 恢复 partial 且回 kGuess，否则 kVoid，`<kSelected` 返回 false）/`has_tag`/`get_candidate_at`/`get_selected_candidate`/`active_text`（字节切片）/`spans`；`Segment(start,end)` 构造默认 status `kVoid`（C++ ctor 不设 status）。
+  2. **`tags` 值语义**：C++ `vars_get tags` 是 `WRAPMEM_GET(T::tags)` 按值返回 `std::set`，探针实测 `seg.tags["abc"]=true` 不回流（has_tag false），必须 `seg.tags = Set{...}` 赋值。影子读 `seg.tags` 返回副本（`__xime_copy_set`），内部写 `_tags` 走 `__xime_seg_add_tag`。
+  3. **Segmentation**：`reset_input` 按 diff_pos 保留前缀已确认段/pop 变更段/forward 空段；`add_segment` 左对齐规则 + 长覆盖短 + 等长合 tags（仍兼容旧夹具 `add_segment(start,end,tags)` 简写，直接追加）；`forward`/`trim`/`has_finished_segmentation`/`get_current_*`/`get_confirmed_position`/`get_segments`/`get_at`（0 基负索引）；属性 `input` setter 走 Reset、`size`。
+  4. **Composition**：`push_back` 值拷贝、`has_finished_composition` 尾空段退格判定、`get_prompt`、`toSegmentation` 返回自身（C++ 由 dynamic_cast 返回 Segmentation*；影子同一对象同时具备两套方法）、`spans` 逐段累加。
+  5. **translator 调用前刷新真组合**（修真实差异）：`engine.set_input` 内 `compose` → `translate_segments` 调 translator 时 `input.rs` 的 `set_engine_segments` 还没跑，影子 `__xime_engine_segments` 是上一轮分段；且影子把段 status 一律写 `kGuess`，C++ 翻译阶段新段是 `kVoid`。修法：`LuaRuntime::set_engine_composition(&Segmentation)`（含 status/tags 映射），`LuaTranslator::translate` 调用前刷新并 `run_translator_with_input(module, input, full_input)`（第三参进 `__xime_update_context` 使 `ctx.input`/composition input 是整串）；`__xime_translator_segment` 从真实段找回 translator 的 `segment` 参数（绝对坐标 + 真实 status）。`input.rs` 处的注入同步改用 `set_engine_composition`。
+- 验证：plugin-lua 新增 3 测试（Segment/Segmentation/Composition 全方法）全过；两侧探针 8 用例（真 Candidate，覆盖构造、reopen、close、composition/Segmentation 只读面、translator segment 参数）seg 候选文本零差异；剩余 47 差全为既有 sentence `!`/preedit 形态。golden 382/0/23/0；1218 passed / 0 failed；fmt/clippy 过。未提交 git。
+- 遗留（入 plan）：Composition/Segmentation 写操作（reset_input/forward/add_segment/push_back 等）不回流引擎真状态（同 D-131 的活对象边界，归 W3.7）；`Spans` 对象的属性/方法仍为旧影子形态（`count()`/`vertices()` 方法 + `iter()`，C++ 是 `count`/`vertices` 属性且无 `iter`——探针 rf/rg 因此改测别的，Spans 轮次对齐）。
+
+## D-133 W3.3：Spans 属性化对齐 C++ `SpansReg`（2026-12-21）
+
+- 背景：Rust 影子 `spans_mt` 原先是 `count()`/`vertices()` 方法 + 自造 `iter()`/`add()`，与 C++ `SpansReg`（`types.cc`）的**属性式**接口不一致（C++ `count`/`vertices` 是 `vars_get`；`add_span` 等才是方法），任何按 C++ 写的脚本（`spans.count`、`spans.vertices`）都会拿到 function 或报错。
+- 决定（语义对照 `translator_commons.cc` 的 `Spans`，与 engine `spans.rs` 同源）：
+  1. 属性：`count` = 顶点数-1（空 0）；`vertices` getter 返回升序顶点数组副本；`vertices` setter 清空后逐点重建（忽略负数，非 table 抛 `bad argument #2 to set_vertices (table expected, got ...)`）；`_start`/`_end` = 首/末顶点（空 0）。
+  2. 方法：`add_vertex`（二分升序去重）、`add_span(start,end)`、`add_spans(other)`（读对方 `_vertices` 或 `vertices` 属性/纯表）、`previous_stop`/`next_stop`（严格小于/大于，找不到返回传入位置）、`has_vertex`、`count_between(start,end)`（开区间 `(start,end]`，与引擎 `count_in` 一致）、`clear`。
+  3. 移除非 C++ 接口：`count()`/`vertices()` 方法、`iter()`、`add()`（prelude 内部改 `add_span`，两处旧测试改属性式）。
+- 验证：新增测试 `spans_properties_and_methods_match_cpp`（全属性/方法分支）；golden 上两侧探针 9 用例（新增 `ri` 覆盖 `Spans()` 全 API；`rf`/`rg` 改用 C++ 属性式）spans 候选文本零差异；剩余 53 差为既有 sentence `!`/preedit 形态。golden 382/0/23/0；1219 passed / 0 failed；fmt/clippy 过。未提交 git。
+- 遗留：`cand_mt:spans()` 影子仍返回 span 列表 `{{start,_end}}`，不是 Spans 对象（C++ `CandidateReg::spans` 返回 `Spans`）——归 Candidate/Phrase 轮次对齐。
+
+## D-134 W3.3：Candidate / Phrase / Sentence / Translation / Menu / CommitEntry 对齐 + 候选 wire 全字段（2026-12-21）
+
+- 背景：W3.3 收口轮（D-133 遗留 `cand_mt:spans` 返回 Spans 归此轮）。原影子候选是单一扁平表：`get_dynamic_type` 直接回 `type` 字段（C++ 是具体类）、`to_phrase/to_sentence` 恒返回自身、setter 无 dynamic_cast 限制、缺 Phrase/Sentence/DictEntry/Code/Menu/CommitEntry、Translation 无协程构造、Rust→Lua 只传 text/comment/type/start/end/quality（filter 看不到 Phrase/Sentence 字段）。
+- 决定：
+  1. **候选视图模型**：每个候选一份状态表，按 C++ pushdata 的静态类型挂不同 metatable 视图（Candidate / Phrase / Sentence），属性与方法各自照 `CandidateReg`/`PhraseReg`/`SentenceReg` 暴露；`to_phrase()/to_sentence()/toCandidate()` 返回对应视图。`get_dynamic_type` 读真实类；setter 按 C++ dynamic_cast：`text` 仅 Simple，`comment/preedit` 仅 Simple/Phrase/Sentence，Phrase `code` getter 返回 entry 活 Code（push 可回流），DictEntry `code` getter 返回副本（探针实证）；Lua `ShadowCandidate` 第 5 参 `inherit_comment` 被 C++ 绑定丢弃（恒按 true 构造），Rust 解码的 engine Shadow 保留其真实 inherit 标志。
+  2. **Lua 可见的真实候选来自 wire 解码**：新增 `encode_candidate_blob`（class/type/start/end/quality/preedit + Entry/Code ids/spans/word_lengths/components + Shadow/Uniquified 递归），filter 非流式、`filter_step` 流式与 processor 上下文候选菜单统一走 wire；Lua `__xime_decode_candidate_blob` 重建状态并返回 Candidate 视图（对齐 C++ `Translation::Peek` 返回 `an<Candidate>`；filter 探针实证 Phrase/Sentence 在 Lua 侧只挂 CandidateReg 接口，要 Phrase 字段须 `to_phrase()`）。`set_schema_config` 注入 `__xime_language_name` 供 `lang_name`。
+  3. **修复 `decode_candidates`**：原按 `;` 切记录会把文本含 `;` 的候选拆坏（探针 oe 的 349 字节摘要复现），改按长度前缀顺序解析。
+  4. **Translation / Menu / CommitEntry**：`Translation(fn, ...)` 构造即预取、`iter()` 共享游标、`exhausted` 为属性；`Menu()` 完整实现 MergedTranslation 选举（含 C++ Elect 删项后 `k=0; ++k` 跳位语义）与 prepare/candidate_count 口径；CommitEntry 仅暴露 `get/update_entry/update`（variables_get 为空，不直接给 `.text`），`Memory.lang_name` 改属性。
+  5. **测试更新**：api `schema_lua_filter_rewrites_candidates` / `lua_filter_reads_schema_config` 改用 `ShadowCandidate` 改写 Phrase 文本（C++ Phrase `set_text` no-op，旧测试断言的是 Rust 旧扁平模型行为）；plugin-lua 更新 Candidate/CommitEntry 两个旧测试 + 新增 4 个对象/wire 测试。
+- 验证：探针 a–k（Candidate/Shadow/Uniquified/Phrase/DictEntry/Code/Translation/Menu/CommitEntry/Memory）候选文本与 C++ 逐字段一致；objf 探针（真实 filter 输入 Phrase/Sentence）字段/方法/spans/entry/entrys 逐字段一致。残差（均非对象层）：① Sentence `entry.weight`：C++ Poet 恒建 Octagram grammar（无 language 时 db 空，Query 返回默认 `non_collocation_penalty=-12`），Rust 无 grammar 用 `GRAMMAR_PENALTY=-13.8155`（每词差 1.8155，探针 -52.077308 vs -55.708329）——引擎层 grammar 缺省惩罚，归 W6/后续；② `"?!` 合并候选 comment 归属 obj vs seg（Session/engine 双路径候选顺序差，W3.7）。金标清理 10 条因候选修复而消失的登记（23→13），golden **382/0 差异/13 登记/0 过期**；全量测试 **1223 passed / 0 failed**；fmt/clippy 通过；未提交 git。
+- 已知影子边界（归 W3.7/W6）：活对象回接仍归 W3.7（Context/Menu/Segment 写操作对引擎即时联动）；`Phrase.language` 属性返回 nil（C++ 是未包装的 Language* userdata 指针）；`p.entry.text = ...` 在 C++ 因 const 引用 userdata 报参数类型错误，影子允许写入（更宽松）；CommitEntry 影子只有提交文本单元素（无真实多短语 elements/code）；候选视图共享 canonical 表使 Lua `==` 对同一对象恒真（C++ 每次 pushdata 产生新 userdata 恒假，对象语义相同）。
+
+## D-135 W3.4：Config 对象族化到 Rust arena 后端 + 引擎回写（2026-12-21）
+
+- 背景：Lua 侧 Config 原先是纯 Lua 表影子（`__xime_wrap` + 数据副本）：缺 ConfigValue/ConfigList/ConfigMap 构造器与类型视图、`get_*`/`set_*` 只是扁平表查键、无 `/@n` 列表引用路径、无写路径 COW、无文件加载保存，且 `env.engine.schema.config` 是 `set_schema_config` 序列化出来的一次性字面量——Lua 写操作既不能回流引擎，也不符合 C++ `ConfigItemRef`/`shared_ptr<ConfigItem>` 语义。W3.4 要求完整 `Config*/ConfigValue/List/Map/Item`（只读/写入/构造/类型判断/列表操作/`/@n` 路径/加载保存/回写引擎）。
+- 决定：
+  1. **Rust arena 后端**：`crates/plugin-lua/src/native/config.rs` 建全局 `ConfigStore`（`Mutex`）：节点 `Vec<Option<Node>>` 下标即节点 id（0 为空指针/nil），`Node = Value(String) | List(Vec<u64>) | Map(BTreeMap<String,u64>)`；列表/映射成员保存节点 id 模拟 `shared_ptr<ConfigItem>`，`get_*` 返回同源节点（经句柄写入回流），`ConfigEntry { root, file_path, synced_generation, schema_bound }` 记录配置对象。Lua 侧只保留薄包装表 + 各自 metatable 视图（Config/ConfigItem/ConfigValue/ConfigList/ConfigMap），全部方法/属性经单入口 native `__xime_config_call(method, id, arg2, arg3)` 分派；每次 getter 生成新包装表（对齐 C++ 每次 pushdata 新 userdata，`==` 恒 false）。节点不随 Lua GC 回收（当前脚本创建配置量小；要精确回收需把包装表做成 userdata，记录为边界）。
+  2. **路径与写语义**：`split_path` 对齐 `ConfigData::SplitPath`（trim_left `/` 后按 `/` 切，保留空段）；`is_list_ref`（`@` + alnum）与 `list_index_will_insert` 对齐 `ResolveListIndex`（`next`/`before`/`after`/`last` + 数字）；只读 `traverse` 严格按当前节点类型匹配（Map 键 / List `@n`）。写路径按 C++ 延迟 COW 效果实现：递归 `write_container` 先验证/浅克隆当前容器，再按「下一个路径键是否 `@` 引用」创建缺失容器（如 `x/y/z/@0/a` 使 z 成为 List、`@0` 成为 Map），失败丢弃克隆不改旧树；成功后替换根并递增 `generation`。因此旧句柄在路径写入后留在旧节点上（探针 `lh:get_value_at(0).value` 仍为 5，而 `c:get_string("a/l/@0")` 为 changed），但直接经句柄的修改（`list:append`）仍写回共享节点。
+  3. **标量语义**：全字符串存储。`GetBool` 仅空串以外的大小写无关 `true`/`false`；`GetInt` 先 `0x` 十六进制全串（`strtoul` 规则，结果按 `u32 as i32` 截断，`0xFFFFFFFF`→-1），失败回退 `std::stoi` 前缀（跳过空白/符号/十进制数字、忽略尾部、i32 越界或无数字失败；`0x1fzz`→0、`" 42abc"`→42、`"2147483648"`→失败）；`GetDouble` 纯 Rust 前缀扫描器：inf/infinity/nan、十进制（可选小数点/指数，切片含符号保证 `-0`→`-0.0`）、`0x` 十六进制浮点（`0x1.8p1`→3.0）、尾部忽略、溢出（无限）失败；`SetDouble` 用 `format!("{:.6}")` 对齐 `std::to_string`（`2.5`→`2.500000`，inf/nan 特判）；标量 setter 经 `set_bool/int/double/string` 写入并创建容器。
+  4. **类型视图**：严格照 C++ 静态类型挂 metatable：`get_item` → ConfigItem 视图（仅 `type`/`empty`/`get_value`/`get_list`/`get_map`/`get_obj`）；`get_value/list/map` 仅动态类型匹配时返回对应视图；`element` 属性返回同节点的 ConfigItem 视图；`ConfigList:get_at`/`ConfigMap:get` → ConfigItem，`get_value_at`/`get_value` → ConfigValue；`ConfigItem:get_obj()` 按动态类型返回具体视图。参数类型检查在 Lua 包装层做（`list:append/set_at/insert`、`map:set`、`Config:set_item` 只收 ConfigItem 视图；`set_value/list/map` 只收对应类型；`v.value = boolean` 按 `luaL_checkstring` 拒 bool、收数字转字符串）。
+  5. **文件与 YAML**：加载读文件→`config::Config::from_yaml_str`（标量全字符串，与 C++ yaml-cpp `node.as<string>()` 语义一致）→导入 arena；空/仅注释/仅 `---`/`...` 文件按空文档成功且根为空（yaml-cpp `LoadFile("")` 行为）；不存在/解析失败先清空根再返回 false（C++ `LoadFromFile` 语义）。保存实现纯 Rust YAML发射器对齐 `EmitYaml` + yaml-cpp emitter：缩进 2；depth>=3 转 flow（`{k: v}` / `[a, b]`）；标量含 `\r`/`\n` 用 `|` 字面块（尾随换行多一个空行），否则非 `[A-Za-z0-9_.]` 或空串用双引号，rest 原样；map 键排序、null 值跳过；空容器在块值位置写 `\n  []` / `\n  {}`；文件末尾无换行。7 个探针文件与 C++ 逐字节一致。
+  6. **引擎回写**：`LuaRuntime::set_schema_config` 把传入 `config::Config` 导入为 `schema_bound` 条目并 `__xime_set_config(id)`（Lua `__xime_config`/`schema.config` 即该对象）；`take_schema_config_update()` 按条目 `synced_generation == store.generation` 判断有无写入，有则导回 `config::Config` 并更新 synced 标记；`Session::run_lua_update` 末尾调 `sync_lua_schema_config` 把快照赋给 `engine.schema_mut().config_mut()`。注意全局 generation 也含独立 Config 写入，可能触发一次内容不变的回写（幂等、无害）。
+  7. **Schema 对象**：`native_schema_source` 由返回 Lua 源码字符串改为用 `ConfigCompiler` 编译后 `import_config` 返回配置 id（失败/无数据目录返回空 Config 条目），`Schema()` 持有 Config 包装对象。`Schema`/env schema 改代理表（`__fields` + metatable）：`schema_id`/`schema_name`/`config`/`page_size`/`select_keys` 只读（`config`/`select_keys` 可写），`config` 赋值抛参数错误（C++ `set_config(Config*)` 因 Lua 只产出 `shared_ptr<Config>` userdata 必然 `todata` 失败，探针实证 `setcfg=ERR`），未知字段写入忽略（C++ vars_set 仅两项）；`FetchUsefulConfigItems` 口径：name 缺省 id、page_size 缺省/小于 1 为 5、select_keys 取 `menu/alternative_select_keys` 默认空串；保留 `get_id`/`get_name` 影子扩展（旧测试用）。`Memory(engine, schema)` 读 `schema.config:get_string` 继续工作（metatable 方法）。
+  8. **清理**：删 `convert.rs` 的 `lua_literal`/`config_item_to_lua` 与 prelude 旧配置表实现（`map_mt`/`list_mt`/`__xime_wrap`/`__xime_lookup`/旧 `config_mt` 等）；api 旧测试 `lua_config_list_get_at_returns_value_wrapper` 的 `map:get_string("option")` 改为 `map:get_value("option").value`（C++ ConfigMap 无 `get_string`，旧影子私加接口）；`Schema` 相关测试扩展断言。
+- 验证：两侧探针（`/tmp/w3p/lua/cfg.lua`，13 用例 ca–cl）覆盖构造/只读/is_* 怪癖/标量解析与设置器/List/Map/路径写与 COW/文件加载保存/Schema/数值边界（i32 溢出、`0x`、十六进制浮点、inf、`-0`）/空文件：唯一差异是 `tostring(bad.config)` 的表示（C++ userdata 类型名+地址 vs Lua `table: 地址`，非语义）；保存的 7 个 YAML 文件逐字节一致。测试：plugin-lua 新增 4 条（ConfigValue/List+Map/路径+COW/文件+写回），`lua_runtime_test` 53 passed；api 新增 `lua_config_writes_back_to_engine_schema`、更新 2 条，全量 **1228 passed / 0 failed**；golden **382 cases / 0 差异 / 13 登记 / 0 过期**；fmt/clippy 过；未提交 git。
+- 已知边界（归 W3.5+ / 后续）：① arena 节点不随 Lua 对象 GC 释放（配置对象数量有限；精确保留需 userdata 包装 + __gc）；② `tostring(Config/ConfigItem/...)` 表现不同于 C++ userdata 指针串；③ `Schema` 对象是 Lua 代理表而非 userdata（语义已对齐：只读属性、config 赋值报错、select_keys 可写）；④ `Config` 写入回写引擎采用「key/更新后快照同步」而非共享同一 `Config` 引用，C++ 中在同一个按键内 Lua 组件与引擎组件交错读写同一 schema config 的时序差异需 W3.7 调用协议/共享存储统一处理（本机 api 测试覆盖跨轮可见性）；⑤ `get_double` 的极端 libc `strtod` 边界（如 nan 负载、极端次正规数 ERANGE）未逐位比对。

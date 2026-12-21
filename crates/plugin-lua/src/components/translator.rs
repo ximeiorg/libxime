@@ -26,13 +26,16 @@ impl Translator for LuaTranslator {
     fn translate(
         &mut self,
         input: &str,
-        _segmentation: &engine::segmentation::Segmentation,
+        segmentation: &engine::segmentation::Segmentation,
     ) -> Option<Box<dyn Translation>> {
-        let output = self
-            .runtime
-            .lock()
-            .ok()?
-            .run_translator(&self.module, input)?;
+        let full_input = segmentation.input().to_string();
+        let output = {
+            let runtime = self.runtime.lock().ok()?;
+            // C++ 的 ctx 是活指针：translator 随时看到当前真实组合（含段
+            // status）。Rust 影子在调用前刷新，避免拿到上一轮分段。
+            runtime.set_engine_composition(segmentation);
+            runtime.run_translator_with_input(&self.module, input, &full_input)?
+        };
         let mut result = FifoTranslation::new();
         for item in output {
             let candidate = SimpleCandidate::new(

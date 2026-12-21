@@ -88,23 +88,16 @@ impl engine::processor::Processor for LuaPipelineProcessor {
         use engine::processor::ProcessResult;
         let input = context.input().to_string();
         let mut candidates = Vec::new();
-        let mut types = Vec::new();
         if let Some(menu) = context.menu_mut() {
             for index in 0..menu.candidate_count() {
                 if let Some(candidate) = menu.get_candidate_at(index) {
-                    candidates.push(candidate.text().to_string());
-                    types.push(candidate.candidate_type().to_string());
+                    candidates.push(candidate);
                 }
             }
         }
-        let (status, new_input, commit) = self.processor.process(
-            key.keycode(),
-            key.modifier(),
-            &input,
-            &candidates,
-            &types,
-            0,
-        );
+        let (status, new_input, commit) =
+            self.processor
+                .process(key.keycode(), key.modifier(), &input, &candidates, 0);
         for (kind, value) in self.processor.take_actions() {
             match kind.as_str() {
                 "select" => {

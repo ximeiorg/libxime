@@ -1746,8 +1746,9 @@ fn schema_lua_filter_rewrites_candidates() {
 local M = {}
 function M.func(input, env)
   for cand in input:iter() do
-    cand.text = cand.text .. "!"
-    yield(cand)
+    -- C++ `CandidateReg::set_text` 只对 SimpleCandidate 生效；Phrase 候选
+    -- 改文本需要包一层 ShadowCandidate。
+    yield(ShadowCandidate(cand, cand.type, cand.text .. "!", cand.comment))
   end
 end
 return M
@@ -1927,8 +1928,7 @@ local M = {}
 function M.func(input, env)
   local suffix = env.engine.schema.config:get_string("test/suffix") or "?"
   for cand in input:iter() do
-    cand.text = cand.text .. suffix
-    yield(cand)
+    yield(ShadowCandidate(cand, cand.type, cand.text .. suffix, cand.comment))
   end
 end
 return M
@@ -2814,7 +2814,10 @@ function M.func(input, env)
   local list = schema.config:get_list("speller/algebra")
   if list and list.size > 0 then
     yield(Candidate("schema", 0, #env.engine.context.input,
-      tostring(list.size) .. ":" .. list:get_value_at(0).value, ""))
+      tostring(list.size) .. ":" .. list:get_value_at(0).value
+      .. ":" .. schema.schema_id .. ":" .. schema.schema_name
+      .. ":" .. schema.page_size .. ":" .. schema.select_keys
+      .. ":" .. schema.config:get_string("schema/schema_id"), ""))
   end
   for cand in input:iter() do yield(cand) end
 end
@@ -2857,7 +2860,7 @@ return M
         api.get_context(id)
             .unwrap()
             .candidates
-            .contains(&"1:xlit/abc/ABC".to_string())
+            .contains(&"1:xlit/abc/ABC:other:other:5::other".to_string())
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -3849,7 +3852,8 @@ function M.func(input, env)
   local list = env.engine.schema.config:get_list("charset_filter")
   local item = list and list:get_at(0)
   local map = item and item:get_map()
-  local text = map and map:get_string("option") or "nil"
+  local value = map and map:get_value("option")
+  local text = value and value.value or "nil"
   yield(Candidate("list", 0, #env.engine.context.input, text, ""))
   for cand in input:iter() do yield(cand) end
 end
@@ -6561,5 +6565,63 @@ fn navigator_before_delimiter_jumps_before_delimiter_and_recomposes() {
         ctx.candidate_preedits.first().map(String::as_str),
         Some("ni'hao")
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lua_config_writes_back_to_engine_schema() {
+    let dir =
+        std::env::temp_dir().join(format!("xime-lua-config-writeback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(dir.join("lua")).unwrap();
+    std::fs::write(
+        dir.join("lua/write_filter.lua"),
+        r#"
+local M = {}
+function M.func(input, env)
+  local config = env.engine.schema.config
+  local seen = config:get_string("test/written") or "none"
+  config:set_string("test/written", "yes")
+  config:set_int("test/counter", (config:get_int("test/counter") or 0) + 1)
+  yield(Candidate("probe", 0, #env.engine.context.input, seen, ""))
+  for cand in input:iter() do yield(cand) end
+end
+return M
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  filters:\n    - lua_filter@*write_filter\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dir.join("test.dict.yaml")],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    let config = api.session(id).unwrap().engine().schema().config().clone();
+    assert_eq!(config.get_string("test/written").as_deref(), Some("yes"));
+    assert_eq!(config.get_int("test/counter"), Some(1));
+    // 下一轮 Lua 看到上一轮的写入（同一个 schema.config 对象）。
+    let candidates = api.get_context(id).unwrap().candidates;
+    assert!(candidates.iter().any(|text| text == "none"));
+    api.set_input(id, "ni");
+    let candidates = api.get_context(id).unwrap().candidates;
+    assert!(candidates.iter().any(|text| text == "yes"));
+    let config = api.session(id).unwrap().engine().schema().config().clone();
+    assert_eq!(config.get_int("test/counter"), Some(2));
     let _ = std::fs::remove_dir_all(dir);
 }
