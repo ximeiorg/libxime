@@ -865,7 +865,14 @@ impl TableEntryTranslation {
             if index == 0 {
                 self.user_constructed = entry.constructed;
             }
-            let entry_code = self.dictionary.decode(&entry.code).join(" ");
+            // 用户词条不走主词典 code ids（`entry.code` 为空），编码取
+            // userdb 存储串（C++ `Phrase` 的 `code()` 对用户词同样返回
+            // 音节串），否则提交学习侧拿不到编码。
+            let entry_code = if entry.code.is_empty() {
+                entry.custom_code.clone()
+            } else {
+                self.dictionary.decode(&entry.code).join(" ")
+            };
             let comment = apply_format(&self.comment_format, &entry.comment);
             // 用户分支：质量 +0.5。
             let quality = entry.weight.exp()

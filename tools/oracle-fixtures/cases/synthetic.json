@@ -1453,6 +1453,50 @@
     "reset_user": true
   },
   {
+    "name": "speller-auto-user-table-repeat-commits",
+    "schema": "minimal_speller_auto_split",
+    "keys": [
+      "h",
+      "a",
+      "h",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "speller-auto-user-table-repeat-ni",
+    "schema": "minimal_speller_auto_split",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "speller-auto-user-table-repeat-niha",
+    "schema": "minimal_speller_auto_split",
+    "keys": [
+      "n",
+      "i",
+      "h",
+      "a",
+      "a"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "speller-auto-user-table-repeat-aha",
+    "schema": "minimal_speller_auto_split",
+    "keys": [
+      "h",
+      "a",
+      "z"
+    ],
+    "reset_user": true
+  },
+  {
     "name": "reverse-filter-instances-append",
     "schema": "minimal_reverse_filter_multi",
     "keys": [
@@ -1764,6 +1808,58 @@
       "1",
       ".",
       "."
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "digit-separator-fwd-1-dot-2-3",
+    "schema": "minimal_digit_separator_fwd",
+    "keys": [
+      "1",
+      ".",
+      "2",
+      "3"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "digit-separator-fwd-dot-reconvert",
+    "schema": "minimal_digit_separator_fwd",
+    "keys": [
+      "1",
+      ".",
+      "."
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "digit-separator-fwd-1-dot-2-space",
+    "schema": "minimal_digit_separator_fwd",
+    "keys": [
+      "1",
+      ".",
+      "2",
+      "space"
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "digit-separator-fwd-1-dot-only",
+    "schema": "minimal_digit_separator_fwd",
+    "keys": [
+      "1",
+      "."
+    ],
+    "reset_user": true
+  },
+  {
+    "name": "digit-separator-fwd-dot-1-2",
+    "schema": "minimal_digit_separator_fwd",
+    "keys": [
+      "1",
+      ".",
+      "1",
+      "2"
     ],
     "reset_user": true
   },

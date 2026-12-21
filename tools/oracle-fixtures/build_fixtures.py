@@ -103,6 +103,20 @@ sort: original
 哈\th\t10
 """
 
+# W2.5 user_table 候选编码串：先 table 提交「哈」学习 `ha→哈`，再次
+# 输入 ha 时复用前次匹配提交 user_table 候选——其 code_string 须取
+# userdb 存储串（C++ `Phrase::code()` 对用户词返回音节串），否则重复
+# 提交的学习（c=2、d 衰减累积）丢失。
+AUTO_SPLIT_DICT = """---
+name: auto_split
+version: "1"
+sort: original
+...
+你\tni\t20
+哈\tha\t20
+你哈\tniha\t5
+"""
+
 ENCODED_DICT = """---
 name: encoded
 version: "1"
@@ -414,6 +428,7 @@ def build_synthetic(out: Path) -> None:
     write(out / "auto.dict.yaml", AUTO_DICT)
     write(out / "auto_multi.dict.yaml", AUTO_MULTI_DICT)
     write(out / "auto_recurse.dict.yaml", AUTO_RECURSE_DICT)
+    write(out / "auto_split.dict.yaml", AUTO_SPLIT_DICT)
     write(out / "paged.dict.yaml", PAGED_DICT)
     write(out / "encoded.dict.yaml", ENCODED_DICT)
     write(out / "contextual.dict.yaml", CONTEXTUAL_DICT)
@@ -868,6 +883,13 @@ def build_synthetic(out: Path) -> None:
             "punctuator:\n  digit_separator_action: commit\n  half_shape:\n",
             1,
         ),
+        # W2.5：默认 digit_separator_action（非 commit）→ Forward 留 punct_number
+        # 段，下一数字键 AbortComposition+PushInput 合并提交。
+        "minimal_digit_separator_fwd": minimal_schema(
+            "minimal_digit_separator_fwd",
+            "数字分隔符前移方案",
+            "script_translator",
+        ),
         # W2.2：spelling_hints 的原始拼写按 translator/delimiter 首字符连接。
         "minimal_spelling_delimiter": minimal_schema(
             "minimal_spelling_delimiter",
@@ -1304,6 +1326,21 @@ translator:
         .replace(
             "  enable_sentence: true\n",
             "  enable_sentence: false\n",
+            1,
+        ),
+        "minimal_speller_auto_split": minimal_schema(
+            "minimal_speller_auto_split",
+            "前次匹配自动上屏拆分方案",
+            "table_translator",
+        )
+        .replace(
+            "speller:\n",
+            "speller:\n  auto_select: true\n",
+            1,
+        )
+        .replace(
+            "translator:\n  dictionary: test\n",
+            "translator:\n  dictionary: auto_split\n",
             1,
         ),
         "minimal_lua": minimal_schema(

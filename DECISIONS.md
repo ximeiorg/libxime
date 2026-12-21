@@ -751,3 +751,18 @@
 - 背景：C++ `ScriptTranslator` 的 `queue_` 是翻译器成员，`ProcessSegmentOnCommit` 在未识别段或 `>= Confirmed` 段才 flush——flush 边界之间的全 guess 提交（express `DirectCommit`、无菜单 `CommitComposition`）会把已识别短语留到下次提交合并学习。express 编辑器输入非字母字符（大写 `N`；注意数字被默认 select_keys 消费、走 OnSelect 自动提交而非 DirectCommit）即触发该路径：C++ 学到合并条目 `nihao ma \t你好吗 c=1`（kCore<=0 整队一条）或按 `core_word_length()` 滑窗分组的前缀子条目（`minimal_core_word_length` kCore=4 下 3 条/6 条，t 顺序 1..6 对齐 `SaveCommitEntry` 调用次序）；Rust 原实现逐段独立学习且 `pending` 每次 OnCommit 重建，跨提交队列丢失。另外 Rust `composition_learning_snapshot` 用 `filter_map` 丢掉无候选段，导致 fluid 组合内裸字符段（`N` 段，C++ 按未识别触发 flush）这一 flush 边界消失，把应分开保存的条目并成了合并条目。码表翻译器继承基类 `Memory`（局部 `commit_entry`、不跨提交），维持逐段学习。
 - 决定：`Session` 增跨提交 `learn_queue`（仅脚本路径）；`finish_engine_commit` 每次 OnCommit 先 `commit_pending_transaction + new_transaction`（C++ `StartSession`，保证 BackSpace `RevertRecentTransaction` 能整体回滚本次提交学习），flush 时按 C++ `ConcatenatePhrases` 滑窗语义保存：`kCore<=0` 整队拼一条，`kCore>0` 对每个起点保存音节和不超过 core 的全部前缀子条目（`j==i` 时保存超长单条）；`save_commit_entry` 对齐 `SaveCommitEntry`（超 `max_word_length` 只 `UpdateElements`，否则 `UpdateElements + UpdateEntry(combined,1)`）。`composition_learning_snapshot` 为无候选段保留空标记（text/code/kind 空），`last_commit_type` 跳过空标记。
 - 验证：探针 5 例 3 差 → 0 差；新用例 5 例入合成夹具，C++ oracle 重生成 golden 373 行（旧 368 行逐字节不变）；合成全量 **373 cases / 0 差异 / 23 条已登记 / 0 过期**；全量 **1079 passed / 0 failed / 17 ignored**，fmt/clippy 通过。未提交 git。
+
+## D-126 W2.5：数字分隔符 Forward 固化 + user_table 候选编码串修复（2026-12-21）
+
+- 背景：盘点发现 plan 中「数字分隔符默认非 commit 的 `Forward()` 路径」「`FindEarlierMatch` 递归拆分分支」两条注记过时（均已实现且有 0 差用例）。但暴力探针 `h,a,h,a`（表方案 + auto_split 词典）暴露真实缺陷：先 table 提交「哈」学习 `ha→哈 c=1`，再次输入 ha 时 reuse 前次匹配提交 **user_table** 候选，C++ 该次也累积学习（userdb `ha \t哈 c=2 d=1.99501 t=2`），Rust 只 `c=1`——`TableEntryTranslation::fetch_user` 的用户词候选 `code_string` 用 `entry.code`（code ids）经 `dictionary.decode` 生成，用户词典词条不走主词典 code ids（`code` 为空）→ code_string 空串，`learn_selected_entry` 空 code 门控跳过。script 路径（`UserPhraseMatch.code` 字符串）不受影响。
+- 决定：`crates/dict/src/translator.rs` 的 `fetch_user` 在 `entry.code` 为空时回退 `entry.custom_code`（userdb 存储串，对齐 C++ `Phrase::code()` 对用户词返回音节串）。同时把数字分隔符 Forward 全链路固化进夹具：`minimal_digit_separator_fwd` 方案与 5 例（Forward 留 punct_number 段 + 空尾段、下一数字/空格键 `is_after_digit_separator` 分支 AbortComposition→PushInput(text+ch)→Commit 合并提交、同键再按 `ReconvertDigitSeparatorAsPunct` 弹交替标点、组合内段覆盖整输入判定）。
+- 验证：探针 4 例 1 差 → 0 差；C++ 重生成 golden 382 行（378 行逐字节不变），合成全量 **382 cases / 0 差异 / 23 条已登记 / 0 过期**；全量 **1079 passed / 0 failed / 17 ignored**，fmt/clippy 通过；生产代码无新增 unwrap/expect/DBG。未提交 git。
+
+## D-127 W2 关账：逐项审计销账，划归项明确归属（2026-12-21）
+
+- 背景：W2 顶层项（W2.1/W2.2/W2.4/W2.5/W2.6）子条目早已全部完成且差分清零，但顶层框与「剩余」清单未销账，导致进度看起来未完成。本轮逐条审计实现与销账依据，不改代码。
+- 决定：
+  1. `enable_*` 全量开关确认为已读取且消费（`enable_word_completion` 缺省取 `enable_completion`；`encode_commit_history` 在 deploy 侧读取），W2.1/W2.2「剩余」中该项销账。
+  2. 学习衰减（正提交 tick 与读时衰减）划归 W4.7、纠错接入划归 W4.4、T9 增量划归 W7——这三项在 plan 的对应工作包内有完整条目，W2 不重复实现；W2.2「剩余」据此收口。
+  3. W2.4 惰性扩容确认对齐 C++ `LazyTableTranslation`（fetch/fetch_user 按需取数 + exhausted 语义）；W2.5 全部 processor 组件与 W2.6 全部 filter 组件逐项指出实现位置（`crates/gears/src/key_pipeline.rs`、`crates/gears/src/reverse_lookup.rs`、`crates/engine/src/charset_filter.rs` 等），顶层框全部打勾。
+- 依据：合成 **382 cases / 0 差异 / 23 条已登记 / 0 过期**（`check_golden.sh` rc=0）；全量测试 0 failed；fmt/clippy 通过。生产代码无新增 unwrap/expect/DBG。未提交 git。
