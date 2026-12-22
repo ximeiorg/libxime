@@ -132,5 +132,5 @@ pub(crate) fn install_native_libraries(vm: &mut Vm) {
 
 /// A Lua VM plus the standard libraries used by Rime Lua scripts.
 pub(crate) fn component_module(module: &str) -> &str {
-    module.trim_start_matches('*')
+    module
 }

@@ -1,17 +1,24 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use engine::candidate::{CandidatePtr, SimpleCandidate};
+use engine::candidate::CandidatePtr;
 use engine::filter::Filter;
 use engine::translation::{FifoTranslation, Translation};
 
 use crate::convert::*;
 use crate::runtime::LuaRuntime;
 
+fn next_env_key(module: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    format!("{module}#{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 /// A `lua_filter@*module` component.
 pub struct LuaFilter {
     runtime: Arc<std::sync::Mutex<LuaRuntime>>,
     module: String,
+    env_key: String,
     tags: Vec<String>,
     tags_match: bool,
     /// 段菜单装配门控时快照的当前段（组装时同步进 runtime，
@@ -22,15 +29,40 @@ pub struct LuaFilter {
 impl LuaFilter {
     pub fn new(runtime: Arc<std::sync::Mutex<LuaRuntime>>, module: impl Into<String>) -> Self {
         let module = module.into();
+        let env_key = next_env_key(&module);
         let tags_match = if let Ok(runtime) = runtime.lock() {
-            runtime.init_component(&module);
-            runtime.has_tags_match(&module)
+            runtime.init_component_keyed(&module, &env_key);
+            runtime.has_tags_match_keyed(&module, &env_key)
         } else {
             false
         };
         Self {
             runtime,
             module,
+            env_key,
+            tags: Vec::new(),
+            tags_match,
+            segment_snapshot: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// 使用已预先 `init_component_keyed` 的 env（schema 装配路径）。
+    pub fn bound(
+        runtime: Arc<std::sync::Mutex<LuaRuntime>>,
+        module: impl Into<String>,
+        env_key: impl Into<String>,
+    ) -> Self {
+        let module = module.into();
+        let env_key = env_key.into();
+        let tags_match = if let Ok(runtime) = runtime.lock() {
+            runtime.has_tags_match_keyed(&module, &env_key)
+        } else {
+            false
+        };
+        Self {
+            runtime,
+            module,
+            env_key,
             tags: Vec::new(),
             tags_match,
             segment_snapshot: std::cell::RefCell::new(None),
@@ -53,18 +85,10 @@ impl LuaFilter {
             return true;
         }
         if self.tags_match {
-            let segments: Vec<(usize, usize, Vec<String>)> = segments
-                .iter()
-                .map(|segment| {
-                    (
-                        segment.start,
-                        segment.end,
-                        segment.tags.iter().cloned().collect(),
-                    )
-                })
-                .collect();
             if let Ok(runtime) = self.runtime.lock() {
-                return runtime.tags_match(&self.module, &segments).unwrap_or(false);
+                return runtime
+                    .tags_match_engine_segments_keyed(&self.module, &self.env_key, segments)
+                    .unwrap_or(false);
             }
             return false;
         }
@@ -104,41 +128,24 @@ impl LuaFilter {
         }
         let blobs: Vec<String> = original.iter().map(encode_candidate_blob).collect();
         let output = match self.runtime.lock() {
-            Ok(runtime) => runtime.run_filter_blobs(&self.module, &blobs, input_text),
+            Ok(runtime) => {
+                runtime.run_filter_blobs_keyed(&self.module, &self.env_key, &blobs, input_text)
+            }
             Err(_) => return Box::new(fifo_from(original)),
         };
-        if let Err(error) = &output
-            && let Ok(runtime) = self.runtime.lock()
-        {
-            eprintln!(
-                "lua filter {} error: {}",
-                self.module,
-                runtime.error_text(error)
-            );
-        }
-        if output.is_err() {
-            // LuaFilter 出错时保留原 translation，不能把候选清空。
-            return Box::new(fifo_from(original));
-        }
-        let mut result = FifoTranslation::new();
-        if let Ok(output) = output {
-            for item in output {
-                let candidate = SimpleCandidate::new(
-                    if item.kind.is_empty() {
-                        "Simple"
-                    } else {
-                        &item.kind
-                    },
-                    item.start.max(0) as usize,
-                    item.end.max(0) as usize,
-                    item.text,
-                )
-                .with_comment(item.comment)
-                .with_quality(item.quality);
-                result.append(Arc::new(candidate));
+        match output {
+            Ok(candidates) => Box::new(fifo_from(candidates)),
+            Err(error) => {
+                if let Ok(runtime) = self.runtime.lock() {
+                    eprintln!(
+                        "LuaTranslation::Next error(2): {}",
+                        runtime.error_text(&error)
+                    );
+                }
+                // LuaFilter 出错时保留原 translation，不能把候选清空。
+                Box::new(fifo_from(original))
             }
         }
-        Box::new(result)
     }
 
     /// 惰性版本：上游候选按需拉取，Lua 协程只在菜单需要候选时推进。
@@ -152,53 +159,43 @@ impl LuaFilter {
             return source;
         }
         let id = match self.runtime.lock() {
-            Ok(runtime) => match runtime.filter_begin(&self.module, input_text) {
-                Ok(id) => id,
-                Err(error) => {
-                    eprintln!(
-                        "lua filter {} BEGIN_ERR: {}",
-                        self.module,
-                        runtime.error_text(&error)
-                    );
-                    return source;
+            Ok(runtime) => {
+                match runtime.filter_begin_keyed(&self.module, &self.env_key, input_text) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        eprintln!(
+                            "LuaTranslation::Next error(2): {}",
+                            runtime.error_text(&error)
+                        );
+                        return source;
+                    }
                 }
-            },
+            }
             Err(_) => return source,
         };
-        Box::new(LuaFilterTranslation {
+        let mut result = LuaFilterTranslation {
             runtime: self.runtime.clone(),
             module: self.module.clone(),
+            env_key: self.env_key.clone(),
             input_text: input_text.to_string(),
             id,
             source: Some(source),
             buffer: VecDeque::new(),
             finished: false,
             error_logged: false,
-        })
+        };
+        // C++ `LuaFilter::Apply` 返回 `New<LuaTranslation>`，其构造先 `Next()`
+        // 预取首个候选；后续候选仍按菜单需求逐次推进。
+        result.fill(1);
+        Box::new(result)
     }
-}
-
-fn to_candidate(item: LuaCandidate) -> CandidatePtr {
-    Arc::new(
-        SimpleCandidate::new(
-            if item.kind.is_empty() {
-                "Simple"
-            } else {
-                &item.kind
-            },
-            item.start.max(0) as usize,
-            item.end.max(0) as usize,
-            item.text,
-        )
-        .with_comment(item.comment)
-        .with_quality(item.quality),
-    )
 }
 
 /// 把 Lua 过滤协程包装成候选流。
 struct LuaFilterTranslation {
     runtime: Arc<std::sync::Mutex<LuaRuntime>>,
     module: String,
+    env_key: String,
     /// 组装时的整串输入：协程被 clear 清掉后据此重挂。
     input_text: String,
     id: i64,
@@ -235,22 +232,36 @@ impl LuaFilterTranslation {
             };
             if stale
                 && let Ok(runtime) = self.runtime.lock()
-                && let Ok(id) = runtime.filter_begin(&self.module, &self.input_text)
+                && let Ok(id) =
+                    runtime.filter_begin_keyed(&self.module, &self.env_key, &self.input_text)
             {
                 self.id = id;
             }
-            let (chunk, eof) = self.pull_source(need);
-            let inputs = chunk.len();
-            let step = match self.runtime.lock() {
-                Ok(runtime) => runtime.filter_step(self.id, need, &chunk, eof),
+            // 先不带输入推进：脚本不消费上游时不能提前拉取源流。
+            let mut step = match self.runtime.lock() {
+                Ok(runtime) => runtime.filter_step(self.id, need, &[], false),
                 Err(_) => {
                     self.finished = true;
                     break;
                 }
             };
+            let mut inputs = 0usize;
+            let mut eof = false;
+            if step.needs_input && step.error.is_none() && !step.done {
+                let (chunk, source_eof) = self.pull_source(need.max(1));
+                inputs = chunk.len();
+                eof = source_eof;
+                step = match self.runtime.lock() {
+                    Ok(runtime) => runtime.filter_step(self.id, need, &chunk, eof),
+                    Err(_) => {
+                        self.finished = true;
+                        break;
+                    }
+                };
+            }
             let out = step.output.len();
-            for item in step.output {
-                self.buffer.push_back(to_candidate(item));
+            for candidate in step.output {
+                self.buffer.push_back(candidate);
             }
             if trace {
                 eprintln!(
@@ -265,17 +276,18 @@ impl LuaFilterTranslation {
             }
             if let Some(error) = step.error {
                 if !self.error_logged {
-                    eprintln!("lua filter {} error: {}", self.module, error);
+                    eprintln!("LuaTranslation::Next error(2): {error}");
                     self.error_logged = true;
                 }
-                // 出错时保留上游剩余候选，不能把候选清空。
-                let (rest, _) = self.pull_source(usize::MAX);
-                self.buffer.extend(rest);
                 self.finished = true;
                 break;
             }
             if step.done {
                 self.finished = true;
+                break;
+            }
+            if out == 0 && !step.needs_input && inputs == 0 {
+                // 没有进展且不等待上游时避免空转。
                 break;
             }
         }
@@ -320,6 +332,7 @@ impl Drop for LuaFilterTranslation {
     fn drop(&mut self) {
         if let Ok(runtime) = self.runtime.try_lock() {
             runtime.filter_release(self.id);
+            runtime.gc_tick();
         }
     }
 }
@@ -332,13 +345,26 @@ pub(crate) fn fifo_from(candidates: Vec<CandidatePtr>) -> FifoTranslation {
     result
 }
 
+impl Drop for LuaFilter {
+    fn drop(&mut self) {
+        if let Ok(runtime) = self.runtime.lock()
+            && let Some(error) = runtime.fini_component_keyed(&self.module, &self.env_key)
+        {
+            eprintln!(
+                "LuaFilter::~LuaFilter of {} error(2): {error}",
+                self.module.trim_start_matches('*')
+            );
+        }
+    }
+}
+
 impl Filter for LuaFilter {
     fn apply(
         &mut self,
         translation: Box<dyn Translation>,
         _candidates: &mut Vec<CandidatePtr>,
     ) -> Box<dyn Translation> {
-        self.apply_with_input(translation, "")
+        self.apply_lazy_with_segments(translation, "", &[])
     }
 
     fn apply_with_input(
@@ -383,6 +409,7 @@ impl Filter for LuaFilter {
                         })
                         .collect()
                 });
+            runtime.sync_context(context);
             runtime.set_engine_segments(&segments);
             runtime.update_context(input);
         }
@@ -400,7 +427,11 @@ impl Filter for LuaFilter {
                 .lock()
                 .map(|runtime| {
                     runtime
-                        .tags_match(&self.module, std::slice::from_ref(&entry))
+                        .tags_match_engine_segments_keyed(
+                            &self.module,
+                            &self.env_key,
+                            std::slice::from_ref(segment),
+                        )
                         .unwrap_or(false)
                 })
                 .unwrap_or(false)

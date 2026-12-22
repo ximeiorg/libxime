@@ -10,13 +10,13 @@
 //! - `reorder/zyx/`、`reorder/zyx/dedup`
 //!
 //! 与参考实现的差异：
-//! - 使用 Rust `regex` 代替 Boost.Regex；`\l`/`\u` 会被翻译为 `[a-z]`/`[A-Z]`。
-//!   若 schema 使用了 lookaround / 反向引用，需要后续切到 `fancy-regex`（TODO S-06）。
+//! - 使用 `fancy-regex` 匹配；`\l`/`\u` 会被翻译为 `[a-z]`/`[A-Z]`，
+//!   支持 lookaround / 反向引用（万象等方案正则依赖）。
 //! - 的异常路径改为 `Option`/`bool`，解析失败返回 `None`，运行期不 panic。
 
 use std::collections::HashMap;
 
-use regex::Regex;
+use fancy_regex::Regex;
 
 use crate::spelling::{Spelling, SpellingType};
 
@@ -200,9 +200,12 @@ impl Calculation for Transformation {
         if spelling.str.is_empty() {
             return false;
         }
-        let replaced = self
+        let Ok(replaced) = self
             .pattern
-            .replace_all(&spelling.str, self.replacement.as_str());
+            .try_replacen(&spelling.str, 0, self.replacement.as_str())
+        else {
+            return false;
+        };
         if replaced.as_ref() == spelling.str.as_str() {
             return false;
         }
@@ -238,7 +241,7 @@ impl Calculation for Erasion {
         if spelling.str.is_empty() {
             return false;
         }
-        if !self.pattern.is_match(&spelling.str) {
+        if !matches!(self.pattern.is_match(&spelling.str), Ok(true)) {
             return false;
         }
         spelling.str.clear();

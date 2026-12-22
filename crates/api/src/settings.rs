@@ -160,11 +160,7 @@ impl XimeApi {
             // 段后由引擎收尾重组。
             session.engine.context_mut().set_option(name, value);
             session.engine.sync_composition();
-            for runtime in &session.lua_runtimes {
-                if let Ok(runtime) = runtime.lock() {
-                    runtime.fire_option(name);
-                }
-            }
+            session.drain_lua_writes();
             if name == "prediction" {
                 session.refresh_prediction();
             }
@@ -186,7 +182,7 @@ impl XimeApi {
             return false;
         };
         session.engine.context_mut().set_property(name, value);
-        session.run_lua_property(name);
+        session.drain_lua_writes();
         true
     }
 

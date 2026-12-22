@@ -64,6 +64,7 @@ impl XimeApi {
             list
         });
         self.session(session_id).is_some_and(|session| {
+            session.disconnect_lua_notifiers();
             session.engine.context_mut().clear_unhandled_key_notifier();
             session.switch_schema(schema_id);
             session.schema_list = schema_list.clone();
@@ -298,6 +299,7 @@ impl XimeApi {
                     runtime.fini_all_components();
                 }
             }
+            session.disconnect_lua_notifiers();
             session.lua_filters.clear();
             session.lua_runtimes.clear();
             session.syllable_spans.clear();
@@ -319,6 +321,9 @@ impl XimeApi {
                     std::sync::Mutex<plugin_lua::LuaRuntime>,
                 >| {
                     if let Ok(lua) = lua.lock() {
+                        // 组件 init 期间对 ctx 属性/选项的写入要在切换完成后
+                        // 回写到真实 Context（user_predict 依赖 session 属性）。
+                        lua.mark_attached();
                         lua.set_rime_api_identity(
                             &identity.distribution_name,
                             &identity.distribution_code_name,
@@ -739,13 +744,20 @@ impl XimeApi {
                         .to_string();
                     let runtime = ensure_runtime();
                     configure_runtime(&runtime);
+                    let env_key = format!("segmentor:{name}");
+                    if let Ok(runtime) = runtime.lock() {
+                        runtime.init_component_keyed(&module, &env_key);
+                    }
                     let factory_runtime = runtime.clone();
+                    let factory_module = module.clone();
+                    let factory_key = env_key.clone();
                     session.engine.register_segmentor(
                         name,
                         std::sync::Arc::new(move || {
-                            Box::new(plugin_lua::LuaSegmentor::new(
+                            Box::new(plugin_lua::LuaSegmentor::bound(
                                 factory_runtime.clone(),
-                                module.clone(),
+                                factory_module.clone(),
+                                factory_key.clone(),
                             ))
                         }),
                     );
@@ -775,18 +787,21 @@ impl XimeApi {
                         let module = module.to_string();
                         let runtime = ensure_runtime();
                         configure_runtime(&runtime);
+                        let env_key = format!("processor:{name}");
                         if let Ok(runtime) = runtime.lock() {
-                            runtime.init_component(&module);
+                            runtime.init_component_keyed(&module, &env_key);
                         }
                         let factory_runtime = runtime.clone();
                         let factory_module = module.clone();
+                        let factory_key = env_key.clone();
                         session.engine.register_processor(
                             name,
                             std::sync::Arc::new(move || {
                                 Box::new(LuaPipelineProcessor {
-                                    processor: plugin_lua::LuaProcessor::initialized(
+                                    processor: plugin_lua::LuaProcessor::bound(
                                         factory_runtime.clone(),
                                         factory_module.clone(),
+                                        factory_key.clone(),
                                     ),
                                 })
                             }),
@@ -1036,10 +1051,28 @@ impl XimeApi {
                         })
                         .unwrap_or_default();
                     let module = module.to_string();
-                    session.lua_filters.push(
-                        plugin_lua::LuaFilter::new(runtime.clone(), module.clone())
+                    let env_key = format!("filter:{name}");
+                    if let Ok(runtime) = runtime.lock() {
+                        runtime.init_component_keyed(&module, &env_key);
+                    }
+                    let has_engine_translators = session
+                        .engine
+                        .schema()
+                        .config()
+                        .get_list("engine/translators")
+                        .is_some_and(|list| !list.is_empty());
+                    if !has_engine_translators {
+                        // 无 engine/translators 的简化方案才走 Session 影子过滤链；
+                        // 否则只保留引擎组件实例，避免同一模块 init 两次。
+                        session.lua_filters.push(
+                            plugin_lua::LuaFilter::bound(
+                                runtime.clone(),
+                                module.clone(),
+                                env_key.clone(),
+                            )
                             .with_tags(tags.clone()),
-                    );
+                        );
+                    }
                     // 引擎级 lua_filter：段菜单链懒包装（tags/tags_match
                     // 门控走 `applies_to_segment`）。
                     let filter_name = name.clone();
@@ -1047,8 +1080,12 @@ impl XimeApi {
                         filter_name,
                         std::sync::Arc::new(move || {
                             Box::new(
-                                plugin_lua::LuaFilter::new(runtime.clone(), module.clone())
-                                    .with_tags(tags.clone()),
+                                plugin_lua::LuaFilter::bound(
+                                    runtime.clone(),
+                                    module.clone(),
+                                    env_key.clone(),
+                                )
+                                .with_tags(tags.clone()),
                             ) as Box<dyn engine::filter::Filter>
                         }),
                     );
@@ -1080,14 +1117,20 @@ impl XimeApi {
                     for (name, module) in lua_modules {
                         let runtime = ensure_runtime();
                         configure_runtime(&runtime);
+                        let env_key = format!("translator:{name}");
+                        if let Ok(runtime) = runtime.lock() {
+                            runtime.init_component_keyed(&module, &env_key);
+                        }
+                        let factory_key = env_key.clone();
                         // W1.7：`lua_translator@*module` 挂进引擎组件链（按
                         // prescription 全名注册），不再由 Session 手工翻译。
                         session.engine.register_translator(
                             name.to_string(),
                             std::sync::Arc::new(move || {
-                                Box::new(plugin_lua::LuaTranslator::new(
+                                Box::new(plugin_lua::LuaTranslator::bound(
                                     runtime.clone(),
                                     module.clone(),
+                                    factory_key.clone(),
                                 )) as Box<dyn engine::translator::Translator>
                             }),
                         );
@@ -1318,17 +1361,7 @@ impl XimeApi {
                     None => session.attach_user_dict(user_dict),
                 }
             }
-            let runtimes = session.lua_runtimes.clone();
-            for runtime in runtimes {
-                session
-                    .engine
-                    .context_mut()
-                    .connect_unhandled_key(move |_ctx, key| {
-                        if let Ok(runtime) = runtime.lock() {
-                            runtime.notify_unhandled_key(key.keycode(), key.modifier());
-                        }
-                    });
-            }
+            session.attach_lua_notifiers();
             if let Some(dir) = &data_dir {
                 session.bind_switcher_data_dir(dir);
             }
@@ -1345,6 +1378,7 @@ impl XimeApi {
                 .user_config
                 .set_int(&format!("var/schema_access_time/{schema_id}"), now);
             session.user_config.save();
+            session.drain_lua_writes();
             true
         })
     }

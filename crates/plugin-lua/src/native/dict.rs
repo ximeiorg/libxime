@@ -36,7 +36,8 @@ fn str_value(vm: &mut Vm, text: &str) -> Value {
 }
 
 /// 词条 wire（与 `convert::push_entry_tokens` 同序）：text/comment/preedit/
-/// weight/commit_count/custom_code/remaining_code_length/code ids。
+/// weight/quality_len/commit_count/custom_code/remaining_code_length/
+/// matching_code_size/code ids。
 pub(crate) fn encode_entries(entries: &[dict::user_dictionary::DictEntry]) -> String {
     let mut out = String::new();
     for entry in entries {
@@ -44,9 +45,11 @@ pub(crate) fn encode_entries(entries: &[dict::user_dictionary::DictEntry]) -> St
         push_token(&mut out, &entry.comment);
         push_token(&mut out, &entry.preedit);
         push_token(&mut out, &format_f64(entry.weight));
+        push_token(&mut out, &format_f64(entry.quality_len));
         push_token(&mut out, &entry.commit_count.to_string());
         push_token(&mut out, &entry.custom_code);
         push_token(&mut out, &entry.remaining_code_length.to_string());
+        push_token(&mut out, &entry.matching_code_size.to_string());
         let code = entry
             .code
             .iter()

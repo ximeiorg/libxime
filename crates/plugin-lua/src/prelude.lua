@@ -166,8 +166,10 @@ local function __xime_new_entry()
   return setmetatable({
     _class = "DictEntry",
     _text = "", _comment = "", _preedit = "",
-    _weight = 0.0, _commit_count = 0, _custom_code = "",
-    _remaining_code_length = 0, _code = __xime_new_code({}),
+    _weight = 0.0, _quality_len = 0.0,
+    _commit_count = 0, _custom_code = "",
+    _remaining_code_length = 0, _matching_code_size = 0,
+    _code = __xime_new_code({}),
   }, entry_mt)
 end
 
@@ -177,9 +179,11 @@ local function __xime_copy_entry(entry)
   rawset(out, "_comment", rawget(entry, "_comment") or "")
   rawset(out, "_preedit", rawget(entry, "_preedit") or "")
   rawset(out, "_weight", rawget(entry, "_weight") or 0.0)
+  rawset(out, "_quality_len", rawget(entry, "_quality_len") or 0.0)
   rawset(out, "_commit_count", rawget(entry, "_commit_count") or 0)
   rawset(out, "_custom_code", rawget(entry, "_custom_code") or "")
   rawset(out, "_remaining_code_length", rawget(entry, "_remaining_code_length") or 0)
+  rawset(out, "_matching_code_size", rawget(entry, "_matching_code_size") or 0)
   rawset(out, "_code", __xime_copy_code(rawget(entry, "_code")))
   return out
 end
@@ -702,11 +706,19 @@ local function __xime_decode_entry_at(tokens, index)
   rawset(entry, "_comment", tokens[index + 1] or "")
   rawset(entry, "_preedit", tokens[index + 2] or "")
   rawset(entry, "_weight", __xime_to_float(tokens[index + 3]))
-  rawset(entry, "_commit_count", math.floor(tonumber(tokens[index + 4]) or 0))
-  rawset(entry, "_custom_code", tokens[index + 5] or "")
-  rawset(entry, "_remaining_code_length", math.floor(tonumber(tokens[index + 6]) or 0))
-  rawset(entry, "_code", __xime_new_code(__xime_csv_numbers(tokens[index + 7])))
-  return entry, index + 8
+  rawset(entry, "_quality_len", __xime_to_float(tokens[index + 4]))
+  rawset(entry, "_commit_count", math.floor(tonumber(tokens[index + 5]) or 0))
+  rawset(entry, "_custom_code", tokens[index + 6] or "")
+  rawset(entry, "_remaining_code_length", math.floor(tonumber(tokens[index + 7]) or 0))
+  rawset(entry, "_matching_code_size", math.floor(tonumber(tokens[index + 8]) or 0))
+  rawset(entry, "_code", __xime_new_code(__xime_csv_numbers(tokens[index + 9])))
+  return entry, index + 10
+end
+
+local function __xime_decode_optional_code(tokens, index, state)
+  rawset(state, "_has_code", (tokens[index] or "0") == "1")
+  rawset(state, "_code_string", tokens[index + 1] or "")
+  return index + 2
 end
 
 local function __xime_decode_candidate_at(tokens, index)
@@ -741,8 +753,8 @@ local function __xime_decode_candidate_at(tokens, index)
         components[i] = component
       end
       state._components = components
-      return __xime_canonical_view(state, "cand"), index
     end
+    index = __xime_decode_optional_code(tokens, index, state)
     return __xime_canonical_view(state, "cand"), index
   elseif class == "Shadow" then
     state._text = tokens[index] or ""
@@ -769,7 +781,8 @@ local function __xime_decode_candidate_at(tokens, index)
   state._text = tokens[index] or ""
   state._comment = tokens[index + 1] or ""
   state._preedit = preedit
-  return __xime_canonical_view(state, "cand"), index + 2
+  index = __xime_decode_optional_code(tokens, index + 2, state)
+  return __xime_canonical_view(state, "cand"), index
 end
 
 function __xime_decode_candidate_blob(blob)
@@ -796,6 +809,9 @@ local function __xime_translation_advance_coro(self)
   end
   local ok, value = coroutine.resume(co)
   if not ok then
+    if log and log.error then
+      log.error("LuaTranslation::Next error(2): " .. tostring(value))
+    end
     state._exhausted = true
     state._current = nil
     return false
@@ -807,6 +823,9 @@ local function __xime_translation_advance_coro(self)
   end
   if type(value) ~= "table" or __xime_state_of(value) == nil then
     -- C++ `resume<an<Candidate>>` 对非 Candidate 值失败 → 视为耗尽。
+    if log and log.error then
+      log.error("LuaTranslation::Next error(2): bad yield (candidate expected)")
+    end
     state._exhausted = true
     state._current = nil
     return false
@@ -991,17 +1010,117 @@ function __xime_quote(s)
   return "\"" .. s .. "\""
 end
 
+local function __xime_wire_number(value)
+  value = tonumber(value) or 0
+  if value ~= value then return "nan" end
+  if value == math.huge then return "inf" end
+  if value == -math.huge then return "-inf" end
+  return string.format("%.17g", value)
+end
+
+local function __xime_encode_push(parts, value)
+  value = tostring(value or "")
+  parts[#parts + 1] = tostring(#value) .. ":" .. value
+end
+
+local function __xime_encode_code_csv(entry)
+  local code = rawget(entry, "_code")
+  local items = code and rawget(code, "_items") or {}
+  local out = {}
+  for index, value in ipairs(items) do
+    out[index] = tostring(math.floor(tonumber(value) or 0))
+  end
+  return table.concat(out, ",")
+end
+
+local function __xime_encode_entry(parts, entry)
+  __xime_encode_push(parts, rawget(entry, "_text") or "")
+  __xime_encode_push(parts, rawget(entry, "_comment") or "")
+  __xime_encode_push(parts, rawget(entry, "_preedit") or "")
+  __xime_encode_push(parts, __xime_wire_number(rawget(entry, "_weight")))
+  __xime_encode_push(parts, __xime_wire_number(rawget(entry, "_quality_len")))
+  __xime_encode_push(parts, math.floor(tonumber(rawget(entry, "_commit_count")) or 0))
+  __xime_encode_push(parts, rawget(entry, "_custom_code") or "")
+  __xime_encode_push(parts, math.floor(tonumber(rawget(entry, "_remaining_code_length")) or 0))
+  __xime_encode_push(parts, math.floor(tonumber(rawget(entry, "_matching_code_size")) or 0))
+  __xime_encode_push(parts, __xime_encode_code_csv(entry))
+end
+
+local function __xime_encode_spans(parts, spans)
+  local out = {}
+  for index, value in ipairs(spans or {}) do
+    out[index] = tostring(math.floor(tonumber(value) or 0))
+  end
+  __xime_encode_push(parts, table.concat(out, ","))
+end
+
+local function __xime_encode_csv(parts, values)
+  local out = {}
+  for index, value in ipairs(values or {}) do
+    out[index] = tostring(math.floor(tonumber(value) or 0))
+  end
+  __xime_encode_push(parts, table.concat(out, ","))
+end
+
+local function __xime_encode_optional_code(parts, state)
+  __xime_encode_push(parts, rawget(state, "_has_code") and "1" or "0")
+  __xime_encode_push(parts, rawget(state, "_code_string") or "")
+end
+
+local function __xime_encode_candidate_state(parts, state)
+  local class = state._class
+  local text = __xime_text_of_state(state)
+  local preedit = __xime_preedit_of_state(state)
+  __xime_encode_push(parts, class)
+  __xime_encode_push(parts, state._type or "")
+  __xime_encode_push(parts, math.floor(tonumber(state._cstart) or 0))
+  __xime_encode_push(parts, math.floor(tonumber(state._cend) or 0))
+  __xime_encode_push(parts, __xime_wire_number(state._quality))
+  __xime_encode_push(parts, preedit)
+  if class == "Sentence" or class == "Phrase" then
+    __xime_encode_entry(parts, state._entry)
+    __xime_encode_spans(parts, state._spans)
+    if class == "Sentence" then
+      __xime_encode_csv(parts, state._word_lengths)
+      local components = state._components or {}
+      __xime_encode_push(parts, #components)
+      for _, component in ipairs(components) do
+        __xime_encode_entry(parts, component)
+      end
+    end
+    __xime_encode_optional_code(parts, state)
+  elseif class == "Shadow" then
+    __xime_encode_push(parts, state._text or "")
+    __xime_encode_push(parts, state._comment or "")
+    __xime_encode_push(parts, state._inherit == false and "0" or "1")
+    __xime_encode_candidate_state(parts, state._shadow_item)
+  elseif class == "Uniquified" then
+    __xime_encode_push(parts, state._text or "")
+    __xime_encode_push(parts, state._comment or "")
+    local items = state._items or {}
+    __xime_encode_push(parts, #items)
+    for _, item in ipairs(items) do
+      __xime_encode_candidate_state(parts, item)
+    end
+  else
+    __xime_encode_push(parts, state._text or text)
+    __xime_encode_push(parts, state._comment or "")
+    __xime_encode_optional_code(parts, state)
+  end
+end
+
+function __xime_encode_candidate_wire(candidate)
+  local state = __xime_candidate_state(candidate)
+  local parts = {}
+  __xime_encode_candidate_state(parts, state)
+  return table.concat(parts)
+end
+
 function __xime_encode(out)
   local parts = {}
-  for _, c in ipairs(out) do
-    local text = tostring(c.text or "")
-    local comment = tostring(c.comment or "")
-    local kind = tostring(c.type or "Simple")
-    local start = math.floor(tonumber(c.start) or 0)
-    local end_ = math.floor(tonumber(c._end) or 0)
-    local quality = tonumber(c.quality) or 0
-    parts[#parts + 1] = string.format("%d:%s%d:%s%d:%s:%d:%d:%s;",
-      #text, text, #comment, comment, #kind, kind, start, end_, tostring(quality))
+  for _, candidate in ipairs(out or {}) do
+    local state = __xime_candidate_state(candidate)
+    __xime_encode_candidate_state(parts, state)
   end
   return table.concat(parts)
 end
@@ -1621,7 +1740,9 @@ end
 
 -- 非 C++ 扩展：旧影子给 ctx.menu / segment.menu 提供的方法。
 function menu_methods:get_selected_candidate()
-  return self:get_candidate_at(__xime_selected_index or 0)
+  local selected = rawget(self, "_selected_index")
+  if selected == nil then selected = __xime_selected_index or 0 end
+  return self:get_candidate_at(selected)
 end
 
 local function __xime_make_menu()
@@ -1644,6 +1765,25 @@ local function __xime_context_candidate_list()
     out[index] = Candidate(kind, 0, #tostring(text), tostring(text), "")
   end
   return out
+end
+
+local function __xime_make_static_menu(blobs, texts, types, selected)
+  local menu = __xime_new_menu()
+  local candidates = {}
+  if type(blobs) == "table" and #blobs > 0 then
+    for index, blob in ipairs(blobs) do
+      candidates[index] = __xime_decode_candidate_blob(blob)
+    end
+  else
+    for index, text in ipairs(texts or {}) do
+      local kind = (types and types[index]) or "context"
+      candidates[index] = Candidate(kind, 0, #tostring(text), tostring(text), "")
+    end
+  end
+  rawset(menu, "_candidates", candidates)
+  rawset(menu, "_exhausted", true)
+  rawset(menu, "_selected_index", math.floor(tonumber(selected) or 0))
+  return menu
 end
 
 local function __xime_make_context_menu()
@@ -1723,35 +1863,369 @@ function Schema(schema_id)
   local cfg_id = __xime_schema_source(__xime_memory_id or 0, id)
   return __xime_schema_object(id, cfg_id)
 end
-function Switcher(engine)
-  return {
-    engine = engine,
-    switch_schema = function(self, schema_id) self.schema_id = schema_id end,
-    get_schema = function(self) return Schema(self.schema_id) end,
-    get_schema_list = function() return {} end,
-  }
-end
-function Component.Translator(engine, namespace, name)
-  local t = { namespace = namespace, name = name }
-  function t:query(code, seg)
-    local encoded = __xime_named_dict_entries(__xime_memory_id or 0,
-      tostring(namespace or ""), tostring(code or ""), false, 100)
-    if not encoded then
-      encoded = __xime_dict_entries(__xime_memory_id or 0, tostring(code or ""), false, 100)
-    end
-    local entries = __xime_decode_entries(encoded or "")
-    if #entries == 0 then return nil end
-    local start = seg and (seg.start or 0) or 0
-    local end_ = seg and (seg._end or #code) or #code
-    local cands = {}
-    for _, entry in ipairs(entries) do
-      cands[#cands + 1] = Candidate("table", start, end_, entry.text, "")
-    end
-    return __xime_translation(cands)
+local function __xime_component_ticket(engine, arg2, arg3, arg4)
+  local schema, namespace, klass
+  if arg4 ~= nil then
+    schema, namespace, klass = arg2, arg3, arg4
+  elseif arg3 ~= nil then
+    schema, namespace, klass = engine and engine.schema or nil, arg2, arg3
+  else
+    return nil
   end
-  return t
+  if type(namespace) ~= "string" or type(klass) ~= "string" then return nil end
+  local alias = nil
+  local at = string.find(klass, "@", 1, true)
+  if at ~= nil then
+    alias = string.sub(klass, at + 1)
+    klass = string.sub(klass, 1, at - 1)
+  end
+  if alias ~= nil and alias ~= "" then namespace = alias end
+  return schema, namespace, klass
 end
-Component.Translator = Component.Translator
+
+local function __xime_component_config(engine, schema)
+  if type(schema) == "table" and type(schema.config) == "table" then
+    return schema.config
+  end
+  if type(engine) == "table" and type(engine.schema) == "table"
+    and type(engine.schema.config) == "table" then
+    return engine.schema.config
+  end
+  return nil
+end
+
+local function __xime_component_config_string(config, path)
+  if config == nil or type(config.get_string) ~= "function" then return nil end
+  local ok, value = pcall(config.get_string, config, path)
+  if not ok or value == nil then return nil end
+  local text = tostring(value)
+  if text == "" then return nil end
+  return text
+end
+
+local function __xime_component_module_log(kind, klass)
+  if log and log.error then
+    log.error("error creating " .. tostring(kind) .. ": '" .. tostring(klass) .. "'")
+  end
+end
+
+local processor_component_names = {
+  ascii_composer = true, recognizer = true, key_binder = true, speller = true,
+  punctuator = true, selector = true, navigator = true, express_editor = true,
+  fluid_editor = true, chord_composer = true, predictor = true,
+  t9_processor = true, lua_processor = true, shape_processor = true,
+}
+local segmentor_component_names = {
+  ascii_segmentor = true, matcher = true, abc_segmentor = true,
+  punct_segmentor = true, fallback_segmentor = true, affix_segmentor = true,
+  t9_segmentor = true, lua_segmentor = true,
+}
+local filter_component_names = {
+  simplifier = true, single_char_filter = true, uniquifier = true,
+  reverse_lookup_filter = true, charset_filter = true, lua_filter = true,
+  shape_filter = true, t9_filter = true,
+}
+local translator_component_names = {
+  script_translator = true, table_translator = true, history_translator = true,
+  reverse_lookup_translator = true, punct_translator = true, echo_translator = true,
+  switch_translator = true, lua_translator = true, predict_translator = true,
+  table_translator = true,
+}
+
+local translator_mt = {}
+local translator_methods = {}
+translator_mt.__index = function(self, key)
+  if key == "namespace" or key == "name_space" then return rawget(self, "_namespace") end
+  if key == "lang_name" then return rawget(self, "_dict_name") or "" end
+  if key == "memorize_callback" then return rawget(self, "_memorize_callback") end
+  if key == "translator" then return self end
+  if key == "dict" or key == "user_dict" then
+    local memory = rawget(self, "_memory")
+    if memory == nil then
+      memory = Memory(rawget(self, "_engine"), rawget(self, "_schema"), rawget(self, "_namespace"))
+      rawset(self, "_memory", memory)
+    end
+    if key == "dict" then return rawget(memory, "_dict") end
+    return rawget(memory, "_user_dict")
+  end
+  if key == "preedit_formatter" or key == "comment_formatter" then
+    local props = rawget(self, "_props")
+    if props[key] == nil then props[key] = Projection() end
+    return props[key]
+  end
+  local method = translator_methods[key]
+  if method ~= nil then return method end
+  local props = rawget(self, "_props")
+  if props[key] ~= nil then return props[key] end
+  local defaults = rawget(self, "_defaults")
+  return defaults[key]
+end
+translator_mt.__newindex = function(self, key, value)
+  if key == "memorize_callback" then
+    rawset(self, "_memorize_callback", value)
+    return
+  end
+  rawget(self, "_props")[key] = value
+end
+
+function translator_methods:lookup_entries(code, predictive, limit)
+  local id = __xime_memory_id or 0
+  local encoded = nil
+  local dict_name = rawget(self, "_dict_name")
+  if dict_name ~= nil and dict_name ~= "" then
+    encoded = __xime_named_dict_entries(id, dict_name, code, predictive and true or false, limit or 100)
+  end
+  if encoded == nil and (rawget(self, "_namespace") or "") ~= "" then
+    encoded = __xime_named_dict_entries(id, rawget(self, "_namespace"), code, predictive and true or false, limit or 100)
+  end
+  if encoded == nil then
+    encoded = __xime_dict_entries(id, code, predictive and true or false, limit or 100)
+  end
+  return __xime_decode_entries(encoded or "")
+end
+
+function translator_methods:query(code, seg)
+  local text = tostring(code or "")
+  local entries = self:lookup_entries(text, false, 100)
+  if #entries == 0 then return nil end
+  local start = seg and (seg.start or 0) or 0
+  local end_ = seg and (seg._end or #text) or #text
+  local kind = rawget(self, "_candidate_type") or "phrase"
+  local cands = {}
+  for _, entry in ipairs(entries) do
+    local cand = Candidate(kind, start, end_, entry.text, entry.comment or "")
+    cand.preedit = entry.preedit or ""
+    cands[#cands + 1] = cand
+  end
+  return __xime_translation(cands)
+end
+
+function translator_methods:start_session() return true end
+function translator_methods:finish_session() return true end
+function translator_methods:discard_session() return true end
+function translator_methods:disconnect()
+  rawset(self, "_memory", nil)
+  return true
+end
+function translator_methods:reload_user_dict_disabling_patterns() return true end
+function translator_methods:set_memorize_callback(callback)
+  if callback == nil then
+    rawset(self, "_memorize_callback", nil)
+    return true
+  end
+  if type(callback) ~= "function" then
+    if log and log.warning then log.warning("set_memorize_callback expects a function") end
+    return false
+  end
+  rawset(self, "_memorize_callback", callback)
+  return true
+end
+function translator_methods:update_entry(entry, commits, prefix)
+  if type(entry) ~= "table" then return false end
+  local text = entry.text or rawget(entry, "_text") or ""
+  local custom_code = entry.custom_code or rawget(entry, "_custom_code") or ""
+  local code = rawget(entry, "__state") or entry
+  local code_csv = ""
+  local ok, encoded = pcall(__xime_code_csv, code._code or entry.code)
+  if ok and encoded then code_csv = encoded end
+  return __xime_user_update(__xime_memory_id or 0, tostring(text),
+    tostring(custom_code), code_csv, tonumber(commits) or 0, tostring(prefix or "")) == true
+end
+function translator_methods:memorize(commit)
+  local callback = rawget(self, "_memorize_callback")
+  if callback ~= nil then
+    local ok, result = pcall(callback, self, commit)
+    if not ok then
+      if log and log.error then
+        log.error("Lua translator of " .. tostring(rawget(self, "_namespace")) .. ": memorize_callback error: " .. tostring(result))
+      end
+      return false
+    end
+    return result ~= false
+  end
+  return true
+end
+
+local function __xime_make_translator(engine, schema, namespace, klass)
+  local base = klass
+  local defaults = {
+    max_homophones = 1, spelling_hints = 0, always_show_comments = false,
+    enable_correction = false, max_phrase_length = 0, max_homographs = 1,
+    enable_charset_filter = false, enable_encoder = false, enable_sentence = false,
+    sentence_over_completion = false, encode_commit_history = false,
+    delimiters = "'", tag = "abc", enable_completion = true,
+    contextual_suggestions = false, strict_spelling = false, initial_quality = 0.0,
+  }
+  local config = __xime_component_config(engine, schema)
+  local dict_name = __xime_component_config_string(config, namespace .. "/dictionary")
+  if dict_name == nil and namespace == "translator" then
+    dict_name = __xime_component_config_string(config, "translator/dictionary")
+  end
+  if dict_name == nil then dict_name = namespace end
+  local candidate_type = base == "table_translator" and "table" or "phrase"
+  return setmetatable({
+    _engine = engine, _schema = schema, _namespace = namespace, _klass = base,
+    _dict_name = dict_name, _candidate_type = candidate_type,
+    _props = {}, _defaults = defaults, _memorize_callback = nil,
+  }, translator_mt)
+end
+
+function Component.Translator(engine, arg2, arg3, arg4)
+  local schema, namespace, klass = __xime_component_ticket(engine, arg2, arg3, arg4)
+  if namespace == nil or klass == nil then return nil end
+  return __xime_make_translator(engine, schema, namespace, klass)
+end
+Component.ScriptTranslator = Component.Translator
+Component.TableTranslator = Component.Translator
+
+local processor_mt = {}
+local processor_methods = {}
+processor_mt.__index = function(self, key)
+  if key == "name_space" or key == "namespace" then return rawget(self, "_namespace") end
+  return processor_methods[key]
+end
+processor_mt.__newindex = function() end
+function processor_methods:process_key_event(key)
+  local engine = rawget(self, "_engine")
+  local ctx = engine and engine.context or nil
+  if ctx == nil or key == nil then return 2 end
+  local kc = tonumber(key.keycode) or 0
+  local klass = rawget(self, "_klass")
+  if klass == "speller" then
+    if key:release() or key:ctrl() or key:alt() or key:super() then return 2 end
+    if kc >= 0x20 and kc < 0x7f then
+      ctx:push_input(string.char(kc))
+      return 1
+    end
+    return 2
+  elseif klass == "selector" then
+    if key:release() or key:ctrl() or key:alt() or key:super() then return 2 end
+    local index = nil
+    if kc >= 0x31 and kc <= 0x39 then index = kc - 0x31
+    elseif kc == 0x30 then index = 9 end
+    if index == nil then return 2 end
+    if ctx:select(index) then return 1 end
+    return 2
+  elseif klass == "express_editor" or klass == "fluid_editor" then
+    if key:release() then return 2 end
+    if kc == 0x20 then
+      if ctx:has_menu() and ctx:confirm_current_selection() then return 1 end
+      if ctx:commit() then return 1 end
+      return 2
+    elseif kc == 0xff0d or kc == 0xff8d then
+      if ctx:commit() then return 1 end
+      return 2
+    elseif kc == 0xff08 then
+      if ctx:pop_input(1) then return 1 end
+      return 2
+    end
+    return 2
+  end
+  return 2
+end
+function Component.Processor(engine, arg2, arg3, arg4)
+  local schema, namespace, klass = __xime_component_ticket(engine, arg2, arg3, arg4)
+  if namespace == nil or klass == nil then return nil end
+  if not processor_component_names[klass] then
+    __xime_component_module_log("Processor", klass)
+    return nil
+  end
+  return setmetatable({
+    _engine = engine, _schema = schema, _namespace = namespace, _klass = klass,
+  }, processor_mt)
+end
+
+local segmentor_mt = {}
+local segmentor_methods = {}
+segmentor_mt.__index = function(self, key)
+  if key == "name_space" or key == "namespace" then return rawget(self, "_namespace") end
+  return segmentor_methods[key]
+end
+segmentor_mt.__newindex = function() end
+function segmentor_methods:proceed(segmentation)
+  if segmentation == nil then return false end
+  return true
+end
+function Component.Segmentor(engine, arg2, arg3, arg4)
+  local schema, namespace, klass = __xime_component_ticket(engine, arg2, arg3, arg4)
+  if namespace == nil or klass == nil then return nil end
+  if not segmentor_component_names[klass] then
+    __xime_component_module_log("Segmentor", klass)
+    return nil
+  end
+  return setmetatable({
+    _engine = engine, _schema = schema, _namespace = namespace, _klass = klass,
+  }, segmentor_mt)
+end
+
+local filter_mt = {}
+local filter_methods = {}
+filter_mt.__index = function(self, key)
+  if key == "name_space" or key == "namespace" then return rawget(self, "_namespace") end
+  return filter_methods[key]
+end
+filter_mt.__newindex = function() end
+function filter_methods:applies_to_segment(segment)
+  if segment == nil then return false end
+  return true
+end
+function filter_methods:apply(input, candidates)
+  if input == nil then return nil end
+  local klass = rawget(self, "_klass")
+  if klass == "single_char_filter" then
+    local leading, trailing = {}, {}
+    for cand in input:iter() do
+      if utf8.len(cand.text) == 1 then
+        leading[#leading + 1] = cand
+      else
+        trailing[#trailing + 1] = cand
+      end
+    end
+    local out = {}
+    for _, cand in ipairs(leading) do out[#out + 1] = cand end
+    for _, cand in ipairs(trailing) do out[#out + 1] = cand end
+    return __xime_translation(out)
+  elseif klass == "uniquifier" then
+    local out, seen = {}, {}
+    for cand in input:iter() do
+      if not seen[cand.text] then
+        seen[cand.text] = true
+        out[#out + 1] = cand
+      end
+    end
+    return __xime_translation(out)
+  end
+  return input
+end
+function Component.Filter(engine, arg2, arg3, arg4)
+  local schema, namespace, klass = __xime_component_ticket(engine, arg2, arg3, arg4)
+  if namespace == nil or klass == nil then return nil end
+  if not filter_component_names[klass] then
+    __xime_component_module_log("Filter", klass)
+    return nil
+  end
+  return setmetatable({
+    _engine = engine, _schema = schema, _namespace = namespace, _klass = klass,
+  }, filter_mt)
+end
+
+function Switcher(engine)
+  local config = Config()
+  local switcher = {
+    engine = engine, attached_engine = engine, user_config = config,
+    active = false, schema_id = engine and engine.schema and engine.schema.schema_id or nil,
+  }
+  function switcher:is_auto_save() return true end
+  function switcher:process_key() return false end
+  function switcher:select_next_schema() end
+  function switcher:refresh_menu() end
+  function switcher:activate() self.active = true end
+  function switcher:deactivate() self.active = false end
+  function switcher:switch_schema(schema_id) self.schema_id = schema_id end
+  function switcher:get_schema() return Schema(self.schema_id) end
+  function switcher:get_schema_list() return {} end
+  return switcher
+end
 
 function __xime_decode_entries(encoded)
   local tokens = __xime_wire_tokens(tostring(encoded or ""))
@@ -2320,7 +2794,12 @@ function commit_notifier_mt:connect(callback)
 end
 function commit_notifier_mt:call(text)
   for _, entry in ipairs(self._callbacks) do
-    if entry.connected then pcall(entry.callback, { text = text }) end
+    if entry.connected then
+      local ok, err = pcall(entry.callback, { text = text })
+      if not ok and log and log.error then
+        log.error("Context::Notifier error(2): " .. tostring(err))
+      end
+    end
   end
 end
 function __xime_fire_commit(text)
@@ -2388,6 +2867,7 @@ local SEGMENT_STATUS_RANK = { kVoid = 0, kGuess = 1, kSelected = 2, kConfirmed =
 local segment_mt = {}
 function segment_mt.__index(self, key)
   if key == "start" then return rawget(self, "_start") end
+  if key == "prompt" then return rawget(self, "_prompt") or "" end
   if key == "tags" then return __xime_copy_set(rawget(self, "_tags")) end
   local method = segment_mt[key]
   if method ~= nil then return method end
@@ -2398,6 +2878,15 @@ function segment_mt.__newindex(self, key, value)
     rawset(self, "_start", value)
   elseif key == "tags" then
     rawset(self, "_tags", __xime_tag_set(value))
+  elseif key == "prompt" then
+    local text = tostring(value or "")
+    rawset(self, "_prompt", text)
+    if __xime_attached and rawget(self, "_attached_segment") then
+      local start = rawget(self, "_start") or 0
+      local end_ = rawget(self, "_end") or start
+      __xime_push_ctx_op("segment_prompt",
+        tostring(start) .. ":" .. tostring(end_), text)
+    end
   else
     rawset(self, key, value)
   end
@@ -2425,7 +2914,7 @@ function __xime_new_segment(start_pos, end_pos, status)
     status = status or "kVoid",
     _tags = Set(),
     selected_index = 0,
-    prompt = "",
+    _prompt = "",
   }, segment_mt)
 end
 
@@ -2541,6 +3030,9 @@ function segment_mt:spans()
       end
     end
   end
+  for _, vertex in ipairs(rawget(self, "_engine_spans") or {}) do
+    spans:add_vertex(vertex)
+  end
   spans:add_span(self._start or 0, self._end or 0)
   return spans
 end
@@ -2612,11 +3104,26 @@ function segmentation_mt:add_segment(segment, end_pos, tags)
     local created = __xime_new_segment(start, stop, "kVoid")
     created.tags = __xime_tag_set(tags)
     self.segments[#self.segments + 1] = created
+    if self._attached_composition and __xime_attached then
+      local names = {}
+      for key in pairs(rawget(created, "_tags") or {}) do names[#names + 1] = tostring(key) end
+      table.sort(names)
+      __xime_push_ctx_op("add_segment",
+        tostring(start) .. ":" .. tostring(stop), table.concat(names, ","))
+    end
     return true
   end
   if type(segment) ~= "table" then return false end
   local incoming = __xime_as_segment(segment)
   if (incoming._start or 0) ~= self:get_current_start_position() then return false end
+  if self._attached_composition and __xime_attached then
+    local names = {}
+    for key in pairs(rawget(incoming, "_tags") or {}) do names[#names + 1] = tostring(key) end
+    table.sort(names)
+    __xime_push_ctx_op("add_segment",
+      tostring(incoming._start or 0) .. ":" .. tostring(incoming._end or 0),
+      table.concat(names, ","))
+  end
   local last = self.segments[#self.segments]
   if last == nil then
     self.segments[1] = __xime_copy_segment(incoming)
@@ -2779,8 +3286,16 @@ function __xime_new_composition(input_text)
 end
 
 local function __xime_component(module)
+  local raw = tostring(module)
+  local alias = nil
+  local at = string.find(raw, "@", 1, true)
+  if at ~= nil then
+    alias = string.sub(raw, at + 1)
+    raw = string.sub(raw, 1, at - 1)
+  end
+  local leading_star = raw:sub(1, 1) == "*"
   local parts = {}
-  for part in tostring(module):gmatch("[^*]+") do parts[#parts + 1] = part end
+  for part in raw:gmatch("[^*]+") do parts[#parts + 1] = part end
   local mode = nil
   if #parts > 1 and parts[#parts]:match("^[PFT]$") then
     mode = parts[#parts]
@@ -2790,7 +3305,11 @@ local function __xime_component(module)
   if #parts > 1 then
     sub = table.concat(parts, "*", 2)
   end
-  return parts[1] or module, mode, sub
+  local first = parts[1] or raw
+  local klass = first
+  if leading_star then klass = "*" .. first end
+  local namespace = alias or raw
+  return klass, mode, sub, namespace
 end
 
 -- `*name` 走 require，普通名字取 `rime.lua` 里的全局。
@@ -2829,14 +3348,18 @@ local function __xime_component_func(mod, mode, fallback, sub)
   return node[fallback] or node.func
 end
 
-function __xime_run_segmentor(module, input_text)
-  local module_name, mode, sub = __xime_component(module)
-  local mod = __xime_resolve(module_name)
-  local func = __xime_component_func(mod, mode, "proceed", sub)
+function __xime_run_segmentor(module, input_text, env_key)
+  env_key = env_key or module
+  local env = __xime_envs[env_key] or __xime_make_env(input_text)
+  local func = rawget(env, "_func")
+  if type(func) ~= "function" then
+    local module_name, mode, sub = __xime_component(module)
+    local mod = __xime_resolve(module_name)
+    func = __xime_component_func(mod, mode, "proceed", sub)
+  end
   if type(func) ~= "function" then
     error("lua segmentor " .. module .. " has no func/proceed")
   end
-  local env = __xime_envs[module] or __xime_make_env(input_text)
   __xime_update_context(env, input_text)
   local segmentation = __xime_make_segmentation(input_text)
   local ok, result = pcall(func, segmentation, env)
@@ -2868,16 +3391,22 @@ commit_entry_mt.__index = function(self, key)
 end
 commit_entry_mt.__newindex = function() end
 
-local function __xime_new_commit_entry(memory, text)
-  local entries = {}
-  local content = tostring(text or "")
-  if content ~= "" then
-    local entry = __xime_new_entry()
-    rawset(entry, "_text", content)
-    entries[1] = entry
+function __xime_new_commit_entry(memory, text, entries)
+  local elements = {}
+  if type(entries) == "table" and #entries > 0 then
+    for index, entry in ipairs(entries) do
+      elements[index] = __xime_ensure_entry(entry)
+    end
+  else
+    local content = tostring(text or "")
+    if content ~= "" then
+      local entry = __xime_new_entry()
+      rawset(entry, "_text", content)
+      elements[1] = entry
+    end
   end
   return setmetatable({
-    _class = "CommitEntry", _memory = memory, _entries = entries,
+    _class = "CommitEntry", _memory = memory, _entries = elements,
   }, commit_entry_mt)
 end
 
@@ -2904,13 +3433,25 @@ function commit_entry_methods:update(commit)
   return true
 end
 
-function __xime_run_memorize(text)
+function __xime_run_memorize(text, entry_blobs)
   local content = tostring(text or "")
-  if content == "" then return true end
+  local decoded_entries = {}
+  if type(entry_blobs) == "table" then
+    for _, blob in ipairs(entry_blobs) do
+      local tokens = __xime_wire_tokens(tostring(blob or ""))
+      local index = 1
+      while index <= #tokens do
+        local entry
+        entry, index = __xime_decode_entry_at(tokens, index)
+        decoded_entries[#decoded_entries + 1] = entry
+      end
+    end
+  end
+  if content == "" and #decoded_entries == 0 then return true end
   for _, memory in ipairs(__xime_memories or {}) do
     local callback = rawget(memory, "_memorize_callback")
     if callback ~= nil then
-      local commit = __xime_new_commit_entry(memory, content)
+      local commit = __xime_new_commit_entry(memory, content, decoded_entries)
       local ok, result = pcall(callback, commit)
       if not ok and log and log.error then
         log.error("LuaMemory::Memorize error: " .. tostring(result))
@@ -2918,6 +3459,49 @@ function __xime_run_memorize(text)
     end
   end
   return true
+end
+
+local function __xime_new_notifier()
+  local notifier = { callbacks = {} }
+  function notifier:connect(fn)
+    if type(fn) ~= "function" then
+      return { disconnect = function() end }
+    end
+    local entry = { callback = fn, connected = true }
+    self.callbacks[#self.callbacks + 1] = entry
+    return {
+      disconnect = function()
+        entry.connected = false
+      end,
+    }
+  end
+  function notifier:fire(...)
+    local snapshot = {}
+    for index, entry in ipairs(self.callbacks) do snapshot[index] = entry end
+    for _, entry in ipairs(snapshot) do
+      if entry.connected then
+        local ok, err = pcall(entry.callback, ...)
+        if not ok and log and log.error then
+          log.error("Context::Notifier error(2): " .. tostring(err))
+        end
+      end
+    end
+  end
+  return notifier
+end
+
+local function __xime_each_context(fn)
+  local seen = {}
+  local function visit(env)
+    if env == nil or seen[env] then return end
+    seen[env] = true
+    local ctx = env.engine and env.engine.context
+    if ctx ~= nil then fn(ctx, env) end
+  end
+  __xime_created_envs = __xime_created_envs or {}
+  for _, env in pairs(__xime_envs or {}) do visit(env) end
+  for _, env in ipairs(__xime_created_envs) do visit(env) end
+  visit(__xime_last_env)
 end
 
 function __xime_make_env(input_text)
@@ -2929,77 +3513,76 @@ function __xime_make_env(input_text)
   comp.segments = { seg }
   comp.cursor = #input_text
   __xime_options = __xime_options or {}
-  function __xime_make_notifier()
-    local notifier = { callbacks = {} }
-    function notifier:connect(fn)
-      if type(fn) == "function" then table.insert(self.callbacks, fn) end
-      local index = #self.callbacks
-      return { disconnect = function() self.callbacks[index] = false end }
-    end
-    function notifier:fire(...)
-      for _, callback in ipairs(self.callbacks) do
-        if callback then pcall(callback, ...) end
-      end
-    end
-    return notifier
-  end
-  __xime_select_notifier = __xime_select_notifier or __xime_make_notifier()
-  __xime_commit_notifier = __xime_commit_notifier or __xime_make_notifier()
-  __xime_option_notifier = __xime_option_notifier or __xime_make_notifier()
-  __xime_property_notifier = __xime_property_notifier or __xime_make_notifier()
-  __xime_unhandled_key_notifier = __xime_unhandled_key_notifier or
-    { callbacks = {} }
-  local unhandled_key_notifier = __xime_unhandled_key_notifier
-  function unhandled_key_notifier:connect(fn)
-    if type(fn) == "function" then table.insert(self.callbacks, fn) end
-    local index = #self.callbacks
-    return { disconnect = function() self.callbacks[index] = false end }
-  end
-  local update_notifier = { callbacks = {} }
-  function update_notifier:connect(fn)
-    if type(fn) == "function" then table.insert(self.callbacks, fn) end
-    local index = #self.callbacks
-    return { disconnect = function() self.callbacks[index] = false end }
-  end
-  function update_notifier:fire(ctx)
-    for _, callback in ipairs(self.callbacks) do
-      if callback then pcall(callback, ctx) end
-    end
-  end
+  __xime_properties = __xime_properties or {}
   local ctx = {
     input = input_text,
     caret_pos = #input_text,
     composition = comp,
     options = __xime_options,
-    select_notifier = __xime_select_notifier,
-    commit_notifier = __xime_commit_notifier,
-    option_update_notifier = __xime_option_notifier,
-    property_update_notifier = __xime_property_notifier,
-    update_notifier = update_notifier,
-    unhandled_key_notifier = unhandled_key_notifier,
+    properties = __xime_properties,
+    select_notifier = __xime_new_notifier(),
+    commit_notifier = __xime_new_notifier(),
+    option_update_notifier = __xime_new_notifier(),
+    property_update_notifier = __xime_new_notifier(),
+    update_notifier = __xime_new_notifier(),
+    unhandled_key_notifier = __xime_new_notifier(),
+    delete_notifier = __xime_new_notifier(),
+    _attached = __xime_attached == true,
   }
   function ctx:get_preedit()
     return { text = self.input, caret_pos = self.caret_pos or #self.input, sel_start = 0, sel_end = 0 }
   end
   function ctx:get_option(name) return self.options[name] == true end
-  function ctx:set_option(name, value) self.options[name] = value and true or false end
+  function ctx:set_option(name, value)
+    local flag = value and true or false
+    self.options[name] = flag
+    if self._attached then
+      __xime_push_ctx_op("option", tostring(name), flag and "1" or "0")
+    end
+    if self.option_update_notifier then
+      self.option_update_notifier:fire(self, tostring(name))
+    end
+  end
   -- C++ `Context::get_property`：不存在返回空串（不是 nil）。
-  function ctx:get_property(name) return self.properties and self.properties[name] or "" end
+  function ctx:get_property(name)
+    return self.properties and self.properties[name] or ""
+  end
   function ctx:set_property(name, value)
     self.properties = self.properties or {}
-    self.properties[name] = value
-    if __xime_property_notifier then __xime_property_notifier:fire(self, name) end
+    self.properties[name] = tostring(value or "")
+    if self._attached then
+      __xime_push_ctx_op("property", tostring(name), tostring(value or ""))
+    end
+    if self.property_update_notifier then
+      self.property_update_notifier:fire(self, name)
+    end
   end
   function ctx:clear()
     self.input = ""
     self.caret_pos = 0
     comp.segments = {}
-    self.update_notifier:fire(self)
+    if self._attached then
+      __xime_push_ctx_op("clear")
+    end
+    if self.update_notifier then
+      self.update_notifier:fire(self)
+    end
   end
   -- C++ `Context::IsComposing`：input 非空或有组合。
   function ctx:is_composing() return #self.input > 0 or #comp.segments > 0 end
-  function ctx:has_menu() return #(__xime_context_candidates or {}) > 0 end
-  function ctx:get_commit_text() return self.commit_text_value or "" end
+  function ctx:has_menu()
+    local segment = comp.segments[#comp.segments]
+    if segment ~= nil then
+      local menu = __xime_as_segment(segment).menu
+      if menu ~= nil and not menu:empty() then return true end
+    end
+    return false
+  end
+  function ctx:get_commit_text()
+    if self._callback_commit_text ~= nil then return self._callback_commit_text end
+    if self.commit_text_value ~= nil then return self.commit_text_value end
+    return __xime_composition_commit_text or ""
+  end
   function ctx:commit_text(text) self.commit_text_value = text end
   -- C++ `Composition::GetScriptText`：composition 段覆盖全 input，按段
   -- 拼接结果恒等于 input（影子段集可能不完整，直接取 input）。
@@ -3012,7 +3595,12 @@ function __xime_make_env(input_text)
     local caret = self.caret_pos or #self.input
     self.input = string.sub(self.input, 1, caret) .. str .. string.sub(self.input, caret + 1)
     self.caret_pos = caret + #str
-    self.update_notifier:fire(self)
+    if self._attached then
+      __xime_push_ctx_op("push_input", str)
+    end
+    if self.update_notifier then
+      self.update_notifier:fire(self)
+    end
     return true
   end
   -- C++ `Context::PopInput(len)`：删 caret 前 len 字节；不足返回 false。
@@ -3022,7 +3610,12 @@ function __xime_make_env(input_text)
     if caret < count then return false end
     self.input = string.sub(self.input, 1, caret - count) .. string.sub(self.input, caret + 1)
     self.caret_pos = caret - count
-    self.update_notifier:fire(self)
+    if self._attached then
+      __xime_push_ctx_op("pop_input", tostring(count))
+    end
+    if self.update_notifier then
+      self.update_notifier:fire(self)
+    end
     return true
   end
   -- C++ `Context::DeleteInput(len)`：删 caret 后 len 字节；越界返回 false。
@@ -3031,21 +3624,27 @@ function __xime_make_env(input_text)
     local caret = self.caret_pos or #self.input
     if caret + count > #self.input then return false end
     self.input = string.sub(self.input, 1, caret) .. string.sub(self.input, caret + count + 1)
-    self.update_notifier:fire(self)
+    if self._attached then
+      __xime_push_ctx_op("delete_input", tostring(count))
+    end
+    if self.update_notifier then
+      self.update_notifier:fire(self)
+    end
     return true
   end
   -- C++ `Context::Select(index)`（0 基）：设 back 段选中；无候选或越界
   -- 返回 false（不触发 notifier）。
   function ctx:select(index)
     self.selected_index = index
-    __xime_push_action("select", index)
+    __xime_push_action("select", tostring(index))
     local available = #(__xime_context_candidates or {})
     local position = tonumber(index) or 0
     local segment = comp.segments[#comp.segments]
     if not segment or position < 0 or position >= available then return false end
     segment.selected_index = position
     segment.status = "kSelected"
-    if self.select_notifier and self.select_notifier.fire then self.select_notifier:fire(self) end
+    if not self._attached and self.select_notifier then self.select_notifier:fire(self) end
+    if self._attached and self.select_notifier then self.select_notifier:fire(self) end
     return true
   end
   -- C++ `Context::Highlight(index)`：无菜单返回 false；索引钳到最后
@@ -3060,13 +3659,22 @@ function __xime_make_env(input_text)
     self.highlighted_index = new_index
     segment.selected_index = new_index
     if previous == new_index then return false end
-    self.update_notifier:fire(self)
+    if self._attached then
+      __xime_push_ctx_op("highlight", tostring(new_index))
+    end
+    if self.update_notifier then
+      self.update_notifier:fire(self)
+    end
     return true
   end
   -- C++ `Context::DeleteCurrentSelection`：有组合时标记删除并返回 true。
   function ctx:delete_current_selection()
-    __xime_push_action("delete", 0)
-    return #comp.segments > 0
+    __xime_push_action("delete", "0")
+    if #comp.segments > 0 then
+      if self.delete_notifier then self.delete_notifier:fire(self) end
+      return true
+    end
+    return false
   end
   -- C++ `Context::ConfirmCurrentSelection`：确认 back 段；无候选且是
   -- 空段（fluid 待确认整句）返回 false。
@@ -3078,15 +3686,26 @@ function __xime_make_env(input_text)
       return false
     end
     segment.status = "kSelected"
-    __xime_push_action("confirm", 0)
+    __xime_push_action("confirm", "0")
+    if self.select_notifier then self.select_notifier:fire(self) end
     return true
   end
   -- C++ `Context::Commit`：可提交时触发 commit_notifier 并清空。
   -- 影子模型提交文本仍走 action（引擎侧 request_commit），此处返回
   -- C++ 的 bool 语义（是否处于可提交状态）。
   function ctx:commit()
-    __xime_push_action("commit", 0)
-    return #self.input > 0 or #comp.segments > 0
+    __xime_push_action("commit", "0")
+    local composable = #self.input > 0 or #comp.segments > 0
+    if composable then
+      ctx._callback_commit_text = self.commit_text_value
+      if self.commit_notifier then self.commit_notifier:fire(self) end
+      ctx._callback_commit_text = nil
+      self.input = ""
+      self.caret_pos = 0
+      comp.segments = {}
+      if self.update_notifier then self.update_notifier:fire(self) end
+    end
+    return composable
   end
   -- C++ `Context::ConfirmPreviousSelection` = BeginEditing：从后往前找
   -- 第一个 kSelected 段打 `kSelectedBeforeEditing` 标签。
@@ -3157,11 +3776,13 @@ function __xime_make_env(input_text)
         self.properties[name] = nil
       end
     end
+    if self._attached then __xime_push_ctx_op("clear_transient") end
   end
   local function commit_records()
     local out = {}
-    for _, text in ipairs(__xime_commit_history or {}) do
-      out[#out + 1] = { type = "raw", text = text }
+    local types = __xime_commit_history_types or {}
+    for index, text in ipairs(__xime_commit_history or {}) do
+      out[#out + 1] = { type = types[index] or "raw", text = text }
     end
     return out
   end
@@ -3174,13 +3795,34 @@ function __xime_make_env(input_text)
         return function(_, ...)
           local args = {...}
           __xime_commit_history = __xime_commit_history or {}
+          __xime_commit_history_types = __xime_commit_history_types or {}
           if type(args[1]) == "string" then
             table.insert(__xime_commit_history, tostring(args[2] or ""))
+            table.insert(__xime_commit_history_types, tostring(args[1]))
           elseif type(args[1]) == "table" then
             local text = args[2]
-            if text == nil and type(args[1].text) == "string" then text = args[1].text end
-            if text ~= nil then table.insert(__xime_commit_history, tostring(text)) end
+            local kind = "raw"
+            if text == nil and type(args[1].text) == "string" then
+              text = args[1].text
+              kind = tostring(args[1].type or "raw")
+            end
+            if text ~= nil then
+              table.insert(__xime_commit_history, tostring(text))
+              table.insert(__xime_commit_history_types, kind)
+            end
           end
+        end
+      elseif key == "iter" then
+        return function()
+          local records = commit_records()
+          local iterator = { _index = #records + 1 }
+          local function next_record(_, control)
+            local cursor = control or iterator
+            cursor._index = cursor._index - 1
+            if cursor._index < 1 then return nil end
+            return cursor, records[cursor._index]
+          end
+          return next_record, records, iterator
         end
       elseif key == "back" then
         return function()
@@ -3197,7 +3839,10 @@ function __xime_make_env(input_text)
       elseif key == "empty" then
         return function() return #commit_records() == 0 end
       elseif key == "clear" then
-        return function() __xime_commit_history = {} end
+        return function()
+          __xime_commit_history = {}
+          __xime_commit_history_types = {}
+        end
       elseif key == "pop_back" then
         return function()
           local history = __xime_commit_history
@@ -3214,10 +3859,6 @@ function __xime_make_env(input_text)
     end,
   })
   ctx.menu = __xime_make_context_menu()
-  ctx.commit_notifier = setmetatable({ _callbacks = {} }, commit_notifier_mt)
-  ctx.delete_notifier = setmetatable({ _callbacks = {} }, commit_notifier_mt)
-  __xime_commit_notifiers = __xime_commit_notifiers or {}
-  __xime_commit_notifiers[#__xime_commit_notifiers + 1] = ctx.commit_notifier
   __xime_last_ctx = ctx
   function ctx:get_menu() return self.menu end
   function ctx:get_candidate(index)
@@ -3225,10 +3866,35 @@ function __xime_make_env(input_text)
     return __xime_context_candidate_list()[position + 1]
   end
   function ctx:get_selected_candidate()
+    local segment = comp.segments[#comp.segments]
+    if segment ~= nil then
+      local selected = __xime_as_segment(segment):get_selected_candidate()
+      if selected ~= nil then return selected end
+    end
     return self:get_candidate(__xime_selected_index or 0)
   end
-  function ctx:refresh_non_confirmed_composition() self.update_notifier:fire(self) end
-  function ctx:clear_non_confirmed_composition() comp.segments = {} end
+  function ctx:clear_non_confirmed_composition()
+    local removed = false
+    while #comp.segments > 0 do
+      local segment = comp.segments[#comp.segments]
+      local status = segment.status or "kVoid"
+      if (SEGMENT_STATUS_RANK[status] or 0) < SEGMENT_STATUS_RANK.kSelected then
+        comp.segments[#comp.segments] = nil
+        removed = true
+      else
+        break
+      end
+    end
+    return removed
+  end
+  function ctx:refresh_non_confirmed_composition()
+    local cleared = ctx:clear_non_confirmed_composition()
+    if cleared then
+      if self._attached then __xime_push_ctx_op("refresh_non_confirmed") end
+      if self.update_notifier then self.update_notifier:fire(self) end
+    end
+    return cleared
+  end
   function ctx:get_caret_pos() return self.caret_pos or #self.input end
   -- C++ `SchemaReg`：属性式 `schema_id`/`schema_name`/`config`/`page_size`/
   -- `select_keys`（值取自 schema 配置：`schema/schema_id`、`schema/name`、
@@ -3243,8 +3909,13 @@ function __xime_make_env(input_text)
   function engine:get_option(name) return ctx:get_option(name) end
   function engine:set_option(name, value) ctx:set_option(name, value) end
   function engine:commit_text(text) ctx.commit_text_value = text end
-  -- C++ `Engine::ProcessKey` 返回 bool；影子模型不重入引擎，恒 false。
-  function engine:process_key(key) return false end
+  function engine:process_key(key)
+    if not __xime_attached then return false end
+    local keycode = tonumber(key and key.keycode) or 0
+    local modifier = tonumber(key and key.modifier) or 0
+    __xime_push_ctx_op("process_key", tostring(keycode), tostring(modifier))
+    return true
+  end
   -- C++ `Engine::Compose`：重建组合（影子模型清空段并通知）。
   function engine:compose()
     comp.segments = {}
@@ -3257,6 +3928,8 @@ function __xime_make_env(input_text)
   seg.menu = __xime_make_menu()
   function engine:get_switcher() return Switcher(engine) end
   local env = { engine = engine }
+  __xime_created_envs = __xime_created_envs or {}
+  __xime_created_envs[#__xime_created_envs + 1] = env
   __xime_last_env = env
   return env, seg
 end
@@ -3264,25 +3937,64 @@ end
 function __xime_update_context(env, input_text)
   local ctx = env.engine.context
   __xime_last_env = env
-  ctx.menu = __xime_make_context_menu()
-  ctx.input = input_text
-  ctx.caret_pos = #input_text
+  ctx._attached = __xime_attached == true
+  local input = __xime_context_input
+  if input == nil then input = input_text or ctx.input or "" end
+  ctx.input = input
+  ctx.caret_pos = __xime_context_caret_pos or #input
+  -- options/properties：原位刷新共享表，保证已有 ctx 引用看到新值。
+  __xime_options = __xime_options or ctx.options or {}
+  for name in pairs(__xime_options) do __xime_options[name] = nil end
+  for _, name in ipairs(__xime_options_list or {}) do __xime_options[name] = true end
+  ctx.options = __xime_options
+  __xime_properties = __xime_properties or ctx.properties or {}
+  for name in pairs(__xime_properties) do __xime_properties[name] = nil end
+  for _, pair in ipairs(__xime_property_entries or {}) do
+    __xime_properties[pair[1]] = pair[2]
+  end
+  ctx.properties = __xime_properties
   local comp = ctx.composition
-  comp.input = input_text
-  comp.cursor = #input_text
+  comp.input = input
+  comp.cursor = #input
+  rawset(comp, "_attached_composition", ctx._attached == true)
   local segments = {}
   for _, source in ipairs(__xime_engine_segments or {}) do
     local segment = __xime_new_segment(source.start, source._end, source.status or "kVoid")
-    segment.tags = __xime_tag_set(source.tags)
+    rawset(segment, "_tags", __xime_tag_set(source.tags))
+    segment.selected_index = math.floor(tonumber(source.selected_index) or 0)
+    rawset(segment, "_prompt", tostring(source.prompt or ""))
+    rawset(segment, "_engine_spans", source.spans or {})
+    if ctx._attached then rawset(segment, "_attached_segment", true) end
+    if source.has_menu then
+      segment.menu = __xime_make_static_menu(
+        source.menu_blobs, source.menu_texts, source.menu_types, segment.selected_index)
+    else
+      segment.menu = nil
+    end
     segments[#segments + 1] = segment
   end
-  if #segments == 0 then
-    segments[1] = __xime_new_segment(0, #input_text, "kGuess")
-  end
-  for _, segment in ipairs(segments) do
-    segment.menu = __xime_make_context_menu()
+  if #segments == 0 and input ~= "" then
+    local segment = __xime_new_segment(0, #input, "kGuess")
+    if ctx._attached then rawset(segment, "_attached_segment", true) end
+    if __xime_context_menu_present then
+      segment.menu = __xime_make_static_menu(
+        __xime_context_menu_blobs, __xime_context_candidates,
+        __xime_context_candidate_types, __xime_context_highlighted_index or 0)
+    end
+    segments[1] = segment
   end
   comp.segments = segments
+  local highlighted = __xime_context_highlighted_index
+  if highlighted == nil then highlighted = __xime_selected_index or 0 end
+  ctx.highlighted_index = highlighted
+  __xime_selected_index = highlighted
+  if __xime_context_menu_present then
+    ctx.menu = __xime_make_static_menu(
+      __xime_context_menu_blobs, __xime_context_candidates,
+      __xime_context_candidate_types, highlighted)
+  else
+    ctx.menu = __xime_make_context_menu()
+  end
 end
 
 -- translator 收到的 `segment` 参数：C++ 是引擎当前段（绝对位置 + 真实
@@ -3304,19 +4016,65 @@ function __xime_translator_segment(input_text, full_input)
   if found then
     local segment = __xime_new_segment(found.start, found._end, found.status or "kVoid")
     rawset(segment, "_tags", __xime_copy_set(found.tags))
+    rawset(segment, "_prompt", tostring(found.prompt or ""))
+    rawset(segment, "_engine_spans", found.spans or {})
+    if __xime_attached then rawset(segment, "_attached_segment", true) end
     return segment
   end
-  return __xime_new_segment(0, #input_text, "kVoid")
+  local segment = __xime_new_segment(0, #input_text, "kVoid")
+  if __xime_attached then rawset(segment, "_attached_segment", true) end
+  return segment
 end
 
 function __xime_run_translator(module, input_text, full_input)
-  local module_name, mode, sub = __xime_component(module)
-  local mod = __xime_resolve(module_name)
-  local func = __xime_component_func(mod, mode, "translate", sub)
-  if type(func) ~= "function" then
-    error("lua translator " .. module .. " has no func/translate")
+  local id, status, blob, err = __xime_translator_begin(module, input_text, full_input)
+  if tonumber(id) == 0 then
+    error(err ~= "" and err or ("lua translator " .. tostring(module) .. " has no func/translate"))
   end
-  local env = __xime_envs[module] or __xime_make_env(input_text)
+  local out = {}
+  if status == "C" then out[#out + 1] = __xime_decode_candidate_blob(blob) end
+  while status == "C" do
+    status, blob, err = __xime_translator_step(id)
+    if status == "C" then out[#out + 1] = __xime_decode_candidate_blob(blob) end
+  end
+  __xime_translator_release(id)
+  if status == "E" or status == "X" then error(err) end
+  return __xime_encode(out)
+end
+
+__xime_pending_translations = {}
+__xime_next_translator_id = 1
+
+local function __xime_resume_candidate_co(state)
+  if state.done then return "D", "", "" end
+  local ok, value = coroutine.resume(state.co)
+  if not ok then
+    state.done = true
+    return "E", "", tostring(value)
+  end
+  if coroutine.status(state.co) == "dead" then
+    state.done = true
+    return "D", "", ""
+  end
+  if type(value) == "table" and __xime_state_of(value) ~= nil then
+    return "C", __xime_encode_candidate_wire(value), ""
+  end
+  state.done = true
+  return "X", "", "bad yield (candidate expected)"
+end
+
+function __xime_translator_begin(module, input_text, full_input, env_key)
+  env_key = env_key or module
+  local env = __xime_envs[env_key] or __xime_make_env(input_text)
+  local func = rawget(env, "_func")
+  if type(func) ~= "function" then
+    local module_name, mode, sub = __xime_component(module)
+    local mod = __xime_resolve(module_name)
+    func = __xime_component_func(mod, mode, "translate", sub)
+  end
+  if type(func) ~= "function" then
+    return 0, "X", "", "lua translator " .. tostring(module) .. " has no func/translate"
+  end
   __xime_update_context(env, full_input or input_text)
   local segment = __xime_translator_segment(input_text, full_input or input_text)
   for key, value in pairs(env) do
@@ -3324,61 +4082,213 @@ function __xime_run_translator(module, input_text, full_input)
   end
   segment.engine = env.engine
   segment.context = env.engine.context
-  local out = {}
-  local co = coroutine.create(func)
-  local ok, value = coroutine.resume(co, input_text, segment, env)
-  while ok do
-    if coroutine.status(co) == "dead" then break end
-    if value ~= nil then out[#out + 1] = value end
-    value = nil
-    ok, value = coroutine.resume(co)
+  local id = __xime_next_translator_id
+  __xime_next_translator_id = id + 1
+  local state = {
+    co = coroutine.create(function()
+      return func(input_text, segment, env)
+    end),
+    done = false,
+  }
+  __xime_pending_translations[id] = state
+  local status, blob, err = __xime_resume_candidate_co(state)
+  return id, status, blob, err
+end
+
+function __xime_translator_step(id)
+  local state = __xime_pending_translations[tonumber(id) or 0]
+  if state == nil then return "D", "", "" end
+  return __xime_resume_candidate_co(state)
+end
+
+function __xime_translator_release(id)
+  __xime_pending_translations[tonumber(id) or 0] = nil
+end
+
+function __xime_gc_tick()
+  __xime_gc_counter = (__xime_gc_counter or 0) + 1
+  local c = __xime_gc_counter - 1
+  if c % 256 == 0 then
+    collectgarbage("collect")
+  else
+    collectgarbage("step", 32)
   end
-  if not ok then error(value) end
-  return __xime_encode(out)
 end
 
 __xime_envs = {}
 
-function __xime_init_component(module)
-  local module_name, mode, sub = __xime_component(module)
+local function __xime_lua_typename(value)
+  local kind = type(value)
+  if kind == "nil" then return "nil" end
+  if kind == "boolean" then return "boolean" end
+  if kind == "number" then return "number" end
+  if kind == "string" then return "string" end
+  if kind == "table" then return "table" end
+  if kind == "function" then return "function" end
+  if kind == "thread" then return "thread" end
+  return "userdata"
+end
+
+local function __xime_component_env_func(env, module, mode, fallback, sub)
+  if env ~= nil and type(rawget(env, "_func")) == "function" then
+    return rawget(env, "_func")
+  end
+  local module_name = __xime_component(module)
   local mod = __xime_resolve(module_name)
+  return __xime_component_func(mod, mode, fallback, sub)
+end
+
+function __xime_init_component(module, env_key)
+  env_key = env_key or module
+  local module_name, mode, sub, namespace = __xime_component(module)
   local env = __xime_make_env("")
-  env.name_space = module_name
-  local component = __xime_subtable(mod, sub)
+  env.name_space = namespace
+  local mod = nil
+  if module_name:sub(1, 1) == "*" then
+    local ok, result = pcall(require, module_name:sub(2))
+    if not ok then
+      if log and log.error then
+        log.error("Lua Compoment of autoload error:( module: " .. tostring(module)
+          .. " name_space: " .. namespace .. " status: 2 ): " .. tostring(result))
+      end
+    else
+      mod = result
+    end
+  else
+    local global = _G[module_name]
+    if global ~= nil then
+      mod = global
+    else
+      local ok, result = pcall(require, module_name)
+      if not ok then
+        if log and log.error then
+          log.error("Lua Compoment of autoload error:( module: " .. tostring(module)
+            .. " name_space: " .. namespace .. " status: 2 ): " .. tostring(result))
+        end
+      else
+        mod = result
+      end
+    end
+  end
+  local component = mod
+  if sub ~= nil and component ~= nil then
+    local names = {}
+    for part in tostring(sub):gmatch("[^*]+") do names[#names + 1] = part end
+    for index, name in ipairs(names) do
+      local child = (type(component) == "table") and component[name] or nil
+      if index < #names and type(child) ~= "table" then
+        if log and log.error then
+          log.error("Lua Compoment of initialize  error:( klass: " .. tostring(module)
+            .. " module: " .. tostring(module_name:gsub("^%*", ""))
+            .. ", name_space: " .. namespace
+            .. ", sub-table(" .. tostring(index) .. ") \""
+            .. tostring(name) .. "\" type: " .. __xime_lua_typename(child)
+            .. " ): type error expect table ")
+        end
+        component = child
+        break
+      end
+      component = child
+    end
+  end
   if mode and type(component) == "table" then
     component = component[mode] or component
   end
-  if type(component) == "table" and type(component.init) == "function" then
-    -- init 用 pcall 包住，失败仍保留组件。
-    local ok, err = pcall(component.init, env)
-    if not ok then
-      env.init_error = tostring(err)
+  local func = nil
+  if type(component) == "function" then
+    func = component
+  elseif type(component) == "table" then
+    if type(component.func) == "function" then
+      func = component.func
+    elseif type(component.init) == "function" then
+      -- init 用 pcall 包住，失败仅记录（同 raw_init）。
+      local ok, err = pcall(component.init, env)
+      if not ok then
+        env.init_error = tostring(err)
+        if log and log.error then
+          log.error("Lua Compoment of initialize  error:( module: " .. tostring(module)
+            .. " name_space: " .. namespace .. " status: 2 ): " .. tostring(err))
+        end
+      end
     end
   end
-  env._component = component
-  __xime_envs[module] = env
+  if type(component) == "table" then
+    if type(component.init) == "function" and env.init_error == nil and func ~= nil then
+      local ok, err = pcall(component.init, env)
+      if not ok then
+        env.init_error = tostring(err)
+        if log and log.error then
+          log.error("Lua Compoment of initialize  error:( module: " .. tostring(module)
+            .. " name_space: " .. namespace .. " status: 2 ): " .. tostring(err))
+        end
+      end
+    end
+    if type(component.fini) == "function" then
+      rawset(env, "_fini", component.fini)
+    end
+    if type(component.tags_match) == "function" then
+      rawset(env, "_tags_match", component.tags_match)
+    end
+  end
+  if type(func) ~= "function" then
+    if log and log.error then
+      log.error("Lua Compoment of initialize  error:( module: " .. tostring(module)
+        .. " name_space: " .. namespace .. " func type: "
+        .. __xime_lua_typename(component) .. " ): func type error expect function ")
+    end
+  end
+  rawset(env, "_func", func)
+  rawset(env, "_component", component)
+  rawset(env, "_env_key", env_key)
+  __xime_envs[env_key] = env
   return "ok"
 end
 
-function __xime_fini_all()
-  for _, env in pairs(__xime_envs) do
-    local component = env._component
+function __xime_fini_component(module, env_key)
+  env_key = env_key or module
+  local env = __xime_envs[env_key]
+  if env == nil then return "" end
+  __xime_envs[env_key] = nil
+  local fini = rawget(env, "_fini")
+  if type(fini) ~= "function" then
+    local component = rawget(env, "_component")
     if type(component) == "table" and type(component.fini) == "function" then
-      pcall(component.fini, env)
+      fini = component.fini
+    end
+  end
+  if type(fini) == "function" then
+    local ok, err = pcall(fini, env)
+    if not ok then return tostring(err) end
+  end
+  return ""
+end
+
+function __xime_fini_all()
+  local keys = {}
+  for key in pairs(__xime_envs) do keys[#keys + 1] = key end
+  table.sort(keys)
+  for _, key in ipairs(keys) do
+    local err = __xime_fini_component(key, key)
+    if err ~= "" and log and log.error then
+      log.error("Lua component fini error: " .. tostring(err))
     end
   end
   __xime_envs = {}
   return true
 end
 
-function __xime_run_processor(module, keycode, modifier, input_text)
-  local module_name, mode, sub = __xime_component(module)
-  local mod = __xime_resolve(module_name)
-  local func = __xime_component_func(mod, mode, "process", sub)
+function __xime_run_processor(module, keycode, modifier, input_text, env_key)
+  env_key = env_key or module
+  local env = __xime_envs[env_key] or __xime_make_env(input_text)
+  local func = rawget(env, "_func")
+  if type(func) ~= "function" then
+    local module_name, mode, sub = __xime_component(module)
+    local mod = __xime_resolve(module_name)
+    func = __xime_component_func(mod, mode, "process", sub)
+  end
   if type(func) ~= "function" then
     error("lua processor " .. module .. " has no func/process")
   end
-  local env = __xime_envs[module] or __xime_make_env(input_text)
   __xime_update_context(env, input_text)
   local key = KeyEvent(keycode, modifier)
   local status = func(key, env) or 2
@@ -3386,7 +4296,12 @@ function __xime_run_processor(module, keycode, modifier, input_text)
     .. "|" .. tostring(env.engine.context.commit_text_value or "")
 end
 
-function __xime_has_tags_match(module)
+function __xime_has_tags_match(module, env_key)
+  env_key = env_key or module
+  local env = __xime_envs[env_key]
+  if env ~= nil then
+    if type(rawget(env, "_tags_match")) == "function" then return "1" end
+  end
   local module_name, mode, sub = __xime_component(module)
   local mod = __xime_resolve(module_name)
   local component = __xime_subtable(mod, sub)
@@ -3397,18 +4312,63 @@ function __xime_has_tags_match(module)
   return "0"
 end
 
-function __xime_tags_match(module, segments)
-  local module_name, mode, sub = __xime_component(module)
-  local mod = __xime_resolve(module_name)
-  local component = __xime_subtable(mod, sub)
-  if mode and type(component) == "table" then component = component[mode] or component end
-  if type(component) ~= "table" or type(component.tags_match) ~= "function" then
+local function __xime_segments_for_tags(segments, env)
+  local out = {}
+  for _, raw in ipairs(segments) do
+    local segment = __xime_as_segment(raw)
+    segment.engine = env and env.engine or nil
+    segment.context = env and env.engine and env.engine.context or nil
+    out[#out + 1] = segment
+  end
+  return out
+end
+
+function __xime_tags_match(module, segments, env_key)
+  env_key = env_key or module
+  local env = __xime_envs[env_key]
+  local func = env and rawget(env, "_tags_match") or nil
+  if type(func) ~= "function" then
+    local module_name, mode, sub = __xime_component(module)
+    local mod = __xime_resolve(module_name)
+    local component = __xime_subtable(mod, sub)
+    if mode and type(component) == "table" then component = component[mode] or component end
+    if type(component) == "table" then func = component.tags_match end
+  end
+  if type(func) ~= "function" then
     return "none"
   end
-  for _, segment in ipairs(segments) do
-    if component.tags_match(segment) then return "1" end
+  for _, segment in ipairs(__xime_segments_for_tags(segments, env)) do
+    if func(segment, env) then return "1" end
   end
   return "0"
+end
+
+__xime_context_ops = __xime_context_ops or {}
+
+function __xime_push_ctx_op(kind, arg1, arg2)
+  table.insert(__xime_context_ops, {
+    kind = tostring(kind or ""),
+    arg1 = tostring(arg1 or ""),
+    arg2 = tostring(arg2 or ""),
+  })
+end
+
+function __xime_drain_ctx_ops()
+  local ops = __xime_context_ops or {}
+  __xime_context_ops = {}
+  if #ops == 0 then return "" end
+  local function push(parts, value)
+    value = tostring(value or "")
+    parts[#parts + 1] = tostring(#value) .. ":" .. value
+  end
+  local parts = {}
+  push(parts, tostring(#ops))
+  for _, op in ipairs(ops) do
+    push(parts, op.kind)
+    push(parts, op.arg1)
+    push(parts, op.arg2)
+  end
+  return table.concat(parts)
 end
 
 __xime_actions = __xime_actions or {}
@@ -3429,71 +4389,118 @@ end
 -- 同 C++ `Context::update_notifier`：上下文更新后通知 Lua，
 -- 让 `ctx.update_notifier` 监听者看到本轮最新组合与候选。
 function __xime_fire_update()
-  local ctx = __xime_last_ctx
-  if ctx and ctx.update_notifier then ctx.update_notifier:fire(ctx) end
+  __xime_each_context(function(ctx)
+    if ctx.update_notifier then ctx.update_notifier:fire(ctx) end
+  end)
+  __xime_collect_shadow_ops()
 end
 
 -- 通知前把最新输入同步进已建 env 的 context（env 是组件级缓存，
 -- 只有组件跑过时才有 ctx；没有就直接跳过）。
 function __xime_update_last_context(input_text)
+  local seen = {}
+  for _, env in pairs(__xime_envs or {}) do
+    seen[env] = true
+    __xime_update_context(env, input_text or "")
+  end
+  for _, env in ipairs(__xime_created_envs or {}) do
+    if not seen[env] then
+      seen[env] = true
+      __xime_update_context(env, input_text or "")
+    end
+  end
   local env = __xime_last_env
-  if not env then return end
-  __xime_update_context(env, input_text or "")
+  if env and not seen[env] then
+    __xime_update_context(env, input_text or "")
+  end
+end
+
+function __xime_collect_shadow_ops()
+  if not __xime_attached then return end
+  local expected = __xime_context_input
+  __xime_each_context(function(ctx)
+    if expected ~= nil and ctx.input ~= expected then
+      __xime_push_ctx_op("set_input", tostring(ctx.input or ""))
+      expected = ctx.input
+    end
+  end)
 end
 
 function __xime_fire_select()
-  local ctx = __xime_last_ctx
-  if ctx and __xime_select_notifier then __xime_select_notifier:fire(ctx) end
+  __xime_each_context(function(ctx)
+    if ctx.select_notifier then ctx.select_notifier:fire(ctx) end
+  end)
+  __xime_collect_shadow_ops()
 end
 
 function __xime_fire_commit(text)
-  local ctx = __xime_last_ctx
-  if ctx and __xime_commit_notifier then __xime_commit_notifier:fire(ctx, text) end
+  __xime_each_context(function(ctx)
+    ctx._callback_commit_text = text
+    ctx.text = text
+    if ctx.commit_notifier then ctx.commit_notifier:fire(ctx) end
+    ctx._callback_commit_text = nil
+    ctx.text = nil
+  end)
+  __xime_collect_shadow_ops()
 end
 
 function __xime_fire_option(option)
-  local ctx = __xime_last_ctx
-  if ctx and __xime_option_notifier then __xime_option_notifier:fire(ctx, option) end
+  __xime_each_context(function(ctx)
+    if ctx.option_update_notifier then ctx.option_update_notifier:fire(ctx, option) end
+  end)
+  __xime_collect_shadow_ops()
 end
 
 function __xime_fire_unhandled_key(keycode, modifier)
   local key = KeyEvent(keycode, modifier)
-  local ctx = __xime_last_ctx
-  if not ctx then
+  local dispatch_ctx = nil
+  if not __xime_attached and __xime_last_env then
+    dispatch_ctx = __xime_last_env.engine.context
+  end
+  local fired = false
+  __xime_each_context(function(ctx)
+    fired = true
+    if ctx.unhandled_key_notifier then
+      ctx.unhandled_key_notifier:fire(dispatch_ctx or ctx, key)
+    end
+  end)
+  if not fired then
     local env = __xime_make_env("")
-    ctx = env.engine.context
+    local ctx = env.engine.context
+    ctx.unhandled_key_notifier:fire(ctx, key)
   end
-  local notifier = __xime_unhandled_key_notifier
-  if not notifier then return end
-  for _, callback in ipairs(notifier.callbacks) do
-    if callback then pcall(callback, ctx, key) end
-  end
+  __xime_collect_shadow_ops()
 end
 
 -- 同 C++ `Context::property_update_notifier`：属性变更时以 (ctx, name) 触发。
 function __xime_fire_property(name)
-  local ctx = __xime_last_ctx
-  if ctx and __xime_property_notifier then __xime_property_notifier:fire(ctx, name) end
+  __xime_each_context(function(ctx)
+    if ctx.property_update_notifier then ctx.property_update_notifier:fire(ctx, name) end
+  end)
+  __xime_collect_shadow_ops()
 end
 
 -- 同 C++ `Context::delete_notifier`：删除候选时以 (ctx) 触发；
 -- 通知器是 Context 成员，故按已建 ctx 逐个触发。
 function __xime_fire_delete()
-  local ctx = __xime_last_ctx
-  if not ctx or not ctx.delete_notifier then return end
-  for _, entry in ipairs(ctx.delete_notifier._callbacks or {}) do
-    if entry.connected then pcall(entry.callback, ctx) end
-  end
+  __xime_each_context(function(ctx)
+    if ctx.delete_notifier then ctx.delete_notifier:fire(ctx) end
+  end)
+  __xime_collect_shadow_ops()
 end
 
-function __xime_run_filter(module, input, input_text)
-  local module_name, mode, sub = __xime_component(module)
-  local mod = __xime_resolve(module_name)
-  local func = __xime_component_func(mod, mode, "filter", sub)
+function __xime_run_filter(module, input, input_text, env_key)
+  env_key = env_key or module
+  local env = __xime_envs[env_key] or __xime_make_env(input_text)
+  local func = rawget(env, "_func")
+  if type(func) ~= "function" then
+    local module_name, mode, sub = __xime_component(module)
+    local mod = __xime_resolve(module_name)
+    func = __xime_component_func(mod, mode, "filter", sub)
+  end
   if type(func) ~= "function" then
     error("lua filter " .. module .. " has no func/filter")
   end
-  local env = __xime_envs[module] or __xime_make_env(input_text)
   __xime_update_context(env, input_text)
   local decoded = {}
   for index, item in ipairs(input or {}) do
@@ -3504,12 +4511,21 @@ function __xime_run_filter(module, input, input_text)
     end
   end
   local translation = __xime_translation(decoded)
+  local candidates = { __xime_candidate_list = true }
   local out = {}
-  local co = coroutine.create(func)
-  local ok, value = coroutine.resume(co, translation, env)
+  local co = coroutine.create(function()
+    return func(translation, env, candidates)
+  end)
+  local ok, value = coroutine.resume(co)
   while ok do
     if coroutine.status(co) == "dead" then break end
-    if value ~= nil then out[#out + 1] = value end
+    if type(value) == "table" and __xime_state_of(value) ~= nil then
+      out[#out + 1] = value
+    elseif value == FILTER_NEED_INPUT then
+      -- 非流式路径输入已全部给出，不应再要输入。
+    else
+      error("bad yield (candidate expected)")
+    end
     value = nil
     ok, value = coroutine.resume(co)
   end
@@ -3531,17 +4547,24 @@ function __xime_translation_stream()
   return translation
 end
 
-function __xime_filter_begin(module, input_text)
-  local module_name, mode, sub = __xime_component(module)
-  local mod = __xime_resolve(module_name)
-  local func = __xime_component_func(mod, mode, "filter", sub)
+function __xime_filter_begin(module, input_text, env_key)
+  env_key = env_key or module
+  local env = __xime_envs[env_key] or __xime_make_env(input_text)
+  local func = rawget(env, "_func")
+  if type(func) ~= "function" then
+    local module_name, mode, sub = __xime_component(module)
+    local mod = __xime_resolve(module_name)
+    func = __xime_component_func(mod, mode, "filter", sub)
+  end
   if type(func) ~= "function" then
     error("lua filter " .. module .. " has no func/filter")
   end
-  local env = __xime_envs[module] or __xime_make_env(input_text)
   __xime_update_context(env, input_text)
   local translation = __xime_translation_stream()
-  local co = coroutine.create(func)
+  local candidates = { __xime_candidate_list = true }
+  local co = coroutine.create(function()
+    return func(translation, env, candidates)
+  end)
   local id = __xime_next_filter_id
   __xime_next_filter_id = id + 1
   __xime_pending_filters[id] = {
@@ -3577,7 +4600,7 @@ function __xime_filter_step(id, want, eof, ...)
     state.candidates[#state.candidates + 1] = __xime_decode_candidate_blob(args[i])
     appended = appended + 1
   end
-  if appended == 0 and eof then
+  if eof then
     state.input_done = true
     -- 流对象自己也有 input_done：不置位的话 iter 会一直 yield 要输入。
     local stream = state.translation and rawget(state.translation, "_stream")
@@ -3587,7 +4610,7 @@ function __xime_filter_step(id, want, eof, ...)
   -- ctx 可能还是上一轮的分段。
   if not state.started then
     state.started = true
-    local ok, first = coroutine.resume(state.co, state.translation, state.env)
+    local ok, first = coroutine.resume(state.co)
     if not ok then
       state.error = tostring(first)
       state.done = true
@@ -3610,12 +4633,17 @@ function __xime_filter_step(id, want, eof, ...)
       end
       -- 这一批已经喂进去了，再要候选就得回头向 Rust 要，否则原地空转。
       appended = 0
-    elseif value ~= nil then
+    elseif type(value) == "table" and __xime_state_of(value) ~= nil then
       out[#out + 1] = value
+    elseif value ~= nil then
+      state.error = "bad yield (candidate expected)"
+      state.done = true
+      break
     end
     local ok, next_value = coroutine.resume(state.co)
     if not ok then
       state.error = tostring(next_value)
+      state.done = true
       break
     end
     state.value = next_value

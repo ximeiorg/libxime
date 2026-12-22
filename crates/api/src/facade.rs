@@ -58,6 +58,8 @@ impl XimeApi {
             user_db_tabledb: false,
             lua_filters: Vec::new(),
             lua_runtimes: Vec::new(),
+            lua_notifier_ids: Vec::new(),
+            lua_update_suppressed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             correction: None,
             correction_taps: Vec::new(),
             predictor: None,
@@ -156,6 +158,7 @@ impl XimeApi {
             return false;
         };
         session.set_input(input);
+        session.drain_lua_writes();
         true
     }
 
@@ -182,7 +185,9 @@ impl XimeApi {
         let Some(session) = self.session(session_id) else {
             return false;
         };
-        session.engine.context_mut().highlight(index)
+        let changed = session.engine.context_mut().highlight(index);
+        session.drain_lua_writes();
+        changed
     }
 
     /// 返回开关当前状态的显示文案。
@@ -230,6 +235,7 @@ impl XimeApi {
             return false;
         };
         let accepted = session.process_key(keycode, modifier);
+        session.drain_lua_writes();
         // Switcher 选中方案：`SchemaSelection::Apply` → 门面执行完整切方案。
         if let Some(target) = session.pending_switch_schema.take() {
             self.switch_schema(session_id, &target);
@@ -339,18 +345,27 @@ impl XimeApi {
     }
 
     pub fn delete_candidate_on_page(&mut self, session_id: u64, index: usize) -> bool {
-        self.session(session_id)
-            .is_some_and(|session| session.delete_candidate_on_page(index))
+        self.session(session_id).is_some_and(|session| {
+            let removed = session.delete_candidate_on_page(index);
+            session.drain_lua_writes();
+            removed
+        })
     }
 
     pub fn delete_candidate(&mut self, session_id: u64, index: usize) -> bool {
-        self.session(session_id)
-            .is_some_and(|session| session.delete_candidate(index))
+        self.session(session_id).is_some_and(|session| {
+            let removed = session.delete_candidate(index);
+            session.drain_lua_writes();
+            removed
+        })
     }
 
     pub fn select_candidate_on_page(&mut self, session_id: u64, index: usize) -> bool {
-        self.session(session_id)
-            .is_some_and(|session| session.select_candidate_on_page(index))
+        self.session(session_id).is_some_and(|session| {
+            let selected = session.select_candidate_on_page(index);
+            session.drain_lua_writes();
+            selected
+        })
     }
 
     pub fn select_candidate(&mut self, session_id: u64, index: usize) -> bool {
@@ -367,8 +382,11 @@ impl XimeApi {
         if let Some(schema_id) = schema {
             return self.switch_schema(session_id, &schema_id);
         }
-        self.session(session_id)
-            .is_some_and(|session| session.select_candidate(index))
+        self.session(session_id).is_some_and(|session| {
+            let selected = session.select_candidate(index);
+            session.drain_lua_writes();
+            selected
+        })
     }
 
     pub fn page_down(&mut self, session_id: u64) -> bool {
@@ -428,18 +446,24 @@ impl XimeApi {
             return false;
         };
         session.commit_text_typed(text, commit_type);
+        session.drain_lua_writes();
         true
     }
 
     pub fn commit_text(&mut self, session_id: u64, text: &str) -> bool {
         self.session(session_id).is_some_and(|session| {
             session.commit_text(text);
+            session.drain_lua_writes();
             true
         })
     }
 
     pub fn commit(&mut self, session_id: u64) -> Option<String> {
-        self.session(session_id).and_then(Session::commit)
+        self.session(session_id).and_then(|session| {
+            let committed = session.commit();
+            session.drain_lua_writes();
+            committed
+        })
     }
 
     /// 当前输入串（不重建候选菜单）。

@@ -23,10 +23,26 @@ pub(crate) const GLOBALS: &str = include_str!("globals.lua");
 /// 流式过滤器一次推进的结果。
 #[derive(Default)]
 pub(crate) struct FilterStep {
-    pub output: Vec<LuaCandidate>,
+    pub output: Vec<CandidatePtr>,
+    /// 协程正在向上游请求下一批候选。
+    pub needs_input: bool,
     /// 协程已经结束。
     pub done: bool,
     pub error: Option<String>,
+}
+
+/// 惰性翻译器启动/推进结果。
+pub(crate) struct TranslatorStart {
+    pub id: i64,
+    pub candidate: Option<CandidatePtr>,
+    pub error: Option<(i64, String)>,
+    pub done: bool,
+}
+
+pub(crate) struct TranslatorStep {
+    pub candidate: Option<CandidatePtr>,
+    pub error: Option<(i64, String)>,
+    pub done: bool,
 }
 
 pub struct LuaRuntime {
@@ -34,6 +50,9 @@ pub struct LuaRuntime {
     dictionary_id: Arc<AtomicU64>,
     /// 当前 `env.engine.schema.config` 在 Rust 配置 arena 中的 id（W3.4）。
     schema_config_id: AtomicU64,
+    /// 应用 Lua 侧排队的 Context 写操作时临时屏蔽 engine 通知回调，
+    /// 避免与 Lua 侧同步发的本地通知重复。
+    suppress_notifiers: std::sync::atomic::AtomicBool,
 }
 
 impl LuaRuntime {
@@ -52,6 +71,7 @@ impl LuaRuntime {
             vm: SendVm::from_vm(vm),
             dictionary_id: Arc::new(AtomicU64::new(0)),
             schema_config_id: AtomicU64::new(0),
+            suppress_notifiers: std::sync::atomic::AtomicBool::new(false),
         };
         // `rime_api` 与 `log`：C++ 侧在 `lua_init` 的 `types_init` 阶段建表，
         // 早于 package.path 与 `rime.lua`。目录值经 `configure_search_paths`
@@ -160,8 +180,236 @@ impl LuaRuntime {
     /// 通知（update/select/delete 等）之前必须先同步，否则 Lua 侧看到的
     /// `ctx.input` 与组合仍是上一轮的状态。
     pub fn update_context(&self, input: &str) {
+        let _ = self.eval(&format!("__xime_context_input = {}", lua_string(input)));
         let script = format!("return __xime_update_last_context({})", lua_string(input));
         let _ = self.eval(&script);
+    }
+
+    /// 标记该 runtime 已接入真实 Engine Context 通知器（Lua 侧写操作改走
+    /// 回写队列，不再本地假通知）。
+    pub fn mark_attached(&self) {
+        let _ = self.eval("__xime_attached = true");
+    }
+
+    pub fn suppress_notifiers(&self, suppressed: bool) {
+        self.suppress_notifiers
+            .store(suppressed, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn notifiers_suppressed(&self) -> bool {
+        self.suppress_notifiers
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 从真实 `.Context` 生成完整 Lua 影子状态并刷新所有组件 env。
+    pub fn sync_context(&self, context: &engine::context::Context) {
+        let collect_menu = |menu: &engine::menu::Menu| -> Vec<(String, String, String)> {
+            (0..menu.candidate_count())
+                .filter_map(|index| menu.candidate_at(index))
+                .map(|candidate| {
+                    (
+                        encode_candidate_blob(&candidate),
+                        candidate.text().to_string(),
+                        candidate.candidate_type().to_string(),
+                    )
+                })
+                .collect()
+        };
+        let menu_candidates = context
+            .menu()
+            .map(collect_menu)
+            .or_else(|| {
+                context
+                    .composition()
+                    .segments()
+                    .last()
+                    .and_then(|segment| segment.menu.as_ref())
+                    .and_then(|cell| cell.try_borrow().ok())
+                    .map(|menu| collect_menu(&menu))
+            })
+            .unwrap_or_default();
+        let menu_present = context.menu().is_some()
+            || context
+                .composition()
+                .segments()
+                .last()
+                .is_some_and(|segment| segment.menu.is_some());
+        let join_strings = |items: Vec<String>| {
+            items
+                .iter()
+                .map(|item| lua_string(item))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let menu_blobs = join_strings(
+            menu_candidates
+                .iter()
+                .map(|(blob, _, _)| blob.clone())
+                .collect(),
+        );
+        let menu_texts = join_strings(
+            menu_candidates
+                .iter()
+                .map(|(_, text, _)| text.clone())
+                .collect(),
+        );
+        let menu_types = join_strings(
+            menu_candidates
+                .iter()
+                .map(|(_, _, kind)| kind.clone())
+                .collect(),
+        );
+        let last_segment_index = context.composition().segments().len().saturating_sub(1);
+        let segment_literals: Vec<String> = context
+            .composition()
+            .segments()
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| {
+                let tags = join_strings(segment.tags.iter().cloned().collect());
+                let segment_menu = segment
+                    .menu
+                    .as_ref()
+                    .and_then(|cell| cell.try_borrow().ok())
+                    .map(|menu| collect_menu(&menu));
+                let fallback_menu = index == last_segment_index
+                    && menu_present
+                    && !menu_candidates.is_empty()
+                    && segment_menu.as_ref().is_none_or(Vec::is_empty);
+                let items = if fallback_menu {
+                    Some(menu_candidates.clone())
+                } else {
+                    segment_menu.filter(|items| !items.is_empty())
+                };
+                let (has_menu, seg_blobs, seg_texts, seg_types, selected_index) = match items {
+                    Some(items) => {
+                        let blobs = join_strings(
+                            items.iter().map(|(blob, _, _)| blob.clone()).collect(),
+                        );
+                        let texts = join_strings(
+                            items.iter().map(|(_, text, _)| text.clone()).collect(),
+                        );
+                        let types = join_strings(
+                            items.iter().map(|(_, _, kind)| kind.clone()).collect(),
+                        );
+                        let selected = if fallback_menu {
+                            context.highlighted_index()
+                        } else {
+                            segment.selected_index
+                        };
+                        (true, blobs, texts, types, selected)
+                    }
+                    None => (
+                        false,
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        segment.selected_index,
+                    ),
+                };
+                let segment_spans = segment
+                    .spans
+                    .vertices()
+                    .iter()
+                    .map(|vertex| vertex.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(
+                    "{{start={},_end={},status=\"{}\",tags=Set({{{}}}),selected_index={},prompt={},spans={{{}}},has_menu={},menu_blobs={{{}}},menu_texts={{{}}},menu_types={{{}}}}}",
+                    segment.start,
+                    segment.end,
+                    segment_status_name(segment.status),
+                    tags,
+                    selected_index,
+                    lua_string(&segment.prompt),
+                    segment_spans,
+                    if has_menu { "true" } else { "false" },
+                    seg_blobs,
+                    seg_texts,
+                    seg_types
+                )
+            })
+            .collect();
+        let segments = format!("{{{}}}", segment_literals.join(","));
+        let options = join_strings(context.option_names().iter().cloned().collect());
+        let properties = context
+            .properties()
+            .iter()
+            .map(|(key, value)| format!("{{{},{}}}", lua_string(key), lua_string(value)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let history = join_strings(
+            context
+                .commit_history()
+                .iter()
+                .map(|record| record.text.clone())
+                .collect(),
+        );
+        let history_types = join_strings(
+            context
+                .commit_history()
+                .iter()
+                .map(|record| record.commit_type.clone())
+                .collect(),
+        );
+        let highlighted = context.highlighted_index();
+        let input = context.input().to_string();
+        let caret = context.caret_pos();
+        let commit_text = engine::composition::commit_text(context.composition());
+        let script = format!(
+            "__xime_context_input = {}; __xime_context_caret_pos = {caret}; \
+             __xime_composition_commit_text = {}; \
+             __xime_engine_segments = {segments}; \
+             __xime_context_menu_present = {present}; \
+             __xime_context_menu_blobs = {{{menu_blobs}}}; \
+             __xime_context_candidate_blobs = {{{menu_blobs}}}; \
+             __xime_context_candidates = {{{menu_texts}}}; \
+             __xime_context_candidate_types = {{{menu_types}}}; \
+             __xime_context_highlighted_index = {highlighted}; \
+             __xime_selected_index = {highlighted}; \
+             __xime_options_list = {{{options}}}; \
+             __xime_property_entries = {{{properties}}}; \
+             __xime_commit_history = {{{history}}}; \
+             __xime_commit_history_types = {{{history_types}}}; \
+             return __xime_update_last_context({})",
+            lua_string(&input),
+            lua_string(&commit_text),
+            lua_string(&input),
+            present = if menu_present { "true" } else { "false" }
+        );
+        let _ = self.eval(&script);
+    }
+
+    /// 取出并清空 Lua Context 写操作回写队列。
+    pub fn take_context_ops(&self) -> Vec<(String, String, String)> {
+        let Ok(encoded) = self.eval_text("return __xime_drain_ctx_ops()") else {
+            return Vec::new();
+        };
+        let mut ops = Vec::new();
+        let bytes = encoded.as_bytes();
+        let mut pos = 0usize;
+        let mut token = || -> Option<String> {
+            let colon = bytes[pos..].iter().position(|b| *b == b':')? + pos;
+            let length: usize = encoded.get(pos..colon)?.parse().ok()?;
+            let start = colon + 1;
+            let end = start.checked_add(length)?;
+            if end > bytes.len() {
+                return None;
+            }
+            let value = String::from_utf8_lossy(&bytes[start..end]).to_string();
+            pos = end;
+            Some(value)
+        };
+        let Some(count) = token().and_then(|value| value.parse::<usize>().ok()) else {
+            return ops;
+        };
+        for _ in 0..count {
+            let Some(kind) = token() else { break };
+            let Some(arg1) = token() else { break };
+            let Some(arg2) = token() else { break };
+            ops.push((kind, arg1, arg2));
+        }
+        ops
     }
 
     pub fn set_data_dir(&self, dir: impl Into<std::path::PathBuf>) {
@@ -368,13 +616,52 @@ impl LuaRuntime {
 
     /// Invoke every `Memory:memorize()` callback registered by this runtime.
     pub fn run_memorize(&self, text: &str) {
-        let script = format!("return __xime_run_memorize({})", lua_string(text));
+        self.run_memorize_entries(text, &[]);
+    }
+
+    /// 带真实 CommitEntry elements 的 memorize 回调。
+    pub fn run_memorize_entries(&self, text: &str, entry_blobs: &[String]) {
+        let list = entry_blobs
+            .iter()
+            .map(|blob| lua_string(blob))
+            .collect::<Vec<_>>()
+            .join(",");
+        let script = format!(
+            "return __xime_run_memorize({}, {{{}}})",
+            lua_string(text),
+            list
+        );
         let _ = self.eval_text(&script);
+    }
+
+    /// 用真实 PhraseEntry components 构造 CommitEntry elements。
+    pub fn run_memorize_with_entries(
+        &self,
+        text: &str,
+        entries: &[engine::candidate::PhraseEntry],
+    ) {
+        let blobs = entries.iter().map(encode_entry_blob).collect::<Vec<_>>();
+        self.run_memorize_entries(text, &blobs);
     }
 
     pub fn fire_commit(&self, text: &str) {
         let script = format!("return __xime_fire_commit({})", lua_string(text));
         let _ = self.eval_text(&script);
+    }
+
+    /// 释放单个组件的 Lua env：调用 `component.fini(env)`，返回错误文本。
+    pub(crate) fn fini_component_keyed(&self, module: &str, env_key: &str) -> Option<String> {
+        let module = component_module(module);
+        let script = format!(
+            "return __xime_fini_component({}, {})",
+            lua_string(module),
+            lua_string(env_key)
+        );
+        match self.eval_text(&script) {
+            Ok(text) if text.is_empty() => None,
+            Ok(text) => Some(text),
+            Err(error) => Some(self.error_text(&error)),
+        }
     }
 
     /// 释放所有已初始化组件：调用 Lua `component.fini(env)`，清空 env 表。
@@ -386,8 +673,16 @@ impl LuaRuntime {
 
     /// Load a component module and call its optional `init(env)`.
     pub fn init_component(&self, module: &str) {
+        self.init_component_keyed(module, component_module(module));
+    }
+
+    pub fn init_component_keyed(&self, module: &str, env_key: &str) {
         let module = component_module(module);
-        let script = format!("return __xime_init_component({})", lua_string(module));
+        let script = format!(
+            "return __xime_init_component({}, {})",
+            lua_string(module),
+            lua_string(env_key)
+        );
         if let Err(error) = self.eval_text(&script) {
             eprintln!("lua init {} error: {}", module, self.error_text(&error));
         }
@@ -395,13 +690,33 @@ impl LuaRuntime {
 
     /// Run a `lua_segmentor` module; returns the accepted flag and segments.
     pub fn run_segmentor(&self, module: &str, input: &str) -> Option<SegmentationResult> {
+        self.run_segmentor_keyed(module, component_module(module), input)
+    }
+
+    pub(crate) fn run_segmentor_keyed(
+        &self,
+        module: &str,
+        env_key: &str,
+        input: &str,
+    ) -> Option<SegmentationResult> {
         let module = component_module(module);
         let script = format!(
-            "return __xime_run_segmentor({}, {})",
+            "return __xime_run_segmentor({}, {}, {})",
             lua_string(module),
-            lua_string(input)
+            lua_string(input),
+            lua_string(env_key)
         );
-        let encoded = self.eval_text(&script).ok()?;
+        let encoded = match self.eval_text(&script) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!(
+                    "LuaSegmentor::Proceed of {} error(2): {}",
+                    module,
+                    self.error_text(&error)
+                );
+                return None;
+            }
+        };
         let (flag, segments) = encoded.split_once('|').unwrap_or((&encoded, ""));
         let mut parsed = Vec::new();
         for segment in segments.split(';').filter(|segment| !segment.is_empty()) {
@@ -459,7 +774,15 @@ impl LuaRuntime {
     ) -> (i32, Option<String>, Option<String>) {
         let blobs: Vec<String> = Vec::new();
         self.run_processor_setup(
-            module, keycode, modifier, input, candidates, types, &blobs, selected,
+            module,
+            component_module(module),
+            keycode,
+            modifier,
+            input,
+            candidates,
+            types,
+            &blobs,
+            selected,
         )
     }
 
@@ -469,6 +792,28 @@ impl LuaRuntime {
     pub fn run_processor_with_candidates(
         &self,
         module: &str,
+        keycode: u32,
+        modifier: i32,
+        input: &str,
+        candidates: &[CandidatePtr],
+        selected: usize,
+    ) -> (i32, Option<String>, Option<String>) {
+        self.run_processor_with_candidates_keyed(
+            module,
+            component_module(module),
+            keycode,
+            modifier,
+            input,
+            candidates,
+            selected,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_processor_with_candidates_keyed(
+        &self,
+        module: &str,
+        env_key: &str,
         keycode: u32,
         modifier: i32,
         input: &str,
@@ -488,7 +833,7 @@ impl LuaRuntime {
             .map(encode_candidate_blob)
             .collect::<Vec<_>>();
         self.run_processor_setup(
-            module, keycode, modifier, input, &texts, &types, &blobs, selected,
+            module, env_key, keycode, modifier, input, &texts, &types, &blobs, selected,
         )
     }
 
@@ -496,6 +841,7 @@ impl LuaRuntime {
     fn run_processor_setup(
         &self,
         module: &str,
+        env_key: &str,
         keycode: u32,
         modifier: i32,
         input: &str,
@@ -524,16 +870,21 @@ impl LuaRuntime {
             "__xime_context_candidates = {{{list}}}; __xime_context_candidate_types = {{{type_list}}}; __xime_context_candidate_blobs = {{{blob_list}}}; __xime_selected_index = {selected}; ",
         );
         let script = format!(
-            "{setup}return __xime_run_processor({}, {}, {}, {})",
+            "{setup}return __xime_run_processor({}, {}, {}, {}, {})",
             lua_string(module),
             keycode,
             modifier,
-            lua_string(input)
+            lua_string(input),
+            lua_string(env_key)
         );
         let text = match self.eval_text(&script) {
             Ok(text) => text,
             Err(error) => {
-                eprintln!("lua processor error: {}", self.error_text(&error));
+                eprintln!(
+                    "LuaProcessor::ProcessKeyEvent of {} error(2): {}",
+                    module,
+                    self.error_text(&error)
+                );
                 return (2, None, None);
             }
         };
@@ -562,26 +913,188 @@ impl LuaRuntime {
         input: &str,
         full_input: &str,
     ) -> Option<Vec<LuaCandidate>> {
-        let module = component_module(module);
-        // 直接调用，不每次拼 Lua 源码再编译。
-        let function = self.vm.get_global("__xime_run_translator");
-        if matches!(function, Value::Nil) {
+        self.run_translator_with_input_keyed(module, component_module(module), input, full_input)
+    }
+
+    pub(crate) fn run_translator_with_input_keyed(
+        &self,
+        module: &str,
+        env_key: &str,
+        input: &str,
+        full_input: &str,
+    ) -> Option<Vec<LuaCandidate>> {
+        let start = self.translator_begin_keyed(module, env_key, input, full_input);
+        if let Some((status, message)) = &start.error
+            && !message.is_empty()
+        {
+            eprintln!("LuaTranslation::Next error({status}): {message}");
+        }
+        let id = start.id;
+        if start.error.is_some() {
+            if id > 0 {
+                self.translator_release(id);
+            }
             return None;
+        }
+        let mut candidates = Vec::new();
+        if let Some(candidate) = start.candidate {
+            candidates.push(candidate);
+        }
+        let mut done = start.done;
+        while !done {
+            let step = self.translator_step(id);
+            if let Some((status, message)) = &step.error
+                && !message.is_empty()
+            {
+                eprintln!("LuaTranslation::Next error({status}): {message}");
+            }
+            if step.error.is_some() {
+                if id > 0 {
+                    self.translator_release(id);
+                }
+                return None;
+            }
+            if let Some(candidate) = step.candidate {
+                candidates.push(candidate);
+            }
+            done = step.done;
+        }
+        if id > 0 {
+            self.translator_release(id);
+        }
+        let flat = candidates
+            .into_iter()
+            .map(|candidate| LuaCandidate {
+                text: candidate.text().to_string(),
+                comment: candidate.comment(),
+                kind: candidate.candidate_type().to_string(),
+                start: candidate.start() as i64,
+                end: candidate.end() as i64,
+                quality: candidate.quality(),
+            })
+            .collect();
+        Some(flat)
+    }
+
+    /// 创建惰性翻译协程并预取首个候选（对齐 C++ `LuaTranslator::Query`）。
+    pub(crate) fn translator_begin_keyed(
+        &self,
+        module: &str,
+        env_key: &str,
+        input: &str,
+        full_input: &str,
+    ) -> TranslatorStart {
+        let module = component_module(module);
+        let function = self.vm.get_global("__xime_translator_begin");
+        if matches!(function, Value::Nil) {
+            return TranslatorStart {
+                id: 0,
+                candidate: None,
+                error: Some((2, "missing __xime_translator_begin".to_string())),
+                done: true,
+            };
         }
         let args = [
             Value::Str(self.vm.intern_str(module)),
             Value::Str(self.vm.intern_str(input)),
             Value::Str(self.vm.intern_str(full_input)),
+            Value::Str(self.vm.intern_str(env_key)),
         ];
         let values = match self.vm.call_value(function, &args) {
             Ok(values) => values,
             Err(error) => {
-                eprintln!("lua translator error: {}", self.error_text(&error));
-                return None;
+                return TranslatorStart {
+                    id: 0,
+                    candidate: None,
+                    error: Some((2, self.error_text(&error))),
+                    done: true,
+                };
             }
         };
-        let encoded = values.first().and_then(value_text).unwrap_or_default();
-        Some(decode_candidates(&encoded))
+        let id = values
+            .first()
+            .and_then(value_text)
+            .unwrap_or_default()
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(0);
+        let status = values.get(1).and_then(value_text).unwrap_or_default();
+        let blob = values.get(2).and_then(value_text).unwrap_or_default();
+        let err = values.get(3).and_then(value_text).unwrap_or_default();
+        let (candidate, error, done) = match status.as_str() {
+            "C" => match decode_candidate_blob(&blob) {
+                Some(candidate) => (Some(candidate), None, false),
+                None => (None, Some((2, "invalid candidate wire".to_string())), true),
+            },
+            "D" => (None, None, true),
+            "X" | "E" => (None, Some((2, err)), true),
+            _ => (None, Some((2, err)), true),
+        };
+        TranslatorStart {
+            id,
+            candidate,
+            error,
+            done,
+        }
+    }
+
+    pub(crate) fn translator_step(&self, id: i64) -> TranslatorStep {
+        let function = self.vm.get_global("__xime_translator_step");
+        if matches!(function, Value::Nil) {
+            return TranslatorStep {
+                candidate: None,
+                error: Some((2, "missing __xime_translator_step".to_string())),
+                done: true,
+            };
+        }
+        let args = [Value::Int(id)];
+        let values = match self.vm.call_value(function, &args) {
+            Ok(values) => values,
+            Err(error) => {
+                return TranslatorStep {
+                    candidate: None,
+                    error: Some((2, self.error_text(&error))),
+                    done: true,
+                };
+            }
+        };
+        let status = values.first().and_then(value_text).unwrap_or_default();
+        let blob = values.get(1).and_then(value_text).unwrap_or_default();
+        let err = values.get(2).and_then(value_text).unwrap_or_default();
+        match status.as_str() {
+            "C" => match decode_candidate_blob(&blob) {
+                Some(candidate) => TranslatorStep {
+                    candidate: Some(candidate),
+                    error: None,
+                    done: false,
+                },
+                None => TranslatorStep {
+                    candidate: None,
+                    error: Some((2, "invalid candidate wire".to_string())),
+                    done: true,
+                },
+            },
+            "D" => TranslatorStep {
+                candidate: None,
+                error: None,
+                done: true,
+            },
+            _ => TranslatorStep {
+                candidate: None,
+                error: Some((2, err)),
+                done: true,
+            },
+        }
+    }
+
+    pub(crate) fn translator_release(&self, id: i64) {
+        if id > 0 {
+            let _ = self.eval_text(&format!("return __xime_translator_release({id})"));
+        }
+    }
+
+    pub(crate) fn gc_tick(&self) {
+        let _ = self.eval_text("return __xime_gc_tick()");
     }
 
     pub fn run_filter(
@@ -594,7 +1107,18 @@ impl LuaRuntime {
             .iter()
             .map(encode_lua_candidate_blob)
             .collect::<Vec<_>>();
-        self.run_filter_blobs(module, &blobs, input_text)
+        let candidates = self.run_filter_blobs(module, &blobs, input_text)?;
+        Ok(candidates
+            .into_iter()
+            .map(|candidate| LuaCandidate {
+                text: candidate.text().to_string(),
+                comment: candidate.comment(),
+                kind: candidate.candidate_type().to_string(),
+                start: candidate.start() as i64,
+                end: candidate.end() as i64,
+                quality: candidate.quality(),
+            })
+            .collect())
     }
 
     /// 用 wire 编码的候选驱动 Lua 过滤器（非流式路径）。
@@ -603,7 +1127,17 @@ impl LuaRuntime {
         module: &str,
         blobs: &[String],
         input_text: &str,
-    ) -> Result<Vec<LuaCandidate>, LuaError> {
+    ) -> Result<Vec<CandidatePtr>, LuaError> {
+        self.run_filter_blobs_keyed(module, component_module(module), blobs, input_text)
+    }
+
+    pub(crate) fn run_filter_blobs_keyed(
+        &self,
+        module: &str,
+        env_key: &str,
+        blobs: &[String],
+        input_text: &str,
+    ) -> Result<Vec<CandidatePtr>, LuaError> {
         let module = component_module(module);
         let list = blobs
             .iter()
@@ -611,17 +1145,23 @@ impl LuaRuntime {
             .collect::<Vec<_>>()
             .join(",");
         let script = format!(
-            "return __xime_run_filter({}, {{{}}}, {})",
+            "return __xime_run_filter({}, {{{}}}, {}, {})",
             lua_string(module),
             list,
-            lua_string(input_text)
+            lua_string(input_text),
+            lua_string(env_key)
         );
         let encoded = self.eval_text(&script)?;
-        Ok(decode_candidates(&encoded))
+        Ok(decode_candidate_stream(&encoded))
     }
 
     /// 开始一次流式过滤；返回 Lua 侧挂起协程的 id。
-    pub(crate) fn filter_begin(&self, module: &str, input_text: &str) -> Result<i64, LuaError> {
+    pub(crate) fn filter_begin_keyed(
+        &self,
+        module: &str,
+        env_key: &str,
+        input_text: &str,
+    ) -> Result<i64, LuaError> {
         let module = component_module(module);
         let function = self.vm.get_global("__xime_filter_begin");
         if matches!(function, Value::Nil) {
@@ -630,6 +1170,7 @@ impl LuaRuntime {
         let args = [
             Value::Str(self.vm.intern_str(module)),
             Value::Str(self.vm.intern_str(input_text)),
+            Value::Str(self.vm.intern_str(env_key)),
         ];
         let values = self.vm.call_value(function, &args)?;
         let id = values.first().and_then(value_text).unwrap_or_default();
@@ -673,7 +1214,7 @@ impl LuaRuntime {
         };
         let t_call = t_start.elapsed();
         let text = |index: usize| values.get(index).and_then(value_text).unwrap_or_default();
-        let output = decode_candidates(&text(0));
+        let output = decode_candidate_stream(&text(0));
         if trace {
             eprintln!(
                 "[step] want={} in={} out={} args={}us call={}us total={}us",
@@ -692,7 +1233,12 @@ impl LuaRuntime {
                 done: true,
                 ..FilterStep::default()
             },
-            "" | "C" | "I" => FilterStep {
+            "I" => FilterStep {
+                output,
+                needs_input: true,
+                ..FilterStep::default()
+            },
+            "" | "C" => FilterStep {
                 output,
                 ..FilterStep::default()
             },
@@ -724,10 +1270,15 @@ impl LuaRuntime {
 
     /// 组件是否定义了 Lua `tags_match`。
     pub fn has_tags_match(&self, module: &str) -> bool {
+        self.has_tags_match_keyed(module, component_module(module))
+    }
+
+    pub(crate) fn has_tags_match_keyed(&self, module: &str, env_key: &str) -> bool {
         let module = component_module(module);
         self.eval_text(&format!(
-            "return __xime_has_tags_match({})",
-            lua_string(module)
+            "return __xime_has_tags_match({}, {})",
+            lua_string(module),
+            lua_string(env_key)
         ))
         .map(|value| value == "1")
         .unwrap_or(false)
@@ -748,16 +1299,77 @@ impl LuaRuntime {
                     .map(|tag| format!("[{}]=true", lua_string(tag)))
                     .collect::<Vec<_>>()
                     .join(",");
-                format!("{{start={start},_end={end},tags=Set({{{tags}}})}}")
+                format!(
+                    "{{start={start},_end={end},status=\"kGuess\",selected_index=0,tags=Set({{{tags}}})}}"
+                )
             })
             .collect::<Vec<_>>()
             .join(",");
-        let result = self
-            .eval_text(&format!(
-                "return __xime_tags_match({}, {{{segments}}})",
-                lua_string(module)
-            ))
-            .ok()?;
+        let result = match self.eval_text(&format!(
+            "return __xime_tags_match({}, {{{segments}}})",
+            lua_string(module)
+        )) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!(
+                    "LuaFilter::AppliesToSegment of {} error(2): {}",
+                    module,
+                    self.error_text(&error)
+                );
+                return Some(false);
+            }
+        };
+        match result.as_str() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// 用真实引擎段对象调用 `tags_match`（保留 status/tags）。
+    pub(crate) fn tags_match_engine_segments_keyed(
+        &self,
+        module: &str,
+        env_key: &str,
+        segments: &[engine::segmentation::Segment],
+    ) -> Option<bool> {
+        let module = component_module(module);
+        let segments = segments
+            .iter()
+            .map(|segment| {
+                let tags = segment
+                    .tags
+                    .iter()
+                    .map(|tag| format!("[{}]=true", lua_string(tag)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(
+                    "{{start={},_end={},status=\"{}\",selected_index={},tags=Set({{{}}})}}",
+                    segment.start,
+                    segment.end,
+                    segment_status_name(segment.status),
+                    segment.selected_index,
+                    tags
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let result = match self.eval_text(&format!(
+            "return __xime_tags_match({}, {{{}}}, {})",
+            lua_string(module),
+            segments,
+            lua_string(env_key)
+        )) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!(
+                    "LuaFilter::AppliesToSegment of {} error(2): {}",
+                    module,
+                    self.error_text(&error)
+                );
+                return Some(false);
+            }
+        };
         match result.as_str() {
             "1" => Some(true),
             "0" => Some(false),

@@ -895,3 +895,39 @@
   7. **测试**：plugin-lua 新增 5 条：`reverse_db_and_lookup_match_cpp_paths`、`opencc_global_matches_cpp_paths_and_methods`、`regex_global_matches_boost_semantics_and_errors`、`userdb_lifecycle_matches_cpp_semantics`（含只读打开与缺失库只读失败/重新 open）、`tabledb_plain_userdb_format_matches_cpp`（含加载补 code 尾空格、accessor reset/jump/iter、shared 回退与文件字节内容）；api 更新 4 条旧影子脚本：三个 UserDb 测试改 `UserDb(name, class)`+显式 `open/close`，`lua_opencc_and_regex_globals_work` 链接 `tools/oracle-fixtures/opencc` 到 `dir/opencc` 并用 `Opencc`，`reverse_lookup_returns_empty_without_database` 改为断言 `ReverseLookup("missing")==nil` + `ReverseDb` 缺失对象 lookup 空串。
 - 验证：`cargo fmt --all -- --check`、`cargo clippy -p dict -p gears -p plugin-lua --all-targets --offline -- -D warnings` 通过；全量 **1237 passed / 0 failed**；golden **382 cases / 0 差异 / 13 条已登记 / 0 过期**。未提交 git。
 - 边界：`ReverseLookup` 的 deployed staging 目录由 `storage::artifact_path` 的 `dir`/`dir/build` 近似；`DbAccessor` 为 query 时快照，不反映并发写；LevelDB 只读由 Lua 封装拦写（`rusty-leveldb` 无只读选项，底层仅 `create_if_missing=false`）；所有对象仍是 Lua 影子表 + native 句柄（非 C++ userdata 指针/GC 语义）；`Regex` 非上游 librime-lua 绑定，仅按本仓既有 API 对齐 boost 语义。
+
+## D-138 W3.7：双向候选 wire 全字段 + 真惰性调用协议 + 组件生命周期（2026-12-22）
+
+- 背景：Lua 调用链此前是「eager 收集 + 扁平候选重建」：translator/filter 一次性把协程 yield 收进 Vec，重建时只保留 `SimpleCandidate` 导致 Phrase/Sentence/Shadow/Uniquified 字段（entry/code/spans/word_lengths/type/preedit）丢失，`lua-select` 学习因 `code()` 丢失不写 userdb；filter 不传第三参 CandidateList，Lua→Rust 只有旧六字段编码；`init_component` 用 `pcall` 吞掉 init 错误，组件 Drop 不调 fini，同一模块多实例共享一个 env。
+- 决定：
+  1. **双向 wire**：Rust→Lua 候选 token 扩为 `entry` 10 字段（text/comment/preedit/weight/quality_len/commit_count/custom_code/remaining_code_length/matching_code_size/code ids）、Simple 加 preedit/code、Phrase/Sentence 加 code_string；Lua→Rust `__xime_encode_candidate_wire` 按同序编码候选状态并完整解码成 engine `CandidatePtr`（新增 `SentenceCandidate::restore`、Shadow/Uniquified 边界覆盖），translator/filter/processor 所有路径统一走该 wire；native 词条编码同步 10 字段。
+  2. **真惰性协程**：translator 在 Lua 侧注册 pending 状态（`begin/step/release`），创建即预取首候选，之后 peek/next 才 resume；filter 使用流式 `FILTER_NEED_INPUT` 协议，先不带输入推进、脚本请求输入时才拉上游，`apply` 预取首个候选；非 Candidate yield 与 Lua error 都按 C++ `LuaTranslation::Next error(2): ...` 记录并耗尽，不再接受普通 Lua 表。
+  3. **filter 三参数**：`func(translation, env, candidates)` 传入不透明 CandidateList 标记对象（用于转发嵌套 filter 的 `apply(inp, cands)`），不暴露内部内容（对齐 C++ 未注册 userdata 指针语义）。
+  4. **初始化与组件 env**：`__xime_component` 按 C++ Ticket 语义解析 `klass@alias`、`*require` 与子表，`env.name_space` 取 alias 或处方名；`init_component` 记录 autoload/sub-table/init/func type 错误到 `log.error`；每个组件实例按唯一 env key 存取 env，`fini`/`tags_match`/`func` 绑定该实例。
+  5. **生命周期**：四类组件 `Drop` 调用对应 `fini_component` 并输出 `Lua{Filter,Translator,Segmentor,Processor}::~... of <namespace> error(2): ...`；`LuaTranslation`/`LuaFilterTranslation` drop 触发 GC 节拍（256 取模全量 collect，其余 `collectgarbage("step",32)`）；`run_lua_memorize` 可接收真实 PhraseEntry components 构造成 CommitEntry elements。
+- 验证：plugin-lua 67 passed（新增 5 条覆盖惰性、字段保留、第三参、独立 env/fini/init 日志、非 Candidate 拒绝与 CommitEntry elements）；api 177 passed（`schema_lua_translator_adds_candidates` 改用真实 Candidate）；golden **382 cases / 0 差异 / 0 登记 / 0 过期**（清空全部 13 条 W3.7 登记）；全量 workspace 测试通过；fmt/clippy 过。未提交 git。
+- 边界：Context/Menu/Segment 写操作与 notifier 仍为影子表（W3.8）；Component.Processor/Segmentor/Filter/ScriptTranslator/TableTranslator 高级桥接与 sample/wanxiang 兼容归 W3.9；Lua 侧 `Translation(func,...)` 的 `__gc` 节拍未单独挂 metatable。
+
+## D-139 W3.8：Lua 通知器直连真实 Engine Context + 状态双向同步（2026-12-22）
+
+- 背景：W3.7 前通知器是 Session 在若干点手动 `fire_*` 的全局影子：只同步 last env、update/commit 等状态常为旧值，option/property/delete 在部分路径漏发，Lua 侧 `ctx:set_option/set_property/clear` 只改影子不回写 Engine，context 的候选菜单/选中项/options 读取不可靠；schema 装配对 processor/filter 存在重复 init。
+- 决定：
+  1. **快照同步**：`LuaRuntime::sync_context(&Context)` 序列化 input/caret/segments（含 status/tags/selected_index/prompt/段菜单候选）/context 菜单候选与高亮/options/properties/commit history/commit text 到 Lua；prelude 原位刷新共享 options/properties、构建静态 Menu 视图，并据此提供 `has_menu`、`get_selected_candidate`、`get_commit_text`。
+  2. **直连通知链**：Session 在 schema 装配末尾为每个 runtime 连接真实 Context 的 update/select/commit/delete/option/property/unhandled_key 回调（回调先 sync_context 再 fire Lua notifier）；切换 schema 时按保存的连接 id 断开；`set_input` 内引擎 context.set_input 的中间 update 用 `AtomicBool` 暂缓，组合完成后手动同步并触发最终 update；移除重复的手动 fire。
+  3. **写回队列**：Lua `set_option/set_property/clear/clear_transient/input 编辑/highlight` 与既有 select/delete/confirm/commit action 进入自定界 ContextOps wire 队列；processor 路径在 `&mut Context` 上立即应用，其他路径由 Session/facade 的 `drain_lua_writes` 在安全点应用；应用期间屏蔽该 runtime 的直连回调，避免与 Lua 本地通知重复；回调后对 shadow `ctx.input` 做差异收集为 `set_input` op。
+  4. **实例 env 生命周期**：schema 为每个 Lua 组件条目生成稳定 env key，装配时 `init_component_keyed` 一次，组件工厂使用 `bound` 复用该 env（processor/filter/translator/segmentor），修复通知器注册过晚与 shadow/engine filter 重复 init。
+  5. **选项/菜单/选中项与 super**：translator/filter/processor/segmentor 调用前同步完整 Context；`super()` 位为 X11 `1<<26`（延续 W3.2 修正）并加入 processor 提交验证。
+- 验证：api 179 passed（新增 W3.8 通知/写回/super 两条），plugin-lua 67 passed，全 workspace 测试通过；golden **382 cases / 0 差异 / 0 登记 / 0 过期**；fmt/clippy 通过。未提交 git。
+- 边界：Context 仍是影子表 + 队列回写，非 C++ userdata 指针同步重入；回调内 select/confirm 在安全点应用；W3.9 继续处理 sample/wanxiang 高级组件桥接。
+
+## D-140 W3.9：万象兼容清单、Component 桥接与高级脚本运行面（2026-12-22）
+
+- 背景：W3.8 后 Context 已有通知器与写队列，但高级万象脚本仍暴露缺口：`algo` 正则仅支持 Rust `regex`（lookaround 万象模式被拒）；`Segment.prompt` 因原表自带 `prompt` 键绕过 `__newindex` 无法回写；空输入影子仍伪造段；`commit_history` 无 `iter`/丢类型；`Composition:add_segment` 不回写（user_predict 预测 panel 无法翻译）；组件 init 时 property/option 写入在首次同步丢失；`Component.*` 仅有一个字典查询 stub；通知器 pcall 吞回调错误。
+- 决定：
+  1. **正则**：`algo` 依赖切 `fancy-regex`（支持 lookaround/反向引用），`Transformation` 用 `try_replacen`、`Erasion` 用 `is_match` Result 语义；保留 Boost `\l`/`\u` 翻译与替换 `$N` 规范化。
+  2. **Segment/Context 语义修正**：`segment.prompt` 存 `_prompt` 经 `__newindex` 队列 `segment_prompt` 回真实段；`clear_non_confirmed_composition`/`refresh_non_confirmed_composition` 按状态移除未确认段并通知；`__xime_make_env("")` 保留既有测试语义而 `sync_context` 空输入不造 fallback 段；`commit_history` 同步类型，`iter()` 对齐 C++ 反向迭代协议返回 `(cursor, record)`；`engine:process_key` 队列合成键；`Composition:add_segment` 发 `add_segment` op。
+  3. **写回与重组**：`apply_context_ops` 返回组合是否变化；Session `drain_lua_writes` 在组合变化时重新 `engine.compose()` 并从末段菜单同步 context 菜单（让空段 panel 的 Lua translator 候选进入菜单）；schema 装配前 `mark_attached` 并在 switch 结束 drain，确保 init 期 property/option 写入落到真实 Context（user_predict session property）。
+  4. **Component/sample 桥接**：prelude 实现 `Component.Processor/Segmentor/Filter/Translator/ScriptTranslator/TableTranslator` 参数规范（3/4 参、schema 覆盖、`klass@alias`）、`Component.Translator` 字典查询/属性/回调方法、常见 processor 行为（speller/selector/editor）、filter（single_char/uniquifier/passthrough）、segmentor passthrough；`Switcher` 补 `attached_engine/user_config/is_auto_save/select_next_schema/process_key/activate/deactivate`；未知组件记录 `error creating ...` 返回 nil。
+  5. **错误可见性**：通知器 `fire` 与 commit notifier `pcall` 失败记录 `Context::Notifier error(2): ...`；万象全脚本测试替换 `log.error` 捕获断言初始化零隐藏错误；坏 init/缺失模块测试验证真实错误文本。
+- 验证：新增 `wanxiang_compat_test`（含专项/真实包），`component_compat_test` 2 条，api `wanxiang_compat` 8 条；`tools/wanxiang_acceptance.sh` 通过；`WANXIANG_LUA=/tmp/wx-new/lua` user_predict 学习/预测通过；synthetic golden **382 / 0 / 0 / 0**；全 workspace 测试通过；fmt/clippy 通过。未提交 git。
+- 边界：Context 仍为影子表+队列回写；Component.Processor/Segmentor/Filter 仅模拟 sample 常用子集，非完整原生 gear 指针；user_predict v18.4+ 依赖包内更新版 wanxiang.lua helper；旧万象包无 user_predict 测试显式跳过。

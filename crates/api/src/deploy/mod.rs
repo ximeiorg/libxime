@@ -74,6 +74,102 @@ fn artifacts_up_to_date(
     prism.dict_file_checksum() == dict_checksum && prism.schema_file_checksum() == schema_checksum
 }
 
+pub(crate) fn apply_context_ops(
+    context: &mut engine::context::Context,
+    ops: Vec<(String, String, String)>,
+) -> bool {
+    let mut composition_changed = false;
+    for (kind, arg1, arg2) in ops {
+        match kind.as_str() {
+            "option" => context.set_option(&arg1, arg2 == "1"),
+            "property" => context.set_property(&arg1, &arg2),
+            "clear_transient" => context.clear_transient_options(),
+            "clear" => {
+                context.clear();
+                composition_changed = true;
+            }
+            "set_input" => {
+                context.set_input(arg1);
+                if let Ok(caret) = arg2.parse::<usize>() {
+                    context.set_caret_pos(caret);
+                }
+                composition_changed = true;
+            }
+            "push_input" => {
+                context.push_input(&arg1);
+                composition_changed = true;
+            }
+            "pop_input" => {
+                context.pop_input(arg1.parse::<usize>().unwrap_or(1));
+                composition_changed = true;
+            }
+            "delete_input" => {
+                context.delete_input(arg1.parse::<usize>().unwrap_or(1));
+                composition_changed = true;
+            }
+            "highlight" => {
+                context.highlight(arg1.parse::<usize>().unwrap_or(0));
+            }
+            "refresh_non_confirmed" => {
+                context.refresh_non_confirmed_composition();
+                composition_changed = true;
+            }
+            "process_key" => {
+                let keycode = arg1.parse::<u32>().unwrap_or(0);
+                let modifier = arg2.parse::<i32>().unwrap_or(0);
+                context
+                    .push_synthetic_key(engine::key_event::KeyEvent::new(keycode, modifier), None);
+            }
+            "segment_prompt" => {
+                let (start, end) = arg1
+                    .split_once(':')
+                    .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)))
+                    .unwrap_or((usize::MAX, usize::MAX));
+                let segments = context.composition_mut().segments_mut();
+                let position = segments
+                    .iter()
+                    .rposition(|segment| segment.start == start && segment.end == end)
+                    .or_else(|| segments.len().checked_sub(1));
+                if let Some(index) = position
+                    && let Some(segment) = segments.get_mut(index)
+                {
+                    segment.prompt = arg2;
+                }
+            }
+            "add_segment" => {
+                let (start, end) = arg1
+                    .split_once(':')
+                    .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)))
+                    .unwrap_or((0, 0));
+                let current_start = context
+                    .composition()
+                    .segments()
+                    .last()
+                    .map_or(0, |segment| segment.end);
+                if start == current_start {
+                    let segments = context.composition_mut().segments_mut();
+                    if let Some(last) = segments.last_mut()
+                        && last.end == end
+                    {
+                        for tag in arg2.split(',').filter(|tag| !tag.is_empty()) {
+                            last.tags.insert(tag.to_string());
+                        }
+                    } else {
+                        let mut segment = engine::segmentation::Segment::new(start, end);
+                        for tag in arg2.split(',').filter(|tag| !tag.is_empty()) {
+                            segment.tags.insert(tag.to_string());
+                        }
+                        segments.push(segment);
+                        composition_changed = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    composition_changed
+}
+
 pub(crate) struct LuaPipelineProcessor {
     pub(crate) processor: plugin_lua::LuaProcessor,
 }
@@ -87,6 +183,7 @@ impl engine::processor::Processor for LuaPipelineProcessor {
     ) -> engine::processor::ProcessResult {
         use engine::processor::ProcessResult;
         let input = context.input().to_string();
+        self.processor.sync_context(context);
         let mut candidates = Vec::new();
         if let Some(menu) = context.menu_mut() {
             for index in 0..menu.candidate_count() {
@@ -95,10 +192,18 @@ impl engine::processor::Processor for LuaPipelineProcessor {
                 }
             }
         }
+        let selected = context.highlighted_index();
         let (status, new_input, commit) =
             self.processor
-                .process(key.keycode(), key.modifier(), &input, &candidates, 0);
-        for (kind, value) in self.processor.take_actions() {
+                .process(key.keycode(), key.modifier(), &input, &candidates, selected);
+        let context_ops = self.processor.take_context_ops();
+        let actions = self.processor.take_actions();
+        let suppressed = !context_ops.is_empty() || !actions.is_empty();
+        if suppressed {
+            self.processor.suppress_notifiers(true);
+        }
+        apply_context_ops(context, context_ops);
+        for (kind, value) in actions {
             match kind.as_str() {
                 "select" => {
                     let index = value.parse::<usize>().unwrap_or(0);
@@ -119,6 +224,9 @@ impl engine::processor::Processor for LuaPipelineProcessor {
                 "commit" => {}
                 _ => {}
             }
+        }
+        if suppressed {
+            self.processor.suppress_notifiers(false);
         }
         match status {
             0 => ProcessResult::Rejected,

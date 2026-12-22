@@ -54,6 +54,8 @@ impl Session {
                 correction.set_taps(self.correction_taps.clone());
             }
         }
+        self.lua_update_suppressed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.engine.set_input(input);
         self.syllable_spans = self.syllable_spans_for(input);
         self.engine
@@ -542,7 +544,11 @@ impl Session {
         }
         // 上下文更新后通知 Lua，
         // 让 `ctx.update_notifier` 监听者看到本轮最新组合与候选。
+        self.drain_lua_writes();
         self.run_lua_update();
+        self.drain_lua_writes();
+        self.lua_update_suppressed
+            .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// 丢弃处理器留下的挂起提交请求（候选选择走原生链路时）。

@@ -957,7 +957,12 @@ impl Session {
         self.last_commit_type = Some(candidate_type.to_string());
         self.commit_serial = self.commit_serial.wrapping_add(1);
         self.push_commit_history_sync(text, candidate_type, sync_context);
-        self.run_lua_memorize(text);
+        match components {
+            Some(entries) if !entries.is_empty() => {
+                self.run_lua_memorize_with_entries(text, entries)
+            }
+            _ => self.run_lua_memorize(text),
+        }
     }
 
     pub fn commit_history(&self) -> &[CommitRecord] {
@@ -986,6 +991,7 @@ impl Session {
     pub fn commit_text_typed(&mut self, text: &str, commit_type: &str) {
         self.page_no = 0;
         // 提交先发 commit 信号，再 `Clear()` 触发 update。
+        self.engine.context_mut().set_commit_notify_text(text);
         self.engine.context_mut().notify_commit();
         self.engine.set_input("");
         // 上屏即清空组合与候选，否则旧菜单会留到下一次输入里。
@@ -1009,6 +1015,7 @@ impl Session {
             .map_or(input.clone(), |(prefix, _)| prefix.to_string());
         self.page_no = 0;
         // 同 `commit_text_typed`：commit 信号先于 Clear 的 update。
+        self.engine.context_mut().set_commit_notify_text(&text);
         self.engine.context_mut().notify_commit();
         self.engine.set_input("");
         self.engine.context_mut().clear_menu();

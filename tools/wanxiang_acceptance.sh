@@ -22,8 +22,17 @@ fi
 echo "==> super_filter"
 WANXIANG_LUA="$ROOT" cargo test -p plugin-lua wanxiang_super_filter_smoke -- --ignored --nocapture
 
+echo "==> scripts and auto_phrase"
+WANXIANG_LUA="$SOURCE" cargo test -p plugin-lua --test wanxiang_compat_test -- --ignored --nocapture
+
 echo "==> partial_commit"
 WANXIANG_LUA="$SOURCE" cargo test -p api --test wanxiang_partial_commit -- --ignored --nocapture
+
+echo "==> wanxiang compatibility"
+WANXIANG_LUA="$SOURCE" cargo test -p api --test wanxiang_compat -- --ignored --nocapture
+
+echo "==> super_lookup"
+WANXIANG_LUA="$SOURCE" cargo test -p api --test api_session_test wanxiang_super_lookup_initializes_and_translates -- --ignored --nocapture
 
 if [ -n "${WANXIANG_ROOT:-}" ]; then
   echo "==> full schema switch"

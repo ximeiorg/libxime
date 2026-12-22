@@ -57,16 +57,21 @@ pub(crate) fn native_projection_apply(vm: &mut Vm, fs: u32, nargs: u32) -> Resul
     let Some(mut text) = lua_bytes(&vm.nat_arg(fs, nargs, 1)) else {
         return Ok(vm.nat_return(fs, &[Value::Nil]));
     };
+    let keep_original = !matches!(vm.nat_arg(fs, nargs, 2), Value::Nil | Value::Bool(false));
+    let original = text.clone();
     let modified = projections()
         .lock()
         .expect("projection registry")
         .items
         .get_mut(&id)
         .is_some_and(|projection| projection.apply_str(&mut text));
-    if modified {
-        let value = Value::Str(vm.heap.intern(text.as_bytes()));
-        Ok(vm.nat_return(fs, &[value]))
+    let value = if modified {
+        text
+    } else if keep_original {
+        original
     } else {
-        Ok(vm.nat_return(fs, &[Value::Nil]))
-    }
+        String::new()
+    };
+    let value = Value::Str(vm.heap.intern(value.as_bytes()));
+    Ok(vm.nat_return(fs, &[value]))
 }

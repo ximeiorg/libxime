@@ -43,6 +43,11 @@ pub struct Session {
     pub(super) user_db_tabledb: bool,
     pub(super) lua_filters: Vec<plugin_lua::LuaFilter>,
     pub(super) lua_runtimes: Vec<std::sync::Arc<std::sync::Mutex<plugin_lua::LuaRuntime>>>,
+    /// 已接入 Engine Context 的 Lua 通知回调 `(kind, connection_id)`。
+    pub(super) lua_notifier_ids: Vec<(u8, u64)>,
+    /// `Session::set_input` 内部 `engine.set_input` 触发 update 时暂缓直连
+    /// Lua update 回调，统一在组合完成后由 `run_lua_update` 发一次。
+    pub(super) lua_update_suppressed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) correction: Option<std::sync::Arc<std::sync::Mutex<CorrectionTranslator>>>,
     pub(super) correction_taps: Vec<TapInfo>,
     pub(super) predictor: Option<PredictEngine>,

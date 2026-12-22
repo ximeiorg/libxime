@@ -162,21 +162,190 @@ impl Session {
         self.engine.context_mut().clear_menu();
     }
 
-    pub(crate) fn run_lua_select(&mut self) {
-        for runtime in &self.lua_runtimes {
-            if let Ok(runtime) = runtime.lock() {
-                runtime.fire_select();
+    pub(crate) fn disconnect_lua_notifiers(&mut self) {
+        let ids = std::mem::take(&mut self.lua_notifier_ids);
+        let context = self.engine.context_mut();
+        for (kind, id) in ids {
+            match kind {
+                0 => context.disconnect_update(id),
+                1 => context.disconnect_select(id),
+                2 => context.disconnect_commit(id),
+                3 => context.disconnect_delete(id),
+                4 => context.disconnect_option(id),
+                5 => context.disconnect_property(id),
+                6 => context.disconnect_unhandled_key(id),
+                _ => {}
             }
         }
     }
 
+    /// 把各 LuaRuntime 的通知回调接到真实 Engine Context 通知器。
+    pub(crate) fn attach_lua_notifiers(&mut self) {
+        self.disconnect_lua_notifiers();
+        for runtime in self.lua_runtimes.clone() {
+            if let Ok(locked) = runtime.lock() {
+                locked.mark_attached();
+            }
+            let suppressed = self.lua_update_suppressed.clone();
+            let rt = runtime.clone();
+            let id = self.engine.context_mut().connect_update(move |ctx| {
+                if suppressed.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                if let Ok(runtime) = rt.lock()
+                    && !runtime.notifiers_suppressed()
+                {
+                    runtime.sync_context(ctx);
+                    runtime.fire_update();
+                }
+            });
+            self.lua_notifier_ids.push((0, id));
+            let rt = runtime.clone();
+            let id = self.engine.context_mut().connect_select(move |ctx| {
+                if let Ok(runtime) = rt.lock()
+                    && !runtime.notifiers_suppressed()
+                {
+                    runtime.sync_context(ctx);
+                    runtime.fire_select();
+                }
+            });
+            self.lua_notifier_ids.push((1, id));
+            let rt = runtime.clone();
+            let id = self.engine.context_mut().connect_commit(move |ctx| {
+                if let Ok(runtime) = rt.lock()
+                    && !runtime.notifiers_suppressed()
+                {
+                    let text = ctx
+                        .commit_notify_text()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| engine::composition::commit_text(ctx.composition()));
+                    runtime.sync_context(ctx);
+                    runtime.fire_commit(&text);
+                }
+            });
+            self.lua_notifier_ids.push((2, id));
+            let rt = runtime.clone();
+            let id = self.engine.context_mut().connect_delete(move |ctx| {
+                if let Ok(runtime) = rt.lock()
+                    && !runtime.notifiers_suppressed()
+                {
+                    runtime.sync_context(ctx);
+                    runtime.fire_delete();
+                }
+            });
+            self.lua_notifier_ids.push((3, id));
+            let rt = runtime.clone();
+            let id = self
+                .engine
+                .context_mut()
+                .connect_option(move |ctx, option| {
+                    if let Ok(runtime) = rt.lock()
+                        && !runtime.notifiers_suppressed()
+                    {
+                        runtime.sync_context(ctx);
+                        runtime.fire_option(option);
+                    }
+                });
+            self.lua_notifier_ids.push((4, id));
+            let rt = runtime.clone();
+            let id = self
+                .engine
+                .context_mut()
+                .connect_property(move |ctx, property| {
+                    if let Ok(runtime) = rt.lock()
+                        && !runtime.notifiers_suppressed()
+                    {
+                        runtime.sync_context(ctx);
+                        runtime.fire_property(property);
+                    }
+                });
+            self.lua_notifier_ids.push((5, id));
+            let rt = runtime.clone();
+            let id = self
+                .engine
+                .context_mut()
+                .connect_unhandled_key(move |ctx, key| {
+                    if let Ok(runtime) = rt.lock()
+                        && !runtime.notifiers_suppressed()
+                    {
+                        runtime.sync_context(ctx);
+                        runtime.notify_unhandled_key(key.keycode(), key.modifier());
+                    }
+                });
+            self.lua_notifier_ids.push((6, id));
+        }
+    }
+
+    /// 应用 Lua 脚本/通知回调排队的 Context 写操作。
+    pub(crate) fn drain_lua_writes(&mut self) {
+        let runtimes = self.lua_runtimes.clone();
+        for runtime in runtimes {
+            let (ops, actions) = match runtime.lock() {
+                Ok(locked) => (locked.take_context_ops(), locked.take_actions()),
+                Err(_) => continue,
+            };
+            if ops.is_empty() && actions.is_empty() {
+                continue;
+            }
+            if let Ok(locked) = runtime.lock() {
+                locked.suppress_notifiers(true);
+            }
+            let composition_changed =
+                crate::deploy::apply_context_ops(self.engine.context_mut(), ops);
+            for (kind, value) in actions {
+                let context = self.engine.context_mut();
+                match kind.as_str() {
+                    "select" => {
+                        let index = value.parse::<usize>().unwrap_or(0);
+                        context.select(index);
+                    }
+                    "confirm" => {
+                        context.confirm_current_selection();
+                    }
+                    "delete" => {
+                        context.delete_current_selection();
+                    }
+                    "commit" => {
+                        let input = context.input().to_string();
+                        if !input.is_empty() {
+                            context.request_commit(input, "raw");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Ok(locked) = runtime.lock() {
+                locked.suppress_notifiers(false);
+            }
+            if composition_changed {
+                self.engine.compose();
+                let segment_menu_ready = self
+                    .engine
+                    .context()
+                    .composition()
+                    .segments()
+                    .last()
+                    .and_then(|segment| segment.menu.as_ref())
+                    .is_some_and(|menu| !menu.borrow().empty());
+                if segment_menu_ready {
+                    self.engine.context_mut().clear_menu();
+                    self.sync_segment_menu();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn run_lua_select(&mut self) {
+        // 直连 engine select_notifier 已负责转发（旧调用点保留占位）。
+    }
+
     /// 上下文更新时通知 Lua。
     pub(crate) fn run_lua_update(&mut self) {
-        let input = self.engine.context().input().to_string();
+        let context = self.engine.context();
         for runtime in &self.lua_runtimes {
             if let Ok(runtime) = runtime.lock() {
-                // 通知前先同步 ctx，否则 Lua 看到的仍是上一轮输入。
-                runtime.update_context(&input);
+                // 通知前先同步完整 ctx，否则 Lua 看到的仍是上一轮输入/候选。
+                runtime.sync_context(context);
                 runtime.fire_update();
             }
         }
@@ -211,27 +380,29 @@ impl Session {
 
     /// 删除候选时通知 Lua。
     pub(crate) fn run_lua_delete(&mut self) {
-        for runtime in &self.lua_runtimes {
-            if let Ok(runtime) = runtime.lock() {
-                runtime.fire_delete();
-            }
-        }
-    }
-
-    /// 属性变更时通知 Lua。
-    pub(crate) fn run_lua_property(&mut self, name: &str) {
-        for runtime in &self.lua_runtimes {
-            if let Ok(runtime) = runtime.lock() {
-                runtime.fire_property(name);
-            }
-        }
+        // 直连 engine delete_notifier 已负责转发（旧调用点保留占位）。
     }
 
     pub(crate) fn run_lua_memorize(&mut self, text: &str) {
         for runtime in &self.lua_runtimes {
             if let Ok(runtime) = runtime.lock() {
                 runtime.run_memorize(text);
-                runtime.fire_commit(text);
+            }
+        }
+    }
+
+    pub(crate) fn run_lua_memorize_with_entries(
+        &mut self,
+        text: &str,
+        entries: &[engine::candidate::PhraseEntry],
+    ) {
+        for runtime in &self.lua_runtimes {
+            if let Ok(runtime) = runtime.lock() {
+                if entries.is_empty() {
+                    runtime.run_memorize(text);
+                } else {
+                    runtime.run_memorize_with_entries(text, entries);
+                }
             }
         }
     }

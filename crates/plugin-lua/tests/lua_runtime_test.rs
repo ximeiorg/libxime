@@ -1,3 +1,4 @@
+use engine::candidate::Candidate as _;
 use engine::filter::Filter;
 use plugin_lua::{LuaCandidate, LuaRuntime};
 
@@ -2746,4 +2747,395 @@ true|c=1 d=0 t=1|true"
 #@/rime_version\t1.18.0\nhao\t好\t\nni \t你\tc=1 d=0.5 t=2\n"
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+// W3.7：真实 inert 惰性翻译协程（构造预取首个，后续按需推进）。
+#[test]
+fn lua_translator_is_lazy_and_prefetches_first_candidate() {
+    use engine::segmentation::Segmentation;
+    use engine::translator::Translator;
+    use plugin_lua::LuaTranslator;
+    use std::sync::{Arc, Mutex};
+
+    let dir = std::env::temp_dir().join(format!("xime-lua-lazy-tr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("lazy_tr.lua"),
+        r#"
+local M = {}
+function M.func(input, seg, env)
+  __step = (__step or 0) + 1
+  yield(Candidate("lazy", 0, 1, "one", ""))
+  __step = (__step or 0) + 1
+  yield(Candidate("lazy", 0, 1, "two", ""))
+end
+return M
+"#,
+    )
+    .unwrap();
+    let runtime = Arc::new(Mutex::new(LuaRuntime::new()));
+    runtime
+        .lock()
+        .unwrap()
+        .add_package_path(&dir.to_string_lossy());
+    let mut translator = LuaTranslator::new(runtime.clone(), "lazy_tr");
+    let mut segmentation = Segmentation::default();
+    segmentation.reset("a");
+    let mut translation = translator
+        .translate("a", &segmentation)
+        .expect("translation");
+    assert_eq!(
+        runtime
+            .lock()
+            .unwrap()
+            .eval_text("return tostring(__step)")
+            .unwrap(),
+        "1"
+    );
+    assert_eq!(translation.peek().unwrap().text(), "one");
+    assert_eq!(
+        runtime
+            .lock()
+            .unwrap()
+            .eval_text("return tostring(__step)")
+            .unwrap(),
+        "1"
+    );
+    assert!(translation.next());
+    assert_eq!(translation.peek().unwrap().text(), "two");
+    assert_eq!(
+        runtime
+            .lock()
+            .unwrap()
+            .eval_text("return tostring(__step)")
+            .unwrap(),
+        "2"
+    );
+    assert!(translation.next());
+    assert!(translation.peek().is_none());
+    assert!(translation.exhausted());
+    drop(translation);
+    drop(translator);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// W3.7：filter 三参数 CandidateList、全字段候选保留与真实惰性拉取。
+#[test]
+fn lua_filter_preserves_phrase_fields_and_receives_candidate_list() {
+    use engine::candidate::{PhraseCandidate, PhraseEntry, StaticSpansSyllabifier};
+    use engine::spans::Spans;
+    use engine::translation::FifoTranslation;
+    use plugin_lua::LuaFilter;
+    use std::sync::{Arc, Mutex};
+
+    let dir = std::env::temp_dir().join(format!("xime-lua-full-filter-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("full_filter.lua"),
+        r#"
+local M = {}
+function M.func(input, env, cands)
+  assert(cands ~= nil)
+  __third_arg = cands.__xime_candidate_list == true
+  for cand in input:iter() do
+    local p = cand:to_phrase()
+    p.comment = "X" .. cand.comment
+    p.preedit = "PRE"
+    __input_quality = cand.quality
+    __input_start = cand.start
+    yield(cand)
+  end
+end
+return M
+"#,
+    )
+    .unwrap();
+    let runtime = Arc::new(Mutex::new(LuaRuntime::new()));
+    runtime
+        .lock()
+        .unwrap()
+        .add_package_path(&dir.to_string_lossy());
+    let mut filter = LuaFilter::new(runtime.clone(), "full_filter");
+    let mut source = FifoTranslation::new();
+    let phrase = PhraseCandidate::new(
+        "phrase",
+        0,
+        5,
+        PhraseEntry {
+            text: "你好".to_string(),
+            comment: "orig".to_string(),
+            weight: -14.5,
+            quality_len: 1.25,
+            commit_count: 3,
+            custom_code: "cc".to_string(),
+            remaining_code_length: 2,
+            matching_code_size: 1,
+            code: vec![16, 21],
+            ..PhraseEntry::default()
+        },
+    )
+    .with_quality(0.75)
+    .with_code_string("ni hao")
+    .with_syllabifier(Arc::new(StaticSpansSyllabifier::new(Spans::from_spans(&[
+        (0, 5),
+    ]))));
+    source.append(Arc::new(phrase));
+    let mut filtered = filter.apply(Box::new(source), &mut Vec::new());
+    let candidate = filtered.peek().expect("candidate");
+    let preserved = candidate
+        .as_any()
+        .downcast_ref::<PhraseCandidate>()
+        .expect("phrase kind preserved");
+    assert_eq!(preserved.entry().text, "你好");
+    assert_eq!(preserved.entry().comment, "Xorig");
+    assert_eq!(preserved.entry().preedit, "PRE");
+    assert_eq!(preserved.entry().code, vec![16, 21]);
+    assert_eq!(preserved.entry().weight, -14.5);
+    assert_eq!(preserved.entry().quality_len, 1.25);
+    assert_eq!(preserved.entry().commit_count, 3);
+    assert_eq!(preserved.entry().custom_code, "cc");
+    assert_eq!(preserved.entry().remaining_code_length, 2);
+    assert_eq!(preserved.entry().matching_code_size, 1);
+    assert_eq!(preserved.quality(), 0.75);
+    assert_eq!(preserved.code(), Some("ni hao"));
+    assert_eq!(
+        preserved.spans().vertices(),
+        Spans::from_spans(&[(0, 5)]).vertices()
+    );
+    assert_eq!(
+        runtime
+            .lock()
+            .unwrap()
+            .eval_text("return tostring(__third_arg) .. ':' .. tostring(__input_quality) .. ':' .. tostring(__input_start)")
+            .unwrap(),
+        "true:0.75:0"
+    );
+    assert!(filtered.next());
+    assert!(filtered.peek().is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lua_filter_is_lazy_when_script_ignores_input() {
+    use engine::candidate::{CandidatePtr, SimpleCandidate};
+    use engine::translation::{FifoTranslation, Translation};
+    use plugin_lua::LuaFilter;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    struct CountingTranslation {
+        inner: FifoTranslation,
+        peeks: Arc<AtomicUsize>,
+        nexts: Arc<AtomicUsize>,
+    }
+    impl Translation for CountingTranslation {
+        fn next(&mut self) -> bool {
+            self.nexts.fetch_add(1, Ordering::Relaxed);
+            self.inner.next()
+        }
+        fn peek(&mut self) -> Option<CandidatePtr> {
+            self.peeks.fetch_add(1, Ordering::Relaxed);
+            self.inner.peek()
+        }
+        fn exhausted(&self) -> bool {
+            self.inner.exhausted()
+        }
+        fn set_exhausted(&mut self, exhausted: bool) {
+            self.inner.set_exhausted(exhausted);
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("xime-lua-lazy-filter-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("lazy_filter.lua"),
+        r#"
+local M = {}
+function M.func(input, env, cands)
+  yield(Candidate("lazy", 0, 1, "constant", ""))
+end
+return M
+"#,
+    )
+    .unwrap();
+    let runtime = Arc::new(Mutex::new(LuaRuntime::new()));
+    runtime
+        .lock()
+        .unwrap()
+        .add_package_path(&dir.to_string_lossy());
+    let mut filter = LuaFilter::new(runtime, "lazy_filter");
+    let peeks = Arc::new(AtomicUsize::new(0));
+    let nexts = Arc::new(AtomicUsize::new(0));
+    let mut inner = FifoTranslation::new();
+    for text in ["a", "b", "c"] {
+        inner.append(Arc::new(SimpleCandidate::new("table", 0, 1, text)) as CandidatePtr);
+    }
+    let source = CountingTranslation {
+        inner,
+        peeks: peeks.clone(),
+        nexts: nexts.clone(),
+    };
+    let mut filtered = filter.apply(Box::new(source), &mut Vec::new());
+    assert_eq!(filtered.peek().unwrap().text(), "constant");
+    assert_eq!(peeks.load(Ordering::Relaxed), 0);
+    assert_eq!(nexts.load(Ordering::Relaxed), 0);
+    assert!(filtered.next());
+    assert!(filtered.peek().is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lua_components_have_independent_env_fini_and_init_errors_visible() {
+    use engine::translation::FifoTranslation;
+    use plugin_lua::LuaFilter;
+    use std::sync::{Arc, Mutex};
+
+    let dir = std::env::temp_dir().join(format!("xime-lua-lifecycle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("lifecycle.lua"),
+        r#"
+local M = {}
+function M.init(env)
+  env.n = 0
+  __inits = (__inits or 0) + 1
+end
+function M.fini(env)
+  __finis = (__finis or 0) + 1
+end
+function M.func(input, env, cands)
+  env.n = env.n + 1
+  yield(Candidate("life", 0, 1, tostring(env.n), ""))
+end
+return M
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("bad_init.lua"),
+        r#"
+local M = {}
+function M.init(env) error("boom-init") end
+function M.func(input, env) end
+return M
+"#,
+    )
+    .unwrap();
+    let runtime = Arc::new(Mutex::new(LuaRuntime::new()));
+    {
+        let locked = runtime.lock().unwrap();
+        locked.add_package_path(&dir.to_string_lossy());
+        locked
+            .eval(
+                r#"
+                __errors = {}
+                log.error = function(s) __errors[#__errors + 1] = tostring(s) end
+                return true
+                "#,
+            )
+            .unwrap();
+        locked.init_component("bad_init");
+        locked.init_component("definitely_missing_module_xyz");
+    }
+    {
+        let mut first = LuaFilter::new(runtime.clone(), "lifecycle");
+        let mut second = LuaFilter::new(runtime.clone(), "lifecycle");
+        let mut out1 = first.apply(Box::new(FifoTranslation::new()), &mut Vec::new());
+        let mut out2 = second.apply(Box::new(FifoTranslation::new()), &mut Vec::new());
+        assert_eq!(out1.peek().unwrap().text(), "1");
+        assert_eq!(out2.peek().unwrap().text(), "1");
+        drop(out1);
+        drop(out2);
+        drop(first);
+        drop(second);
+    }
+    let value = runtime
+        .lock()
+        .unwrap()
+        .eval_text(
+            r#"
+            local errors = table.concat(__errors, "\n")
+            return tostring(__inits) .. ":" .. tostring(__finis) .. ":" ..
+              tostring(errors:find("Lua Compoment of initialize  error:", 1, true) ~= nil) .. ":" ..
+              tostring(errors:find("boom-init", 1, true) ~= nil) .. ":" ..
+              tostring(errors:find("Lua Compoment of autoload error:", 1, true) ~= nil) .. ":" ..
+              tostring(errors:find("func type error expect function", 1, true) ~= nil)
+            "#,
+        )
+        .unwrap();
+    assert_eq!(value, "2:2:true:true:true:true");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lua_filter_rejects_non_candidate_yield_and_memorize_gets_real_elements() {
+    use engine::candidate::PhraseEntry;
+    use engine::translation::FifoTranslation;
+    use plugin_lua::LuaFilter;
+    use std::sync::{Arc, Mutex};
+
+    let dir = std::env::temp_dir().join(format!("xime-lua-badyield-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("bad_yield.lua"),
+        r#"
+local M = {}
+function M.func(input, env)
+  yield({ type = "lua", text = "bad" })
+end
+return M
+"#,
+    )
+    .unwrap();
+    let runtime = Arc::new(Mutex::new(LuaRuntime::new()));
+    runtime
+        .lock()
+        .unwrap()
+        .add_package_path(&dir.to_string_lossy());
+    let mut filter = LuaFilter::new(runtime.clone(), "bad_yield");
+    let mut filtered = filter.apply(Box::new(FifoTranslation::new()), &mut Vec::new());
+    assert!(filtered.peek().is_none());
+
+    let locked = runtime.lock().unwrap();
+    locked
+        .eval(
+            r#"
+            local mem = Memory(nil, nil)
+            mem:memorize(function(ce)
+              local entries = ce:get()
+              __memo = tostring(#entries) .. "|" .. entries[1].text .. "|" ..
+                entries[1].comment .. "|" .. entries[1].code:print() .. "|" ..
+                entries[1].weight
+            end)
+            return true
+            "#,
+        )
+        .unwrap();
+    locked.run_memorize_with_entries(
+        "你好",
+        &[
+            PhraseEntry {
+                text: "你".to_string(),
+                comment: "c1".to_string(),
+                code: vec![3, 4],
+                weight: -1.5,
+                ..PhraseEntry::default()
+            },
+            PhraseEntry {
+                text: "好".to_string(),
+                code: vec![5],
+                ..PhraseEntry::default()
+            },
+        ],
+    );
+    assert_eq!(
+        locked.eval_text("return __memo").unwrap(),
+        "2|你|c1|3,4|-1.5"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
