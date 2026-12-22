@@ -230,7 +230,9 @@ fn reverse_lookup_returns_empty_without_database() {
         .eval_text(
             r#"
             local db = ReverseLookup("missing")
-            return db:lookup("你")
+            assert(db == nil)
+            local direct = ReverseDb("missing.reverse.bin")
+            return direct:lookup("你")
             "#,
         )
         .unwrap();
@@ -2446,4 +2448,302 @@ blank|true|true|true|true|true|nil|true|nil"
         .unwrap();
     let updated = lua.take_schema_config_update().unwrap();
     assert_eq!(updated.get_string("").as_deref(), Some("root"));
+}
+
+// W3.6：ReverseDb / ReverseLookup 走真实部署路径（user 优先、shared 回退），
+// lookup_stems 查询 `\x1fstem` 键；ReverseLookup 加载失败返回 nil 而
+// ReverseDb 仍返回对象（lookup 恒空串）。
+#[test]
+fn reverse_db_and_lookup_match_cpp_paths() {
+    let root = std::env::temp_dir().join(format!("xime-lua-w36-reverse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let user = root.join("user");
+    let shared = root.join("shared");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::create_dir_all(&shared).unwrap();
+    let syllabary = vec!["ni".to_string(), "hao".to_string(), "zhuang".to_string()];
+    let entries = vec![
+        storage::reverse::ReverseEntry::new("你", 0, 1.0),
+        storage::reverse::ReverseEntry::new("好", 1, 1.0),
+        storage::reverse::ReverseEntry::new("庄", 2, 1.0),
+    ];
+    let mut stems = std::collections::BTreeMap::new();
+    stems.insert(
+        "你好".to_string(),
+        ["ni", "hao"]
+            .iter()
+            .map(|part| part.to_string())
+            .collect::<std::collections::BTreeSet<_>>(),
+    );
+    let db = storage::reverse::ReverseDb::build(&syllabary, &entries, &stems, 0).unwrap();
+    db.save(user.join("alpha.reverse.bin")).unwrap();
+    db.save(shared.join("beta.reverse.bin")).unwrap();
+
+    let lua = LuaRuntime::new();
+    lua.configure_search_paths(&user, &shared);
+    let value = lua
+        .eval_text(
+            r#"
+            local rl = ReverseLookup("alpha")
+            local rls = ReverseLookup("beta")
+            local missing = ReverseLookup("gamma")
+            local direct_shared = ReverseDb("beta.reverse.bin")
+            local direct_missing = ReverseDb("nope.reverse.bin")
+            return table.concat({
+              tostring(rl ~= nil), tostring(rls ~= nil), tostring(missing == nil),
+              rl:lookup("你"), rl:lookup("无"), rl:lookup_stems("你好"),
+              rls:lookup("好"), rls:lookup_stems("无"),
+              tostring(direct_shared ~= nil), direct_shared:lookup("好"),
+              tostring(direct_missing ~= nil), direct_missing:lookup("你"),
+              direct_missing:lookup_stems("你"),
+            }, "|")
+            "#,
+        )
+        .unwrap();
+    assert_eq!(value, "true|true|true|ni||hao ni|hao||true|hao|true||");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn copy_opencc_fixtures(target: &std::path::Path) {
+    std::fs::create_dir_all(target).unwrap();
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/oracle-fixtures/opencc");
+    for entry in std::fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().is_file() {
+            std::fs::copy(entry.path(), target.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+// W3.6：Opencc 仅按 `user_data_dir/opencc` → `shared_data_dir/opencc`
+// 加载（失败 nil，不回退内置配置）；convert_text 未变化返回原串；
+// convert_word 返回数组或 nil；random_convert_text 返回随机形式。
+#[test]
+fn opencc_global_matches_cpp_paths_and_methods() {
+    let root = std::env::temp_dir().join(format!("xime-lua-w36-opencc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let user = root.join("user");
+    let shared = root.join("shared");
+    std::fs::create_dir_all(&user).unwrap();
+    copy_opencc_fixtures(&shared.join("opencc"));
+
+    let lua = LuaRuntime::new();
+    lua.configure_search_paths(&user, &shared);
+    let value = lua
+        .eval_text(
+            r#"
+            local cc = Opencc("s2t.json")
+            local alias = OpenCC("s2t.json")
+            local missing = Opencc("missing.json")
+            local converted = cc:convert("汉语")
+            local unchanged = cc:convert_text("abc")
+            local forms = cc:convert_word("汉")
+            local no_forms = cc:convert_word("zzz")
+            local random = cc:random_convert_text("汉语")
+            return table.concat({
+              tostring(cc ~= nil), tostring(alias ~= nil), tostring(missing == nil),
+              converted, unchanged,
+              tostring(type(forms) == "table"), forms and tostring(#forms) or "nil",
+              forms and forms[1] or "",
+              tostring(no_forms == nil), random,
+            }, "|")
+            "#,
+        )
+        .unwrap();
+    assert_eq!(value, "true|true|true|漢語|abc|true|1|漢|true|漢語");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// W3.6：Regex 非法 pattern 记录并抛错；find 为 regex_search 首匹配文本，
+// is_match 为 regex_match 整串语义。
+#[test]
+fn regex_global_matches_boost_semantics_and_errors() {
+    let lua = LuaRuntime::new();
+    let value = lua
+        .eval_text(
+            r#"
+            local r = Regex("[a-z]+")
+            local full = Regex("a+")
+            local ok, err = pcall(Regex, "[")
+            return table.concat({
+              r:find("123abc456"), r:match("xxb"),
+              tostring(full:is_match("aaa")), tostring(full:is_match("baa")),
+              tostring(full:find("123") == nil),
+              tostring(ok), tostring(err ~= nil),
+            }, "|")
+            "#,
+        )
+        .unwrap();
+    assert_eq!(value, "abc|xxb|true|false|true|false|true");
+}
+
+// W3.6：LevelDb UserDb 真实生命周期：构造未加载、open/close、元数据、
+// disable/enable 只改标志、query("\1") 元数据键去前缀、持久化与删除。
+#[test]
+fn userdb_lifecycle_matches_cpp_semantics() {
+    let root = std::env::temp_dir().join(format!("xime-lua-w36-userdb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let lua = LuaRuntime::new();
+    lua.configure_search_paths(&root, &root);
+    let value = lua
+        .eval_text(
+            r#"
+            local missing_name = pcall(UserDb, nil, "userdb")
+            local missing_class = pcall(UserDb, "x")
+            local unknown = UserDb("x", "no_such_class")
+            local db = UserDb("ledger", "userdb")
+            local before = table.concat({
+              tostring(db ~= nil), db.name, tostring(db:loaded()), tostring(db._loaded),
+              tostring(db.read_only), tostring(db.disabled),
+              db.file_name:sub(-#".userdb"),
+            }, ",")
+            local open_first = db:open()
+            local open_again = db:open()
+            local update = db:update("k", "v")
+            local fetch = db:fetch("k")
+            local meta = {}
+            for k, v in db:query("\1"):iter() do
+              meta[#meta + 1] = k .. "=" .. v
+            end
+            table.sort(meta)
+            local meta_text = table.concat(meta, ",")
+            local disabled_ret = db:disable()
+            local disabled_text = tostring(disabled_ret) .. ":" .. tostring(db.disabled)
+            local update_disabled = db:update("k2", "v2")
+            db:enable()
+            local close = db:close()
+            local after_close = db:loaded()
+            local closed_update = db:update("k", "x")
+            local reopen = db:open()
+            local persisted = db:fetch("k")
+            local erase = db:erase("k")
+            local erased_missing = db:fetch("k") == nil
+            local close2 = db:close()
+            return table.concat({
+              tostring(missing_name), tostring(missing_class), tostring(unknown == nil),
+              before, tostring(open_first), tostring(open_again), tostring(update), fetch,
+              meta_text, disabled_text, tostring(update_disabled), tostring(close),
+              tostring(after_close), tostring(closed_update), tostring(reopen), persisted,
+              tostring(erase), tostring(erased_missing), tostring(close2),
+            }, "|")
+            "#,
+        )
+        .unwrap();
+    assert_eq!(
+        value,
+        "false|false|true|true,ledger,false,false,false,false,.userdb|true|false|true|v|\
+/db_name=ledger,/db_type=userdb,/rime_version=1.18.0|nil:true|true|true|false|false|true|v|\
+true|true|true"
+    );
+
+    // 只读打开：读取成功但 update 拒绝；缺失库只读打开失败，且 C++ 中
+    // read_only 置 true 后保持；随后 open 恢复并创建。
+    let readonly = lua
+        .eval_text(
+            r#"
+            local db = LevelDb("ledger")
+            local open = db:open_read_only()
+            local ro = db.read_only
+            local update = db:update("k", "changed")
+            local fetch = db:fetch("k2")
+            local close = db:close()
+            local ro_closed = db.read_only
+            local absent = LevelDb("absent_db")
+            local absent_open = absent:open_read_only()
+            local absent_ro = absent.read_only
+            local absent_loaded = absent:loaded()
+            local absent_close = absent:close()
+            local absent_create = absent:open()
+            local absent_update = absent:update("a", "b")
+            local absent_close2 = absent:close()
+            return table.concat({
+              tostring(open), tostring(ro), tostring(update), fetch, tostring(close),
+              tostring(ro_closed), tostring(absent_open), tostring(absent_ro),
+              tostring(absent_loaded), tostring(absent_close), tostring(absent_create),
+              tostring(absent_update), tostring(absent_close2),
+            }, "|")
+            "#,
+        )
+        .unwrap();
+    assert_eq!(
+        readonly,
+        "true|true|false|v2|true|false|false|true|false|false|true|true|true"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// W3.6：TableDb / plain_userdb 文本格式、加载时补 code 尾空格怪癖、
+// DbAccessor 的 reset/jump/iter（iter 返回 next_func + self）。
+// 同时验证 user 路径缺失时回退 shared 路径。
+#[test]
+fn tabledb_plain_userdb_format_matches_cpp() {
+    let root = std::env::temp_dir().join(format!("xime-lua-w36-tabledb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let user = root.join("user");
+    let shared = root.join("shared");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(
+        shared.join("fallback.userdb.txt"),
+        "# Rime user dictionary\n#@/db_name\tfallback\n#@/db_type\tuserdb\n#@/rime_version\t1.18.0\nni \t你\tc=1 d=0 t=1\n",
+    )
+    .unwrap();
+    let lua = LuaRuntime::new();
+    lua.configure_search_paths(&user, &shared);
+    let value = lua
+        .eval_text(
+            r#"
+            local db = TableDb("plain")
+            local file_suffix = db.file_name:sub(-#".userdb.txt")
+            local open = db:open()
+            local update1 = db:update("ni \t你", "c=1 d=0.5 t=2")
+            local update2 = db:update("hao\t好", "")
+            local rows = {}
+            for k, v in db:query("ni"):iter() do rows[#rows + 1] = k .. "=" .. v end
+            local acc = db:query("")
+            local all = {}
+            for k, v in acc:iter() do all[#all + 1] = k .. "=" .. v end
+            local reset_after_end = acc:reset()
+            local next_fn, state = acc:iter()
+            local first_key, first_value = next_fn(state, nil)
+            local jump_ok = acc:jump("hao")
+            local jump_key = acc:iter()(acc, nil)
+            local jump_out = acc:jump("zzz")
+            local close = db:close()
+            local second = TableDb("plain")
+            local open2 = second:open()
+            local reloaded = second:fetch("hao \t好")
+            local old_key_missing = second:fetch("hao\t好") == nil
+            second:close()
+            local shared_db = TableDb("fallback")
+            local shared_open = shared_db:open()
+            local shared_value = shared_db:fetch("ni \t你")
+            local shared_file = shared_db.file_name:find("/shared/", 1, true) ~= nil
+            shared_db:close()
+            return table.concat({
+              file_suffix, tostring(open), tostring(update1), tostring(update2),
+              rows[1] or "nil", table.concat(all, ","), tostring(reset_after_end),
+              tostring(first_key), jump_key or "nil", tostring(jump_ok), tostring(jump_out),
+              tostring(close), tostring(open2), tostring(reloaded == ""),
+              tostring(old_key_missing), tostring(shared_open), shared_value,
+              tostring(shared_file),
+            }, "|")
+            "#,
+        )
+        .unwrap();
+    assert_eq!(
+        value,
+        ".userdb.txt|true|true|true|ni \t你=c=1 d=0.5 t=2|\
+hao\t好=,ni \t你=c=1 d=0.5 t=2|true|hao\t好|hao\t好|true|false|true|true|true|true|\
+true|c=1 d=0 t=1|true"
+    );
+    let content = std::fs::read_to_string(user.join("plain.userdb.txt")).unwrap();
+    assert_eq!(
+        content,
+        "# Rime user dictionary\n#@/db_name\tplain\n#@/db_type\tuserdb\n\
+#@/rime_version\t1.18.0\nhao\t好\t\nni \t你\tc=1 d=0.5 t=2\n"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

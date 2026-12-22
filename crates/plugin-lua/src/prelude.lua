@@ -2169,16 +2169,23 @@ end
 local reverse_mt = {}
 reverse_mt.__index = reverse_mt
 function reverse_mt:lookup(text)
-  return __xime_reverse_lookup(__xime_memory_id or 0, self.name,
-    tostring(text or "")) or ""
+  return __xime_reverse_lookup_db(self._id, tostring(text or ""), false) or ""
 end
 function reverse_mt:lookup_stems(text)
-  return self:lookup(text)
+  return __xime_reverse_lookup_db(self._id, tostring(text or ""), true) or ""
 end
-function ReverseLookup(name)
-  return setmetatable({ name = tostring(name or "") }, reverse_mt)
+local function __xime_make_reverse(id)
+  if not id or id == 0 then return nil end
+  return setmetatable({ _id = id }, reverse_mt)
 end
-ReverseDb = ReverseLookup
+function ReverseLookup(dict_name)
+  return __xime_make_reverse(
+    __xime_reverse_lookup_new(__xime_memory_id or 0, tostring(dict_name or "")))
+end
+function ReverseDb(file)
+  return __xime_make_reverse(
+    __xime_reverse_db_new(__xime_memory_id or 0, tostring(file or "")))
+end
 
 local opencc_mt = {}
 opencc_mt.__index = opencc_mt
@@ -2186,18 +2193,19 @@ function opencc_mt:convert(text)
   return __xime_opencc_convert(self._id, tostring(text or ""))
 end
 function opencc_mt:convert_text(text) return self:convert(text) end
+function opencc_mt:random_convert_text(text)
+  return __xime_opencc_random_convert_text(self._id, tostring(text or ""))
+end
 function opencc_mt:convert_word(text)
-  local encoded = __xime_opencc_convert_word(self._id, tostring(text or ""))
-  if not encoded then return nil end
-  local forms = {}
-  for form in tostring(encoded):gmatch("[^\31]+") do forms[#forms + 1] = form end
-  return forms
+  return __xime_opencc_convert_word(self._id, tostring(text or ""))
 end
-function OpenCC(name)
-  local id = __xime_opencc_new and __xime_opencc_new(__xime_memory_id or 0, tostring(name or "")) or 0
+function Opencc(filename)
+  local id = __xime_opencc_new and
+    __xime_opencc_new(__xime_memory_id or 0, tostring(filename or "")) or 0
   if not id or id == 0 then return nil end
-  return setmetatable({ _id = id, name = tostring(name) }, opencc_mt)
+  return setmetatable({ _id = id }, opencc_mt)
 end
+OpenCC = Opencc
 
 local regex_mt = {}
 regex_mt.__index = regex_mt
@@ -2211,115 +2219,92 @@ function regex_mt:is_match(text)
   return __xime_regex_match(self._id, tostring(text or "")) == true
 end
 function Regex(pattern)
-  local id = __xime_regex_new and __xime_regex_new(tostring(pattern or "")) or 0
+  local id = __xime_regex_new(tostring(pattern or ""))
   if not id or id == 0 then return nil end
-  return setmetatable({ _id = id, pattern = tostring(pattern) }, regex_mt)
+  return setmetatable({ _id = id }, regex_mt)
 end
 
--- 轻量 UserDb 门面（内存实现；脚本 API 兼容优先，持久化后续接入 LevelDB）
-function UserDb(name, class)
-  local store = {}
-  local DB_PATH = nil
-  if rime_api and rime_api.get_user_data_dir then
-    local dir = rime_api.get_user_data_dir()
-    if dir and dir ~= "" then DB_PATH = dir .. "/" .. tostring(name) .. ".userdb.tsv" end
+-- W3.6：UserDb / LevelDb / TableDb / DbAccessor 对齐 `types_ext.cc`
+-- 的 `UserDbReg` / `DbAccessorReg`（真实 LevelDB / plain_userdb 文件）。
+local db_accessor_mt = {}
+db_accessor_mt.__index = db_accessor_mt
+function db_accessor_mt:reset()
+  return __xime_userdb_accessor_reset(self._id) == true
+end
+function db_accessor_mt:jump(key)
+  return __xime_userdb_accessor_jump(self._id, tostring(key or "")) == true
+end
+function db_accessor_mt:iter()
+  local accessor_id = self._id
+  local function next_record()
+    local key, value = __xime_userdb_accessor_next(accessor_id)
+    return key, value
   end
-  if __xime_userdb_new then
-    local native_id = __xime_userdb_new(__xime_memory_id or 0, tostring(name))
-    if native_id and native_id > 0 then
-      local db = { _name = name, _class = class, _native_id = native_id }
-      function db:loaded() return true end
-      function db:open() return true end
-      function db:close() end
-      function db:fetch(key) return __xime_userdb_fetch(native_id, tostring(key)) end
-      function db:update(key, value)
-        return __xime_userdb_update(native_id, tostring(key), tostring(value)) == true
-      end
-      function db:erase(key) return __xime_userdb_erase(native_id, tostring(key)) == true end
-      function db:query(prefix)
-        prefix = tostring(prefix or "")
-        local encoded = __xime_userdb_query(native_id, prefix) or ""
-        local rows = {}
-        local pos = 1
-        while pos <= #encoded do
-          local colon = encoded:find(":", pos, true)
-          if not colon then break end
-          local klen = tonumber(encoded:sub(pos, colon - 1))
-          local next_colon = encoded:find(":", colon + 1, true)
-          if not klen or not next_colon then break end
-          local vlen = tonumber(encoded:sub(colon + 1, next_colon - 1))
-          if not vlen then break end
-          local key = encoded:sub(next_colon + 1, next_colon + klen)
-          local value = encoded:sub(next_colon + klen + 1, next_colon + klen + vlen)
-          rows[#rows + 1] = { key, value }
-          pos = next_colon + klen + vlen + 1
-        end
-        local accessor = {}
-        function accessor:iter()
-          local index = 0
-          return function()
-            index = index + 1
-            local row = rows[index]
-            if row then return row[1], row[2] end
-          end
-        end
-        return accessor
-      end
-      return db
-    end
-  end
+  return next_record, self
+end
 
-  local function load()
-    if not DB_PATH then return end
-    local file = io.open(DB_PATH, "r")
-    if not file then return end
-    for line in file:lines() do
-      local key, value = line:match("^(.-)\t(.*)$")
-      if key then store[key] = value end
-    end
-    file:close()
+local userdb_mt = {}
+userdb_mt.__index = function(self, key)
+  if key == "name" or key == "file_name" or key == "_loaded"
+      or key == "read_only" or key == "disabled" then
+    local name, file_name, loaded, read_only, disabled =
+      __xime_userdb_info(rawget(self, "_id"))
+    if key == "name" then return name end
+    if key == "file_name" then return file_name end
+    if key == "_loaded" then return loaded end
+    if key == "read_only" then return read_only end
+    return disabled
   end
-  local function save()
-    if not DB_PATH then return true end
-    local file = io.open(DB_PATH, "w")
-    if not file then return false end
-    for key, value in pairs(store) do file:write(key, "\t", value, "\n") end
-    file:close()
-    return true
+  return userdb_mt[key]
+end
+userdb_mt.__newindex = function() end
+function userdb_mt:open()
+  return __xime_userdb_open(self._id) == true
+end
+function userdb_mt:open_read_only()
+  return __xime_userdb_open_read_only(self._id) == true
+end
+function userdb_mt:close()
+  return __xime_userdb_close(self._id) == true
+end
+function userdb_mt:query(prefix)
+  local accessor_id = __xime_userdb_query(self._id, tostring(prefix or ""))
+  if not accessor_id or accessor_id == 0 then return nil end
+  return setmetatable({ _id = accessor_id }, db_accessor_mt)
+end
+function userdb_mt:fetch(key)
+  return __xime_userdb_fetch(self._id, tostring(key))
+end
+function userdb_mt:update(key, value)
+  return __xime_userdb_update(self._id, tostring(key), tostring(value)) == true
+end
+function userdb_mt:erase(key)
+  return __xime_userdb_erase(self._id, tostring(key)) == true
+end
+function userdb_mt:loaded()
+  return __xime_userdb_loaded(self._id) == true
+end
+function userdb_mt:disable()
+  __xime_userdb_disable(self._id)
+end
+function userdb_mt:enable()
+  __xime_userdb_enable(self._id)
+end
+
+function UserDb(name, db_class)
+  if name == nil then
+    error("bad argument #1 to 'UserDb' (string expected, got no value)", 2)
   end
-  load()
-  local db = { _name = name, _class = class }
-  function db:loaded() return true end
-  function db:open() return true end
-  function db:close() end
-  function db:fetch(key) return store[key] end
-  function db:update(key, value)
-    if value == nil then return false end
-    store[key] = tostring(value)
-    save()
-    return true
+  if db_class == nil then
+    error("bad argument #2 to 'UserDb' (string expected, got no value)", 2)
   end
-  function db:erase(key) store[key] = nil; save(); return true end
-  function db:query(prefix)
-    prefix = tostring(prefix or "")
-    local rows = {}
-    for key, value in pairs(store) do
-      if key:sub(1, #prefix) == prefix then rows[#rows + 1] = { key, value } end
-    end
-    local accessor = {}
-    function accessor:iter()
-      local index = 0
-      return function()
-        index = index + 1
-        local row = rows[index]
-        if row then return row[1], row[2] end
-      end
-    end
-    return accessor
-  end
-  return db
+  local id = __xime_userdb_new(__xime_memory_id or 0, tostring(name or ""),
+    tostring(db_class))
+  if not id or id == 0 then return nil end
+  return setmetatable({ _id = id }, userdb_mt)
 end
 function LevelDb(name) return UserDb(name, "userdb") end
+function TableDb(name) return UserDb(name, "plain_userdb") end
 
 local commit_notifier_mt = {}
 commit_notifier_mt.__index = commit_notifier_mt

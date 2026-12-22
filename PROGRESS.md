@@ -957,3 +957,15 @@
 - [x] **验证**：`check_golden.sh` synthetic **382 cases / 0 差异 / 13 条登记 / 0 过期**；全量 **1232 passed / 0 failed**；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 通过。未提交 git。
 - 边界（归 W3.7）：迭代器为 eager 快照；`run_lua_memorize(text)` 仍只传提交文本构造单元素 CommitEntry（真实组合 elements/code 待调用协议重做）；对象为影子表 + native 共享状态而非 userdata 指针；引擎侧 `UserDictionary::lookup_words` 特化路径未动。
 - 下一步：W3.6 Reverse/OpenCC/Regex/UserDb/TableDb/DbAccessor（或 W3.7 调用协议/活对象回接）。
+
+### 本轮（W3.6：Reverse/OpenCC/Regex/UserDb/TableDb/DbAccessor，2026-12-22）
+
+- [x] **路径解析**：新增 `native/paths.rs`，读 `configure_search_paths` 注入的 `__xime_user_dir`/`__xime_shared_dir`，未配置回退 `data_dirs()[memory_id]`（`set_data_dir`）；`absolute` 对齐 `std::filesystem::absolute`。
+- [x] **Reverse**：`reverses()` 改 `Arc<ReverseDb>` + 句柄注册表；`ReverseLookup` 先查注册表再按 user/shared `artifact_path("{name}.reverse.bin")` 加载，失败 nil；`ReverseDb(file)` 按 user/shared 原路径解析、缺失/损坏仍返回对象（lookup 空串）；`lookup_stems` 走 `\x1fstem`。
+- [x] **OpenCC**：`Opencc(filename)` 仅从 user/shared `opencc/` 加载（去掉内置配置回退/猜名），失败记录日志返回 nil；保留 `OpenCC` 别名；`convert_text/convert` 未变化返回原串、`convert_word` 返回 Lua 数组/nil、新增 `random_convert_text`（`gears::Opencc::random_convert_text`，`Converter::random_convert` 委托）；错误不静默。
+- [x] **Regex**：非法 pattern 抛带原因 Lua error；`find/match` 搜索首匹配，`is_match` 改整串匹配（对齐 `rime_api.regex_match`）。
+- [x] **UserDb / TableDb**：`LevelDbUserDb` 增 `open_read_only`（`create_if_missing=false`）、元数据仅缺失时创建；新增 `PlainUserDb` 实现 C++ `plain_userdb` TSV（`# Rime user dictionary`、`#@` 元数据、`code\tphrase\tvalue`、加载补 code 尾空格/无效行跳过/元数据持久化）；native 重写 userdb：user 优先/shared 回退、`.userdb`/`.userdb.txt`、构造不打开、真实 `open/open_read_only/close` 状态（LevelDb 只读失败保持 read_only=true、TextDb false）、`_loaded/read_only/disabled/name/file_name` 属性、`disable/enable` 仅标志、未加载/只读拒写、`fetch` nil 语义；`UserDb` 缺 name/class 报错、未知 class nil。
+- [x] **DbAccessor**：`query(prefix)` 快照游标，`reset/jump` 对齐 LevelDb 恒 true / TextDb `lower_bound != end`，`iter()` 返回 `(next_func, accessor)`，`\x01` 元数据查询去 key 首字节（仅 LevelDb），未加载 query 返回 nil。
+- [x] **测试与验证**：plugin-lua 新增 5 条（反查路径/stems、OpenCC 路径/转换、Regex 语义/错误、LevelDb 生命周期+只读、TableDb 格式/accessor/shared 回退）；api 更新 4 条旧影子脚本（3 个 UserDb 测试补 class/open/close，OpenCC 测试链接部署夹具）。golden **382 cases / 0 差异 / 13 登记 / 0 过期**；全量 **1237 passed / 0 failed**；`cargo fmt --all -- --check`、变化 crate clippy 通过。未提交 git。
+- 边界：LevelDB 只读在封装层拦写（`rusty-leveldb` 4.0 无只读选项）；`DbAccessor` 为 query 时快照；对象为影子表+原生句柄；`Regex` 为本仓既有扩展按 boost 语义对齐；deployed staging 目录由 `artifact_path` 近似。
+- 下一步：W3.7 重做调用协议（真惰性协程、filter 三参数 CandidateList、真实 Segment/tags/status、候选全字段、错误不吞、Drop/fini/GC 与活对象回接）。

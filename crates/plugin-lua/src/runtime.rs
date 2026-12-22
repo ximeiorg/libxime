@@ -201,7 +201,7 @@ impl LuaRuntime {
                 .expect("reverse registry")
                 .entry(id)
                 .or_default()
-                .insert(name.to_string(), db);
+                .insert(name.to_string(), Arc::new(db));
         }
     }
 

@@ -3955,10 +3955,12 @@ fn lua_userdb_query_iterates_values() {
         r#"
 local M = {}
 function M.func(input, env)
-  local db = UserDb("test")
+  local db = UserDb("test", "userdb")
+  db:open()
   db:update("k", "v")
   local found = ""
   for key, value in db:query("k"):iter() do found = key .. "=" .. value end
+  db:close()
   yield(Candidate("db", 0, #env.engine.context.input, found, ""))
   for cand in input:iter() do yield(cand) end
 end
@@ -4150,10 +4152,15 @@ fn lua_userdb_persists_to_user_data_dir() {
         r#"
 local M = {}
 function M.func(input, env)
-  local first = UserDb("persist_test")
+  local first = UserDb("persist_test", "userdb")
+  first:open()
   first:update("答案", "42")
-  local second = UserDb("persist_test")
-  yield(Candidate("db", 0, #env.engine.context.input, tostring(second:fetch("答案")), ""))
+  first:close()
+  local second = UserDb("persist_test", "userdb")
+  second:open()
+  local value = second:fetch("答案")
+  second:close()
+  yield(Candidate("db", 0, #env.engine.context.input, tostring(value), ""))
   for cand in input:iter() do yield(cand) end
 end
 return M
@@ -4202,10 +4209,12 @@ fn lua_userdb_persists_across_sessions() {
         r#"
 local M = {}
 function M.func(input, env)
-  local db = UserDb("shared_test")
+  local db = UserDb("shared_test", "userdb")
+  db:open()
   if env.engine.context.input == "save" then db:update("k", "persisted") end
   local value = db:fetch("k")
   if value == nil then value = "missing" end
+  db:close()
   yield(Candidate("db", 0, #env.engine.context.input, value, ""))
   for cand in input:iter() do yield(cand) end
 end
@@ -4258,12 +4267,18 @@ fn lua_opencc_and_regex_globals_work() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::create_dir_all(dir.join("lua")).unwrap();
+    common::link_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/oracle-fixtures/opencc"),
+        &dir.join("opencc"),
+    )
+    .unwrap();
     std::fs::write(
         dir.join("lua/tools_filter.lua"),
         r#"
 local M = {}
 function M.func(input, env)
-  local opencc = OpenCC("s2t.json")
+  local opencc = Opencc("s2t.json")
   local converted = opencc and opencc:convert("汉语") or "nil"
   local regex = Regex("[a-z]+")
   local found = regex and regex:find("abc123") or "nil"
