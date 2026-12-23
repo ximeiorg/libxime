@@ -60,6 +60,42 @@ impl<'a> Syllabifier<'a> {
         prism: &Prism<'_>,
         graph: &mut SyllableGraph,
     ) -> usize {
+        self.build_syllable_graph_inner(input, prism, graph, None)
+    }
+
+    /// 带 T9 增量缓存的入口：纯数字输入且可扩展时复用缓存图续跑 BFS。
+    pub fn build_syllable_graph_cached(
+        &mut self,
+        input: &str,
+        prism: &Prism<'_>,
+        graph: &mut SyllableGraph,
+        cache: &mut SyllableGraphCache,
+    ) -> usize {
+        if input.is_empty() {
+            graph.edges.clear();
+            graph.vertices.clear();
+            graph.indices.clear();
+            graph.input_length = 0;
+            graph.interpreted_length = 0;
+            return 0;
+        }
+        if self.corrector.is_none()
+            && !self.strict_spelling
+            && is_all_digits(input)
+            && self.try_extend_syllable_graph(input, prism, graph, cache)
+        {
+            return graph.interpreted_length;
+        }
+        self.build_syllable_graph_inner(input, prism, graph, Some(cache))
+    }
+
+    fn build_syllable_graph_inner(
+        &mut self,
+        input: &str,
+        prism: &Prism<'_>,
+        graph: &mut SyllableGraph,
+        cache: Option<&mut SyllableGraphCache>,
+    ) -> usize {
         graph.edges.clear();
         graph.vertices.clear();
         graph.indices.clear();
@@ -89,8 +125,9 @@ impl<'a> Syllabifier<'a> {
             }
             let current_input = &input_bytes[begin_pos..];
             let mut matches: Vec<(usize, i32)> = Vec::new();
+            let mut exact_match_syllables: BTreeSet<i32> = BTreeSet::new();
             if let Some(canonicalizer) = self.canonicalizer.as_mut() {
-                let limit = current_input.len().min(prism.max_key_length());
+                let limit = prism.effective_max_key_length(current_input.len());
                 for len in 1..=limit {
                     let Ok(syllable) = std::str::from_utf8(&current_input[..len]) else {
                         continue;
@@ -103,6 +140,23 @@ impl<'a> Syllabifier<'a> {
                 }
             } else {
                 matches = prism.common_prefix_search(current_input);
+            }
+            if let Some(corrector) = &self.corrector {
+                for (_, value) in &matches {
+                    exact_match_syllables.insert(*value);
+                }
+                let key = std::str::from_utf8(current_input).unwrap_or("");
+                for correction in corrector.tolerance_search(prism, key, 5).iter() {
+                    let value = correction.syllable;
+                    let spellings = prism.query_spelling(value as u32);
+                    let has_normal = spellings.is_empty()
+                        || spellings
+                            .iter()
+                            .any(|desc| desc.spelling_type() == 0 && !desc.is_correction());
+                    if has_normal {
+                        matches.push((correction.length, value));
+                    }
+                }
             }
 
             let leading_gap = begin_pos - current_pos;
@@ -128,6 +182,10 @@ impl<'a> Syllabifier<'a> {
                         continue;
                     }
                     props.end_pos = end_pos;
+                    if self.corrector.is_some() && !exact_match_syllables.contains(&value) {
+                        props.is_correction = true;
+                        props.credibility = crate::corrector::CORRECTION_CREDIBILITY;
+                    }
                     match spellings.get(&syllable_id) {
                         Some(existing) => {
                             if props.spelling_type < existing.spelling_type
@@ -153,28 +211,6 @@ impl<'a> Syllabifier<'a> {
                 }
                 queue.push(Reverse((end_pos, end_vertex_type)));
             }
-            if let Some(corrector) = &self.corrector {
-                let end_vertices = graph.edges.entry(current_pos).or_default();
-                for (length, value) in corrector.search(current_input, prism) {
-                    let end_pos = current_pos + leading_gap + length;
-                    let spellings = end_vertices.entry(end_pos).or_default();
-                    let mut added = false;
-                    for (syllable_id, mut props) in spellings_for(prism, value) {
-                        props.end_pos = end_pos;
-                        props.is_correction = true;
-                        props.credibility += corrector.credibility();
-                        if let std::collections::btree_map::Entry::Vacant(entry) =
-                            spellings.entry(syllable_id)
-                        {
-                            entry.insert(props);
-                            added = true;
-                        }
-                    }
-                    if added {
-                        queue.push(Reverse((end_pos, SpellingType::NormalSpelling)));
-                    }
-                }
-            }
             if graph
                 .edges
                 .get(&current_pos)
@@ -184,6 +220,149 @@ impl<'a> Syllabifier<'a> {
             }
         }
 
+        if let Some(cache) = cache {
+            self.store_syllable_graph_cache(input, prism, graph, farthest, cache);
+        }
+        let farthest = self.prune_and_complete(prism, graph, input_bytes, farthest);
+        graph.input_length = input_bytes.len();
+        graph.interpreted_length = farthest;
+        transpose(graph);
+        farthest
+    }
+
+    fn store_syllable_graph_cache(
+        &self,
+        input: &str,
+        prism: &Prism<'_>,
+        graph: &SyllableGraph,
+        farthest: usize,
+        cache: &mut SyllableGraphCache,
+    ) {
+        if !is_all_digits(input)
+            || self.corrector.is_some()
+            || self.strict_spelling
+            || self.delimiters.chars().any(|ch| ch.is_ascii_digit())
+        {
+            return;
+        }
+        cache.input = input.to_string();
+        cache.farthest = farthest;
+        cache.graph = graph.clone();
+        cache.graph.indices.clear();
+        cache.dict_checksum = prism.dict_file_checksum();
+        cache.schema_checksum = prism.schema_file_checksum();
+        cache.delimiters = self.delimiters.clone();
+        cache.enable_completion = self.enable_completion;
+        cache.strict_spelling = self.strict_spelling;
+        cache.valid = true;
+    }
+
+    fn try_extend_syllable_graph(
+        &mut self,
+        input: &str,
+        prism: &Prism<'_>,
+        graph: &mut SyllableGraph,
+        cache: &mut SyllableGraphCache,
+    ) -> bool {
+        let old_len = cache.input.len();
+        if !cache.valid
+            || old_len == 0
+            || input.len() <= old_len
+            || !input.starts_with(&cache.input)
+            || !cache.graph.vertices.contains_key(&cache.farthest)
+            || cache.dict_checksum != prism.dict_file_checksum()
+            || cache.schema_checksum != prism.schema_file_checksum()
+            || cache.delimiters != self.delimiters
+            || cache.enable_completion != self.enable_completion
+            || cache.strict_spelling != self.strict_spelling
+        {
+            return false;
+        }
+
+        *graph = cache.graph.clone();
+        let mut queue: BinaryHeap<Reverse<Vertex>> = BinaryHeap::new();
+        for (&vertex_pos, &vertex_type) in &graph.vertices {
+            queue.push(Reverse((vertex_pos, vertex_type)));
+        }
+        let mut farthest = 0usize;
+        let mut expanded: BTreeSet<usize> = BTreeSet::new();
+        let input_bytes = input.as_bytes();
+
+        while let Some(Reverse((current_pos, vertex_type))) = queue.pop() {
+            match graph.vertices.entry(current_pos) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(vertex_type);
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {
+                    if expanded.contains(&current_pos) {
+                        continue;
+                    }
+                }
+            }
+            expanded.insert(current_pos);
+            farthest = farthest.max(current_pos);
+
+            let matches = prism.common_prefix_search(&input_bytes[current_pos..]);
+            if matches.is_empty() {
+                continue;
+            }
+            let end_vertices = graph.edges.entry(current_pos).or_default();
+            for (length, value) in matches {
+                if length == 0 {
+                    continue;
+                }
+                let mut end_pos = current_pos + length;
+                while end_pos < input_bytes.len()
+                    && self.delimiters.as_bytes().contains(&input_bytes[end_pos])
+                {
+                    end_pos += 1;
+                }
+                let spellings = end_vertices.entry(end_pos).or_default();
+                let mut end_vertex_type = SpellingType::Invalid;
+                for (syllable_id, mut props) in spellings_for(prism, value) {
+                    props.end_pos = end_pos;
+                    match spellings.get(&syllable_id) {
+                        Some(existing) => {
+                            if props.spelling_type < existing.spelling_type
+                                && let Some(existing) = spellings.get_mut(&syllable_id)
+                            {
+                                existing.spelling_type = props.spelling_type;
+                            }
+                        }
+                        None => {
+                            spellings.insert(syllable_id, props.clone());
+                        }
+                    }
+                    if props.spelling_type < end_vertex_type {
+                        end_vertex_type = props.spelling_type;
+                    }
+                }
+                if spellings.is_empty() {
+                    end_vertices.remove(&end_pos);
+                    continue;
+                }
+                if end_vertex_type < vertex_type {
+                    end_vertex_type = vertex_type;
+                }
+                queue.push(Reverse((end_pos, end_vertex_type)));
+            }
+        }
+
+        self.store_syllable_graph_cache(input, prism, graph, farthest, cache);
+        let farthest = self.prune_and_complete(prism, graph, input_bytes, farthest);
+        graph.input_length = input_bytes.len();
+        graph.interpreted_length = farthest;
+        transpose(graph);
+        true
+    }
+
+    fn prune_and_complete(
+        &mut self,
+        prism: &Prism<'_>,
+        graph: &mut SyllableGraph,
+        input_bytes: &[u8],
+        mut farthest: usize,
+    ) -> usize {
         self.prune(graph, farthest);
         if self.enable_completion && farthest < input_bytes.len() {
             let keys = prism.expand_search(&input_bytes[farthest..], 512);
@@ -217,32 +396,6 @@ impl<'a> Syllabifier<'a> {
                 }
             }
         }
-
-        graph.input_length = input_bytes.len();
-        graph.interpreted_length = farthest;
-        transpose(graph);
-        farthest
-    }
-
-    /// 带 T9 增量缓存的入口。当前实现复用全量 BFS；缓存仅记录元信息。
-    pub fn build_syllable_graph_cached(
-        &mut self,
-        input: &str,
-        prism: &Prism<'_>,
-        graph: &mut SyllableGraph,
-        cache: &mut SyllableGraphCache,
-    ) -> usize {
-        let farthest = self.build_syllable_graph(input, prism, graph);
-        cache.input = input.to_string();
-        cache.farthest = farthest;
-        cache.graph = graph.clone();
-        cache.graph.indices.clear();
-        cache.dict_checksum = prism.dict_file_checksum();
-        cache.schema_checksum = prism.schema_file_checksum();
-        cache.delimiters = self.delimiters.clone();
-        cache.enable_completion = self.enable_completion;
-        cache.strict_spelling = self.strict_spelling;
-        cache.valid = true;
         farthest
     }
 
@@ -308,6 +461,10 @@ impl<'a> Syllabifier<'a> {
             }
         }
     }
+}
+
+fn is_all_digits(input: &str) -> bool {
+    !input.is_empty() && input.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn spellings_for(prism: &Prism<'_>, value: i32) -> Vec<(SyllableId, SpellingProperties)> {

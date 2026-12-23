@@ -19,7 +19,9 @@ pub mod syllabifier;
 pub use syllabifier::Syllabifier;
 
 pub mod encoder;
-pub use encoder::{CodeCoords, RawCode, TableEncoder, TableEncodingRule};
+pub use encoder::{
+    CodeCoords, RawCode, ScriptEncoder, TableEncoder, TableEncodingRule, significant_encodings,
+};
 
 pub mod corrector;
-pub use corrector::NearSearchCorrector;
+pub use corrector::{EditDistanceCorrector, NearSearchCorrector};

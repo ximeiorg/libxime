@@ -171,6 +171,17 @@ impl ReverseDb {
         stems: &BTreeMap<String, BTreeSet<String>>,
         dict_file_checksum: u32,
     ) -> Result<Self, ReverseError> {
+        Self::build_codes_with_settings(syllabary, entries, stems, dict_file_checksum, None)
+    }
+
+    /// 同 [`ReverseDb::build_codes`]，并写入 `dict_settings`（规则编码词典需要）。
+    pub fn build_codes_with_settings(
+        syllabary: &[String],
+        entries: &[ReverseCodeEntry],
+        stems: &BTreeMap<String, BTreeSet<String>>,
+        dict_file_checksum: u32,
+        dict_settings: Option<&str>,
+    ) -> Result<Self, ReverseError> {
         for entry in entries {
             if entry.code.is_empty()
                 || entry
@@ -262,6 +273,13 @@ impl ReverseDb {
         data[60..64].copy_from_slice(&(value_image.len() as u32).to_le_bytes());
         data.extend_from_slice(&value_image);
 
+        if let Some(settings) = dict_settings.filter(|settings| !settings.is_empty()) {
+            let settings_pos = data.len();
+            data[36..40].copy_from_slice(&((settings_pos - 36) as i32).to_le_bytes());
+            data.extend_from_slice(settings.as_bytes());
+            data.push(0);
+        }
+
         Self::from_bytes(&data)
     }
 
@@ -307,6 +325,12 @@ impl ReverseDb {
         data[56..60].copy_from_slice(&((value_pos - 56) as i32).to_le_bytes());
         data[60..64].copy_from_slice(&(value_image.len() as u32).to_le_bytes());
         data.extend_from_slice(&value_image);
+        if !self.dict_settings.is_empty() {
+            let settings_pos = data.len();
+            data[36..40].copy_from_slice(&((settings_pos - 36) as i32).to_le_bytes());
+            data.extend_from_slice(self.dict_settings.as_bytes());
+            data.push(0);
+        }
         std::fs::write(path, data).map_err(ReverseError::Io)
     }
 

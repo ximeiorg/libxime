@@ -265,6 +265,7 @@ fn query_with_syllable_graph() {
                 vec![SpellingProperties {
                     spelling_type: SpellingType::NormalSpelling,
                     end_pos: end,
+                    credibility: 0.1,
                     ..SpellingProperties::default()
                 }],
             )]),
@@ -285,6 +286,8 @@ fn query_with_syllable_graph() {
         "yi-er-san-si"
     );
     assert_eq!(result[&7][1].extra_code().unwrap(), &[4]);
+    assert!((result[&7][1].credibility() - 0.3).abs() < 1e-9);
+    assert!((result[&7][1].quality_len() - 7.0).abs() < 1e-9);
     assert!(!result.contains_key(&6));
 
     let result = table.query(&graph, 2).expect("query result");
