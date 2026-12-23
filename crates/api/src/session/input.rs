@@ -734,9 +734,8 @@ impl Session {
         let has_appended_commit = !appended_commit.is_empty();
         if has_appended_commit {
             // 后处理器（`ShapeProcessor`）直接 sink 全角文本：消费按键（不再发
-            // unhandled_key），输出追加到本键 commit 末尾。
+            // unhandled_key），输出追加到本键已有的提交之后。
             self.pending_commit_suffix.push_str(&appended_commit);
-            self.append_commit_buffer(&appended_commit);
             // 若处理器留下待结算的整串提交（DirectCommit），C++ 先在处理器内
             // 提交并记提交历史、之后才记未处理键 `thru`，这里延到提交之后。
             if !self.engine.context().has_pending_commit_composition() {
@@ -750,6 +749,7 @@ impl Session {
         let punctuator_key = self.engine.context_mut().take_pending_punctuator_key();
         if let Some(text) = self.engine.context_mut().take_pending_sink_text() {
             self.append_commit_buffer(&text);
+            self.append_commit_buffer(&appended_commit);
             self.last_committed = Some(text);
             self.last_commit_type = Some("raw".to_string());
             self.engine.context_mut().clear();
@@ -785,12 +785,14 @@ impl Session {
                 self.engine.context_mut().notify_delete();
                 self.run_lua_delete();
             }
+            self.append_commit_buffer(&appended_commit);
             return true;
         }
         if self.engine.context_mut().take_pending_script_commit() {
             let script =
                 engine::composition::script_text(self.engine.context().composition(), true);
             self.append_commit_buffer(&script);
+            self.append_commit_buffer(&appended_commit);
             self.last_committed = Some(script);
             self.last_commit_type = Some("raw".to_string());
             self.engine.context_mut().clear();
@@ -801,6 +803,7 @@ impl Session {
             let snapshot = self.composition_learning_snapshot();
             if self.engine.commit_composition() {
                 self.finish_engine_commit(&snapshot);
+                self.append_commit_buffer(&appended_commit);
                 if has_appended_commit {
                     self.record_unhandled_key_history(&key_event);
                 }
@@ -816,6 +819,7 @@ impl Session {
             // 候选选择走 Engine 原生选择链路；丢弃处理器留下的提交请求。
             self.discard_pending_commit();
             let selected = self.select_candidate_from_key(index);
+            self.append_commit_buffer(&appended_commit);
             // 确认选择后补设选项（如 `AsciiComposer` `commit_text` 切回西文）。
             let options = self.engine.context_mut().take_options_after_select();
             for (name, value) in options {
@@ -834,6 +838,7 @@ impl Session {
             return accepted;
         }
         if self.settle_pending_commit() {
+            self.append_commit_buffer(&appended_commit);
             return true;
         }
         self.drain_synthetic_keys();
@@ -843,6 +848,7 @@ impl Session {
             } else {
                 self.page_down()
             };
+            self.append_commit_buffer(&appended_commit);
             return moved || accepted;
         }
         let after = self.engine.context().input().to_string();
@@ -860,6 +866,7 @@ impl Session {
                 let action =
                     gears::punctuator_digit_separator_action(self.engine.context_mut(), commit);
                 self.apply_punctuator_action(action);
+                self.append_commit_buffer(&appended_commit);
                 return true;
             }
             if let Some(key) = punctuator_key {
@@ -867,6 +874,7 @@ impl Session {
                 let action =
                     gears::punctuator_post_action(self.engine.context_mut(), &config, &key);
                 self.apply_punctuator_action(action);
+                self.append_commit_buffer(&appended_commit);
                 return true;
             }
             if let Some(previous) = previous_auto_select_candidate
@@ -905,6 +913,7 @@ impl Session {
                     self.engine.context_mut().notify_commit();
                     self.engine.context_mut().notify_update();
                     self.set_input(&rest);
+                    self.append_commit_buffer(&appended_commit);
                     return true;
                 }
                 // `FindEarlierMatch`：上一个候选不可整串自动上屏时，逐字符
@@ -913,6 +922,7 @@ impl Session {
                 let _ = self.find_earlier_match(previous.start(), previous.end(), &delimiters);
             }
             let _ = self.maybe_auto_select();
+            self.append_commit_buffer(&appended_commit);
             return true;
         }
         // 输入没变（标点同键换候选、光标导航重组等）：段菜单比 context 菜单
@@ -952,11 +962,13 @@ impl Session {
             if highlighted > 0 {
                 self.engine.context_mut().highlight(highlighted);
             }
+            self.append_commit_buffer(&appended_commit);
             return accepted;
         }
         if !accepted && !is_release {
             self.on_unhandled_key(&key_event);
         }
+        self.append_commit_buffer(&appended_commit);
         accepted
     }
 

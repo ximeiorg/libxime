@@ -42,6 +42,16 @@ pub struct TraitsConfig {
     pub staging_dir: Option<String>,
 }
 
+pub(crate) struct DeployerState {
+    pub shared_data_dir: Option<std::path::PathBuf>,
+    pub prebuilt_data_dir: Option<std::path::PathBuf>,
+    pub staging_dir: Option<std::path::PathBuf>,
+    pub sync_dir: Option<std::path::PathBuf>,
+    pub app_name: String,
+    pub backup_config_files: bool,
+    pub deploy_user_id: String,
+}
+
 /// 宿主/部署器身份，注入 lua `rime_api.get_distribution_*`/`get_user_id`。
 #[derive(Default, Clone)]
 pub struct DistributionIdentity {
@@ -53,10 +63,11 @@ pub struct DistributionIdentity {
 
 impl XimeApi {
     pub fn new() -> Self {
-        let mut api = Self::default();
-        api.deploy_user_id = "unknown".to_string();
-        api.backup_config_files = true;
-        api
+        Self {
+            deploy_user_id: "unknown".to_string(),
+            backup_config_files: true,
+            ..Self::default()
+        }
     }
 
     /// 服务/维护状态：维护期间禁用会话（`Service::disabled`）。
@@ -114,6 +125,9 @@ impl XimeApi {
     /// 当前会话组合的脚本文本（`Composition::GetScriptText(false)`，去掉 tab 后提示）。
     pub fn composition_script_text(&mut self, session_id: u64) -> Option<String> {
         self.session(session_id).map(|session| {
+            if !session.active_context().is_composing() {
+                return String::new();
+            }
             let text = session
                 .active_context()
                 .composition()
@@ -199,23 +213,14 @@ impl XimeApi {
         None
     }
 
-    pub(crate) fn restore_deployer_state(
-        &mut self,
-        shared_data_dir: Option<std::path::PathBuf>,
-        prebuilt_data_dir: Option<std::path::PathBuf>,
-        staging_dir: Option<std::path::PathBuf>,
-        sync_dir: Option<std::path::PathBuf>,
-        app_name: String,
-        backup_config_files: bool,
-        deploy_user_id: String,
-    ) {
-        self.shared_data_dir = shared_data_dir;
-        self.prebuilt_data_dir = prebuilt_data_dir;
-        self.staging_dir = staging_dir;
-        self.sync_dir = sync_dir;
-        self.app_name = app_name;
-        self.backup_config_files = backup_config_files;
-        self.deploy_user_id = deploy_user_id;
+    pub(crate) fn restore_deployer_state(&mut self, state: DeployerState) {
+        self.shared_data_dir = state.shared_data_dir;
+        self.prebuilt_data_dir = state.prebuilt_data_dir;
+        self.staging_dir = state.staging_dir;
+        self.sync_dir = state.sync_dir;
+        self.app_name = state.app_name;
+        self.backup_config_files = state.backup_config_files;
+        self.deploy_user_id = state.deploy_user_id;
     }
 
     pub fn create_session(&mut self) -> u64 {

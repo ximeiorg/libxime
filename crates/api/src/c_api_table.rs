@@ -595,7 +595,7 @@ unsafe extern "C" fn deploy_config_file(
     let Some(name) = (unsafe { text(file_name) }) else {
         return 0;
     };
-    with_api(|api| api.config_file_update(&name)) as c_int
+    with_api(|api| api.config_file_update(name)) as c_int
 }
 
 unsafe extern "C" fn sync_user_data() -> c_int {
@@ -781,13 +781,7 @@ unsafe extern "C" fn get_context(session_id: usize, out: *mut XimeContext) -> c_
                 page_size: menu.page_size as c_int,
                 page_no: menu.page_no as c_int,
                 is_last_page: menu.is_last_page as c_int,
-                highlighted_candidate_index: if hide || num == 0 {
-                    -1
-                } else if menu.highlighted < num {
-                    menu.highlighted as c_int
-                } else {
-                    (num - 1) as c_int
-                },
+                highlighted_candidate_index: menu.highlighted as c_int,
                 num_candidates: num as c_int,
                 candidates: candidate_ptr,
                 select_keys,
@@ -1068,17 +1062,20 @@ unsafe extern "C" fn schema_open(schema_id: *const c_char, config: *mut XimeConf
     let Some(id) = (unsafe { text(schema_id) }) else {
         return 0;
     };
-    let value =
-        find_deployed_config(&format!("{id}.schema")).and_then(|path| config_from_path(&path));
-    unsafe { open_config(config, value, None) }
+    let value = find_deployed_config(&format!("{id}.schema"))
+        .and_then(|path| config_from_path(&path))
+        .unwrap_or_default();
+    unsafe { open_config(config, Some(value), None) }
 }
 
 unsafe extern "C" fn config_open(config_id: *const c_char, config: *mut XimeConfig) -> c_int {
     let Some(id) = (unsafe { text(config_id) }) else {
         return 0;
     };
-    let value = find_deployed_config(&id).and_then(|path| config_from_path(&path));
-    unsafe { open_config(config, value, None) }
+    let value = find_deployed_config(id)
+        .and_then(|path| config_from_path(&path))
+        .unwrap_or_default();
+    unsafe { open_config(config, Some(value), None) }
 }
 
 unsafe extern "C" fn user_config_open(config_id: *const c_char, config: *mut XimeConfig) -> c_int {
@@ -1316,7 +1313,7 @@ unsafe extern "C" fn config_update_signature(
             api.identity.distribution_version.clone(),
         )
     });
-    state.config.set_string("signature/generator", &signer);
+    state.config.set_string("signature/generator", signer);
     state.config.set_string("signature/modified_time", &now);
     state
         .config
@@ -1463,10 +1460,8 @@ unsafe extern "C" fn config_set_double(
     let (Some(state), Some(key)) = (config_state(config), unsafe { text(key) }) else {
         return 0;
     };
-    state.config.set_item(
-        key,
-        config::ConfigItem::Value(config::ConfigValue::Double(value)),
-    ) as c_int
+    // 参考 `ConfigValue::SetDouble` 用 `std::to_string` 保存标量文本。
+    state.config.set_string(key, &format!("{value:.6}")) as c_int
 }
 
 unsafe extern "C" fn config_set_string(

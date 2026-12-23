@@ -150,14 +150,24 @@ fn take_snapshot() -> NativeSnapshot {
 /// 关闭会话执行用户词库操作后再重建（避免 LevelDB 句柄冲突）。
 fn with_session_closed<R>(op: impl FnOnce(&mut XimeApi) -> R) -> R {
     let old = session().lock().expect("session").take();
-    if let Some(id) = old {
-        let _ = api().lock().expect("api").destroy_session(id);
-    }
+    let schema_id = old.and_then(|id| {
+        let mut api = api().lock().expect("api");
+        let schema = api.get_current_schema(id).unwrap_or_default();
+        let _ = api.destroy_session(id);
+        (!schema.is_empty()).then_some(schema)
+    });
     let result = {
         let mut api = api().lock().expect("api");
         op(&mut api)
     };
-    let new_id = api().lock().expect("api").create_session();
+    let new_id = {
+        let mut api = api().lock().expect("api");
+        let id = api.create_session();
+        if let Some(schema_id) = schema_id {
+            let _ = api.switch_schema(id, &schema_id);
+        }
+        id
+    };
     *session().lock().expect("session") = Some(new_id);
     result
 }
@@ -205,12 +215,7 @@ fn cpp_bool_value(config: &config::Config, key: &str) -> Option<bool> {
 
 fn schema_config_for_jni(schema_id: &str) -> Option<config::Config> {
     let api = api().lock().expect("api");
-    if let Some(config) = api.load_deployed_schema_config(schema_id) {
-        return Some(config);
-    }
-    let dir = user_data_dir().lock().expect("user dir").clone();
-    let path = std::path::Path::new(&dir).join(format!("{schema_id}.schema.yaml"));
-    XimeApi::load_schema_config(&path).ok()
+    api.load_deployed_schema_config(schema_id)
 }
 
 fn find_patch_value(text: &str, key: &str) -> String {
@@ -318,14 +323,15 @@ fn ensure_t9_schema_patches(schema_id: &str) -> bool {
         }
     }
     let mut is_t9 = schema_id.to_ascii_lowercase().contains("t9");
-    if !is_t9 && !schema_content.is_empty() {
-        if let Some(pos) = schema_content.find("schema_id:") {
-            let end = schema_content[pos..]
-                .find('\n')
-                .map_or(schema_content.len(), |offset| pos + offset);
-            if schema_content[pos..end].to_ascii_lowercase().contains("t9") {
-                is_t9 = true;
-            }
+    if !is_t9
+        && !schema_content.is_empty()
+        && let Some(pos) = schema_content.find("schema_id:")
+    {
+        let end = schema_content[pos..]
+            .find('\n')
+            .map_or(schema_content.len(), |offset| pos + offset);
+        if schema_content[pos..end].to_ascii_lowercase().contains("t9") {
+            is_t9 = true;
         }
     }
     if !is_t9 || schema_content.is_empty() || user_dir.is_empty() {
@@ -523,7 +529,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetInput(
     _class: JClass<'_>,
 ) -> jstring {
     let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
+        return to_java_string(&mut env, "");
     };
     let input = api().lock().expect("api").get_input(id).unwrap_or_default();
     to_java_string(&mut env, &input)
@@ -595,13 +601,14 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeCommit(
     _class: JClass<'_>,
 ) -> jstring {
     let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
+        return to_java_string(&mut env, "");
     };
-    let committed = api().lock().expect("api").get_commit(id);
-    match committed {
-        Some(text) => to_java_string(&mut env, &text),
-        None => std::ptr::null_mut(),
-    }
+    let committed = api()
+        .lock()
+        .expect("api")
+        .get_commit(id)
+        .unwrap_or_default();
+    to_java_string(&mut env, &committed)
 }
 
 #[unsafe(no_mangle)]
@@ -899,7 +906,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeHasNextPa
         .lock()
         .expect("api")
         .menu_snapshot(id)
-        .map_or(false, |menu| menu.has_menu && !menu.is_last_page);
+        .is_some_and(|menu| menu.has_menu && !menu.is_last_page);
     if has_next { JNI_TRUE } else { JNI_FALSE }
 }
 
@@ -1335,7 +1342,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeImportUse
     let dir = user_data_dir().lock().expect("user dir").clone();
     with_session_closed(|api| {
         let db_path = std::path::Path::new(&dir).join(format!("{name}.userdb"));
-        let _ = api.set_data_dir(&dir);
+        api.set_data_dir(&dir);
         api.reset_user_dict_cache();
         if db_path.exists() {
             let _ = api.load_user_dict_from_leveldb(&name, &db_path);
@@ -1372,7 +1379,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeRestoreUs
     };
     let dir = user_data_dir().lock().expect("user dir").clone();
     with_session_closed(|api| {
-        let _ = api.set_data_dir(&dir);
+        api.set_data_dir(&dir);
         api.restore_user_dict_file(&name, &path).is_ok()
     }) as jboolean
 }

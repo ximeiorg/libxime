@@ -342,7 +342,7 @@ impl XimeApi {
         let Ok(entries) = std::fs::read_dir(&user) else {
             return false;
         };
-        let mut success = true;
+        let mut success = false;
         for entry in entries.flatten() {
             let path = entry.path();
             let Ok(meta) = std::fs::symlink_metadata(&path) else {
@@ -363,10 +363,8 @@ impl XimeApi {
                         .map(|shared| shared == parent)
                 })
                 .unwrap_or(false);
-            if bad_link || linked_to_shared {
-                if std::fs::remove_file(&path).is_err() {
-                    success = false;
-                }
+            if (bad_link || linked_to_shared) && std::fs::remove_file(&path).is_err() {
+                success = false;
             }
         }
         success
@@ -582,32 +580,26 @@ impl XimeApi {
 
     pub fn prebuild_all_schemas(&mut self) -> bool {
         let shared = self.shared_data_path();
-        let user = self.data_dir.clone();
-        let mut dirs = vec![shared];
-        if let Some(user) = user
-            && !dirs.contains(&user)
-        {
-            dirs.push(user);
+        if !shared.is_dir() {
+            return false;
         }
+        let Ok(entries) = std::fs::read_dir(&shared) else {
+            return false;
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".schema.yaml"))
+            })
+            .collect();
+        paths.sort();
         let mut success = true;
-        for dir in dirs {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut paths: Vec<PathBuf> = entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.ends_with(".schema.yaml"))
-                })
-                .collect();
-            paths.sort();
-            for path in paths {
-                if !self.schema_update(&path) {
-                    success = false;
-                }
+        for path in paths {
+            if !self.schema_update(&path) {
+                success = false;
             }
         }
         success
@@ -618,6 +610,7 @@ impl XimeApi {
             return false;
         };
         let _ = self.config_file_update("default.yaml");
+        let _ = self.symlinking_prebuilt_dictionaries();
         let result = self.deploy(&dir);
         if result.is_err() {
             return false;

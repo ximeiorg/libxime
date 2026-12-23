@@ -547,45 +547,50 @@ impl UserDictionary {
         imported
     }
 
-    /// 导入 `UserDictManager::Export` 的 TSV 格式。
+    /// 导入 `UserDictManager::Export` 的 TSV 格式（`词<TAB>码[<TAB>commits]`）。
+    ///
+    /// 合并口径同参考 `UserDbImporter`：正 `commits` 取较大值与较大 `dee`，
+    /// 负 `commits` 作为删除标记保留；元数据行忽略。
     pub fn import_tsv(&mut self, text: &str) -> usize {
         let mut imported = 0;
         for line in text.lines() {
-            let line = line.trim_end_matches('\r');
-            if line.is_empty() {
-                continue;
-            }
-            if let Some(meta) = line.strip_prefix("#@") {
-                if let Some((key, value)) = meta.split_once('\t')
-                    && key == "/tick"
-                    && let Ok(tick) = value.trim().parse::<u64>()
-                {
-                    self.set_tick(tick.max(self.tick()));
-                }
-                continue;
-            }
-            if line.starts_with('#') {
+            let line = line.trim_end_matches(['\r', ' ', '\t']);
+            if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             let mut columns = line.split('\t');
-            let (Some(text), Some(code)) = (columns.next(), columns.next()) else {
+            let (Some(phrase), Some(code)) = (columns.next(), columns.next()) else {
                 continue;
             };
-            if text.is_empty() || code.is_empty() {
+            if phrase.is_empty() || code.is_empty() {
                 continue;
             }
-            let commits = columns
-                .next()
-                .and_then(|value| value.trim().parse::<i32>().ok())
-                .unwrap_or(0);
-            let value = UserDbValue {
-                commits,
-                dee: (commits + 1) as f64 / 1e8,
-                tick: self.tick(),
+            let mut incoming = UserDbValue::default();
+            if let Some(weight) = columns.next().filter(|value| !value.is_empty())
+                && let Ok(commits) = weight.trim().parse::<i32>()
+            {
+                incoming.commits = commits;
+                incoming.dee = (commits + 1) as f64 / 1e8;
             }
-            .pack();
-            let key = format!("{} \t{}", code.trim_end(), text);
-            if self.add_raw(&key, &value) {
+            let key = format!("{} \t{}", code.trim_end(), phrase);
+            let mut merged = self
+                .entries
+                .lock()
+                .expect("user dictionary")
+                .get(&key)
+                .map(|entry| UserDbValue {
+                    commits: entry.commits,
+                    dee: entry.dee,
+                    tick: entry.tick,
+                })
+                .unwrap_or_default();
+            if incoming.commits > 0 {
+                merged.commits = merged.commits.max(incoming.commits);
+                merged.dee = merged.dee.max(incoming.dee);
+            } else if incoming.commits < 0 {
+                merged.commits = merged.commits.min(-merged.commits.abs());
+            }
+            if self.add_raw(&key, &merged.pack()) {
                 imported += 1;
             }
         }

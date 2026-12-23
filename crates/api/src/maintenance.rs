@@ -41,15 +41,15 @@ impl Worker {
         let mut api = XimeApi::new();
         api.configure_traits(&self.traits);
         api.identity = self.identity;
-        api.restore_deployer_state(
-            self.shared_data_dir,
-            self.prebuilt_data_dir,
-            self.staging_dir,
-            self.sync_dir,
-            self.app_name,
-            self.backup_config_files,
-            self.deploy_user_id,
-        );
+        api.restore_deployer_state(crate::facade::DeployerState {
+            shared_data_dir: self.shared_data_dir,
+            prebuilt_data_dir: self.prebuilt_data_dir,
+            staging_dir: self.staging_dir,
+            sync_dir: self.sync_dir,
+            app_name: self.app_name,
+            backup_config_files: self.backup_config_files,
+            deploy_user_id: self.deploy_user_id,
+        });
         let started = std::time::Instant::now();
         let _ = started;
         let ok = match self.tasks {

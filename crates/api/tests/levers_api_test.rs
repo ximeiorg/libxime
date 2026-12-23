@@ -319,3 +319,129 @@ fn switcher_schema_lists_patch_and_hotkeys() {
     unsafe { levers.user_dict_iterator_destroy.unwrap()(&mut iter) };
     let _ = std::fs::remove_dir_all(dirs.user.parent().unwrap());
 }
+
+#[test]
+fn user_dict_export_import_backup_restore() {
+    let _guard = LOCK.lock().unwrap();
+    let dirs = prepare_dirs("userdict-");
+    setup_dirs(&dirs);
+    let table = unsafe { &*xime_get_api() };
+    assert_eq!(
+        unsafe { table.run_task.unwrap()(c"installation_update".as_ptr()) },
+        1
+    );
+    let installation = config::Config::load_from_file(dirs.user.join("installation.yaml")).unwrap();
+    let user_id = installation.get_string("installation_id").unwrap();
+
+    let db_path = dirs.user.join("test.userdb");
+    let mut db = dict::user_db::LevelDbUserDb::new(&db_path)
+        .with_name("test")
+        .with_user_id(user_id.clone());
+    assert!(db.open());
+    let mut local = dict::user_dictionary::UserDictionary::new();
+    local.import_text("ni \t你\tc=2 d=2 t=1\n");
+    assert!(local.sync_to_leveldb(&mut db));
+    db.close();
+
+    let levers = unsafe { &*api::c_api_levers::xime_get_levers_api() };
+    assert_eq!(
+        unsafe { levers.backup_user_dict.unwrap()(c"test".as_ptr()) },
+        1
+    );
+    let snapshot = dirs
+        .user
+        .join("sync")
+        .join(&user_id)
+        .join("test.userdb.txt");
+    let snapshot_text = std::fs::read_to_string(&snapshot).unwrap();
+    assert!(snapshot_text.starts_with("# Rime user dictionary\n"));
+    assert!(
+        snapshot_text.contains("#@/db_type\tuserdb"),
+        "{snapshot_text}"
+    );
+    assert!(snapshot_text.contains("ni \t你"), "{snapshot_text}");
+
+    let export_path = dirs.root_export_file();
+    let export_c = CString::new(export_path.to_string_lossy().as_ref()).unwrap();
+    assert_eq!(
+        unsafe { levers.export_user_dict.unwrap()(c"test".as_ptr(), export_c.as_ptr()) },
+        1
+    );
+    let exported = std::fs::read_to_string(&export_path).unwrap();
+    assert!(exported.starts_with("# Rime user dictionary export\n"));
+    assert!(exported.contains("你\tni\t2"), "{exported}");
+
+    let import_path = dirs.user.join("import.tsv");
+    std::fs::write(
+        &import_path,
+        "# Rime user dictionary export\n好\thao\t1\n你\tni\t5\n",
+    )
+    .unwrap();
+    let import_c = CString::new(import_path.to_string_lossy().as_ref()).unwrap();
+    assert_eq!(
+        unsafe { levers.import_user_dict.unwrap()(c"test".as_ptr(), import_c.as_ptr()) },
+        2
+    );
+    let mut db = dict::user_db::LevelDbUserDb::new(&db_path)
+        .with_name("test")
+        .with_user_id(user_id.clone());
+    assert!(db.open());
+    let mut loaded = dict::user_dictionary::UserDictionary::new();
+    loaded.load_from_leveldb(&mut db);
+    db.close();
+    let ni = loaded.lookup_words("ni", false);
+    assert_eq!(ni.first().map(|entry| entry.text.as_str()), Some("你"));
+    assert_eq!(ni.first().map(|entry| entry.commit_count), Some(5));
+    assert_eq!(
+        loaded
+            .lookup_words("hao", false)
+            .first()
+            .map(|entry| entry.text.as_str()),
+        Some("好")
+    );
+
+    let restore_path = dirs.user.join("restore.userdb.txt");
+    std::fs::write(
+        &restore_path,
+        "# Rime user dictionary\n#@/db_name\ttest\n#@/db_type\tuserdb\n#@/tick\t4\nhao\t好\tc=3 d=3 t=2\n",
+    )
+    .unwrap();
+    let restore_c = CString::new(restore_path.to_string_lossy().as_ref()).unwrap();
+    assert_eq!(
+        unsafe { levers.restore_user_dict.unwrap()(restore_c.as_ptr()) },
+        1
+    );
+    let mut db = dict::user_db::LevelDbUserDb::new(&db_path)
+        .with_name("test")
+        .with_user_id(user_id.clone());
+    assert!(db.open());
+    let mut merged = dict::user_dictionary::UserDictionary::new();
+    merged.load_from_leveldb(&mut db);
+    db.close();
+    assert_eq!(
+        merged
+            .lookup_words("hao", false)
+            .first()
+            .map(|entry| entry.commit_count),
+        Some(3)
+    );
+
+    let invalid_path = dirs.user.join("invalid.userdb.txt");
+    std::fs::write(
+        &invalid_path,
+        "# Rime user dictionary\n#@/db_name\tbad\nni \t你\tc=1 d=1 t=1\n",
+    )
+    .unwrap();
+    let invalid_c = CString::new(invalid_path.to_string_lossy().as_ref()).unwrap();
+    assert_eq!(
+        unsafe { levers.restore_user_dict.unwrap()(invalid_c.as_ptr()) },
+        0
+    );
+    let _ = std::fs::remove_dir_all(dirs.user.parent().unwrap());
+}
+
+impl Dirs {
+    fn root_export_file(&self) -> std::path::PathBuf {
+        self.user.join("export.tsv")
+    }
+}

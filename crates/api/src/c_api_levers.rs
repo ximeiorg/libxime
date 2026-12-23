@@ -110,10 +110,10 @@ fn load_base_config(config_id: &str) -> Config {
     let (staging, prebuilt) = with_api(|api| (api.staging_data_path(), api.prebuilt_data_path()));
     let file_name = format!("{config_id}.yaml");
     let staged = staging.join(&file_name);
-    if staged.is_file() {
-        if let Ok(config) = Config::load_from_file(&staged) {
-            return config;
-        }
+    if staged.is_file()
+        && let Ok(config) = Config::load_from_file(&staged)
+    {
+        return config;
     }
     let prebuilt = prebuilt.join(&file_name);
     if prebuilt.is_file()
@@ -636,6 +636,7 @@ unsafe extern "C" fn set_hotkeys(
     _settings: *mut XimeSwitcherSettings,
     _hotkeys: *const c_char,
 ) -> c_int {
+    // 上游 SetHotkeys 未实现（TODO: validation required），按参考恒返回 false。
     0
 }
 
@@ -704,11 +705,34 @@ fn export_user_dict(name: &str, path: &str) -> c_int {
     let Some(dir) = user_dir() else {
         return -1;
     };
-    with_api(|api| {
-        api.set_data_dir(&dir);
-        api.export_user_dict(name, path)
-            .map_or(-1, |count| count as c_int)
-    })
+    let db_path = dir.join(format!("{name}.userdb"));
+    if !db_path.exists() {
+        return -1;
+    }
+    let user_id = with_api(|api| api.deployer_user_id().to_string());
+    let mut db = dict::user_db::LevelDbUserDb::new(&db_path)
+        .with_name(name)
+        .with_user_id(user_id);
+    if !db.open_read_only() {
+        return -1;
+    }
+    if db.meta_fetch("/db_type").as_deref() != Some("userdb") {
+        db.close();
+        return -1;
+    }
+    let mut user_dict = dict::user_dictionary::UserDictionary::new();
+    user_dict.load_from_leveldb(&mut db);
+    db.close();
+    let text = user_dict.export_tsv(name);
+    let count = text
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .count() as c_int;
+    if std::fs::write(path, text).is_ok() {
+        count
+    } else {
+        -1
+    }
 }
 
 unsafe extern "C" fn backup_user_dict(dict_name: *const c_char) -> c_int {
@@ -725,14 +749,17 @@ unsafe extern "C" fn backup_user_dict(dict_name: *const c_char) -> c_int {
         }
         let snapshot = backup_dir.join(format!("{name}.userdb.txt"));
         let db_path = dir.join(format!("{name}.userdb"));
+        let user_id = api.deployer_user_id().to_string();
         let mut db = dict::user_db::LevelDbUserDb::new(&db_path)
             .with_name(&name)
-            .with_user_id(api.deployer_user_id().to_string());
+            .with_user_id(user_id.clone());
         if !db.open_read_only() {
-            // 读锁失败时尝试正常打开（快照导出由 LevelDB 读事务完成）。
-            if !db.open() {
-                return 0;
-            }
+            return 0;
+        }
+        if db.meta_fetch("/user_id").as_deref() != Some(user_id.as_str())
+            && (!db.close() || !db.open() || !db.create_metadata())
+        {
+            return 0;
         }
         let ok = db.uniform_backup(&snapshot);
         db.close();
@@ -769,7 +796,10 @@ unsafe extern "C" fn restore_user_dict(snapshot_file: *const c_char) -> c_int {
     };
     with_api(|api| {
         api.set_data_dir(&dir);
-        api.restore_user_dict_file(&name, &path).is_ok() as c_int
+        api.reset_user_dict_cache();
+        let restored = api.restore_user_dict_file(&name, &path).is_ok();
+        api.reset_user_dict_cache();
+        restored as c_int
     })
 }
 
@@ -794,10 +824,20 @@ unsafe extern "C" fn import_user_dict_c(
     ) else {
         return -1;
     };
+    let db_path = dir.join(format!("{name}.userdb"));
     with_api(|api| {
         api.set_data_dir(&dir);
-        api.import_user_dict_file(&name, &path)
-            .map_or(-1, |count| count as c_int)
+        api.reset_user_dict_cache();
+        if db_path.is_dir() || db_path.is_file() {
+            let _ = api.load_user_dict_from_leveldb(&name, &db_path);
+        }
+        let count = match api.import_user_dict_file(&name, &path) {
+            Ok(count) => count,
+            Err(_) => return -1,
+        };
+        api.sync_user_dict_to_leveldb(&name, &db_path);
+        api.reset_user_dict_cache();
+        count as c_int
     })
 }
 

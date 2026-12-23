@@ -604,7 +604,7 @@ fn w5_5_config_abi_and_user_config() {
         unsafe { t.config_get_double.unwrap()(&mut config, c"float".as_ptr(), &mut float) },
         1
     );
-    assert!((float - 3.14).abs() < 1e-9);
+    assert!((float - 314.0_f64 / 100.0).abs() < 1e-9);
     assert_eq!(
         unsafe { t.config_get_double.unwrap()(&mut config, c"empty".as_ptr(), &mut float) },
         0
