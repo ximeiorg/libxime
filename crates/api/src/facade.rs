@@ -38,6 +38,7 @@ impl XimeApi {
     pub fn create_session(&mut self) -> u64 {
         self.next_session_id += 1;
         let id = self.next_session_id;
+        let user_id = self.identity.user_id.clone();
         let mut session = Session {
             engine: standard_engine(),
             schema_id: String::new(),
@@ -56,6 +57,7 @@ impl XimeApi {
             user_db_path: None,
             user_db: None,
             user_db_tabledb: false,
+            user_id,
             lua_filters: Vec::new(),
             lua_runtimes: Vec::new(),
             lua_notifier_ids: Vec::new(),

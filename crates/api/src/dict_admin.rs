@@ -17,7 +17,10 @@ impl XimeApi {
     }
 
     pub fn sync_user_dict_to_leveldb(&mut self, name: &str, path: impl AsRef<Path>) -> bool {
-        let mut db = dict::user_db::LevelDbUserDb::new(path.as_ref()).with_name(name);
+        let user_id = self.identity.user_id.clone();
+        let mut db = dict::user_db::LevelDbUserDb::new(path.as_ref())
+            .with_name(name)
+            .with_user_id(user_id);
         self.user_dict(name).sync_to_leveldb(&mut db)
     }
 
@@ -38,13 +41,17 @@ impl XimeApi {
     ) -> UserDictionary {
         let loaded_key = format!("{name}\u{1}{tabledb}");
         let already_loaded = self.loaded_user_dicts.contains(&loaded_key);
+        let user_id = self.identity.user_id.clone();
+        let dir = data_dir
+            .map(Path::to_path_buf)
+            .or_else(|| self.data_dir.clone());
         let entry = self.user_dicts.entry(name.to_string()).or_default();
         if already_loaded {
             return entry.shared_clone();
         }
-        if let Some(dir) = data_dir {
-            let table_path = artifact_path(dir, &format!("{name}.table.bin"));
-            let prism_path = artifact_path(dir, &format!("{name}.prism.bin"));
+        if let Some(dir) = dir {
+            let table_path = artifact_path(&dir, &format!("{name}.table.bin"));
+            let prism_path = artifact_path(&dir, &format!("{name}.prism.bin"));
             // 码表本身也走进程级共享（见 dict::dictionary::open_shared）。
             if let Ok(dictionary) = dict::dictionary::open_shared(&table_path, &prism_path) {
                 let syllabary = (0..dictionary.table().num_syllables())
@@ -60,7 +67,9 @@ impl XimeApi {
             } else {
                 let db_path = dir.join(format!("{name}.userdb"));
                 if db_path.exists() {
-                    let mut db = dict::user_db::LevelDbUserDb::new(&db_path);
+                    let mut db = dict::user_db::LevelDbUserDb::new(&db_path)
+                        .with_name(name)
+                        .with_user_id(user_id);
                     entry.load_from_leveldb(&mut db);
                 }
             }
@@ -84,6 +93,8 @@ impl XimeApi {
             };
             let mut db = dict::user_db::LevelDbUserDb::new(&path).with_name(name);
             if !db.open() {
+                let old = path.with_extension("userdb.old");
+                let _ = std::fs::rename(&path, &old);
                 let _ = db.remove();
                 if !db.open() {
                     continue;
@@ -104,7 +115,11 @@ impl XimeApi {
                 continue;
             };
             let mut dict = dict::user_dictionary::UserDictionary::new();
-            dict.import_tsv(&text);
+            if text.lines().next().unwrap_or("").trim() == "# Rime user dictionary" {
+                dict.import_plain_tsv(&text);
+            } else {
+                dict.import_tsv(&text);
+            }
             dict.sync_to_leveldb(&mut db);
         }
     }
@@ -186,13 +201,34 @@ impl XimeApi {
         Ok(count)
     }
 
+    /// plain userdb 快照导出（UniformBackup）。
+    pub fn backup_user_dict_uniform(
+        &mut self,
+        name: &str,
+        path: impl AsRef<Path>,
+    ) -> std::io::Result<usize> {
+        let user_id = self.identity.user_id.clone();
+        let text = self
+            .user_dict(name)
+            .export_plain_tsv(name, (!user_id.is_empty()).then_some(user_id.as_str()));
+        let count = text
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .count();
+        std::fs::write(path, text)?;
+        Ok(count)
+    }
+
     pub fn import_user_dict_file(
         &mut self,
         name: &str,
         path: impl AsRef<Path>,
     ) -> std::io::Result<usize> {
         let text = std::fs::read_to_string(path)?;
-        if text.starts_with("# Rime user dictionary")
+        let first = text.lines().next().unwrap_or("").trim();
+        if first == "# Rime user dictionary" {
+            Ok(self.user_dict(name).import_plain_tsv(&text))
+        } else if first == "# Rime user dictionary export"
             || text.lines().any(|line| line.starts_with("#@"))
         {
             Ok(self.user_dict(name).import_tsv(&text))
@@ -206,7 +242,24 @@ impl XimeApi {
         name: &str,
         path: impl AsRef<Path>,
     ) -> std::io::Result<usize> {
-        self.import_user_dict_file(name, path)
+        let path = path.as_ref();
+        let text = std::fs::read_to_string(path)?;
+        let first = text.lines().next().unwrap_or("").trim();
+        let imported = if first == "# Rime user dictionary" {
+            if let Some(dir) = self.data_dir.clone() {
+                let mut db = dict::user_db::LevelDbUserDb::new(dir.join(format!("{name}.userdb")))
+                    .with_name(name)
+                    .with_user_id(self.identity.user_id.clone());
+                if db.open() {
+                    db.merge_restore(path);
+                    db.close();
+                }
+            }
+            self.user_dict(name).import_plain_tsv(&text)
+        } else {
+            self.import_user_dict_file(name, path)?
+        };
+        Ok(imported)
     }
 
     /// 立刻把用户词典刷进 LevelDB（阻塞）。

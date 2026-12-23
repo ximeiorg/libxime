@@ -127,11 +127,14 @@ impl Session {
             sync_tabledb(user_dict, &path);
             return;
         }
+        let owner = user_dict.clone();
+        let entries = user_dict.drain_dirty_entries();
         if self.user_db.is_none() {
-            self.user_db = UserDbWriter::spawn(&path);
+            let user_id = self.user_id.clone();
+            self.user_db = UserDbWriter::spawn(&path, Some(owner), user_id);
         }
         if let Some(writer) = self.user_db.as_mut() {
-            writer.push(user_dict.take_dirty_entries());
+            writer.push(entries);
         }
     }
 
@@ -165,7 +168,9 @@ impl Session {
             return;
         };
         if self.user_db.is_none() {
-            self.user_db = UserDbWriter::spawn(&path);
+            let owner = self.user_dict.clone();
+            let user_id = self.user_id.clone();
+            self.user_db = UserDbWriter::spawn(&path, owner, user_id);
         }
         let ops: Vec<UserDbOp> = keys
             .into_iter()

@@ -543,23 +543,43 @@ unsafe extern "C" fn backup_user_dict(dict_name: *const c_char) -> c_int {
         return 0;
     }
     let path = backup.join(format!("{name}.userdb.txt"));
-    (export_user_dict(&name, &path.to_string_lossy()) >= 0) as c_int
+    let mut db =
+        dict::user_db::LevelDbUserDb::new(dir.join(format!("{name}.userdb"))).with_name(&name);
+    if !db.open_read_only() {
+        return 0;
+    }
+    let ok = db.uniform_backup(&path);
+    db.close();
+    ok as c_int
 }
 
 unsafe extern "C" fn restore_user_dict(snapshot_file: *const c_char) -> c_int {
     let (Some(path), Some(dir)) = (unsafe { text(snapshot_file) }, config_dir()) else {
         return 0;
     };
-    let Some(name) = std::path::Path::new(&path)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .map(|stem| stem.trim_end_matches(".userdb").to_string())
-    else {
+    let name = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| {
+            dict::user_db::parse_plain_userdb_text(&text)
+                .0
+                .get("/db_name")
+                .cloned()
+        })
+        .or_else(|| {
+            std::path::Path::new(&path)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(|stem| stem.trim_end_matches(".userdb").to_string())
+        });
+    let Some(name) = name.map(|name| {
+        let name = name.trim_end_matches(".userdb");
+        name.to_string()
+    }) else {
         return 0;
     };
     with_api(|api| {
         api.set_data_dir(&dir);
-        api.import_user_dict_file(&name, &path).is_ok() as c_int
+        api.restore_user_dict_file(&name, &path).is_ok() as c_int
     })
 }
 

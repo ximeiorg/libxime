@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::user_db::UserDbValue;
 
@@ -82,7 +83,7 @@ impl From<DictEntry> for engine::candidate::PhraseEntry {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct StoredEntry {
     code: String,
     text: String,
@@ -91,7 +92,10 @@ struct StoredEntry {
     tick: u64,
 }
 
-type Snapshot = (BTreeMap<String, StoredEntry>, u64);
+type Snapshot = (BTreeMap<String, StoredEntry>, u64, Instant);
+
+/// 事务回滚窗口（秒），与参考实现 `time(NULL) - transaction_time_ > 3` 对齐。
+const TRANSACTION_WINDOW: Duration = Duration::from_secs(3);
 
 #[derive(Default, Clone)]
 pub struct UserDictionary {
@@ -104,6 +108,8 @@ pub struct UserDictionary {
     syllabary: Arc<Mutex<Option<Arc<Vec<String>>>>>,
     /// 自上次落盘以来改过的 key，`sync_to_leveldb` 只写这些（全量写要几百毫秒）。
     dirty: Arc<Mutex<std::collections::BTreeSet<String>>>,
+    readonly: Arc<AtomicBool>,
+    disabled: Arc<AtomicBool>,
 }
 
 impl UserDictionary {
@@ -121,6 +127,8 @@ impl UserDictionary {
             tick: Arc::clone(&self.tick),
             syllabary: Arc::clone(&self.syllabary),
             dirty: Arc::clone(&self.dirty),
+            readonly: Arc::clone(&self.readonly),
+            disabled: Arc::clone(&self.disabled),
         }
     }
 
@@ -137,7 +145,27 @@ impl UserDictionary {
     }
 
     pub fn loaded(&self) -> bool {
-        self.loaded.load(Ordering::SeqCst)
+        self.loaded.load(Ordering::SeqCst) && !self.disabled.load(Ordering::SeqCst)
+    }
+
+    pub fn readonly(&self) -> bool {
+        self.readonly.load(Ordering::SeqCst)
+    }
+
+    pub fn set_readonly(&self, readonly: bool) {
+        self.readonly.store(readonly, Ordering::SeqCst);
+    }
+
+    pub fn disabled(&self) -> bool {
+        self.disabled.load(Ordering::SeqCst)
+    }
+
+    pub fn disable(&self) {
+        self.disabled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn enable(&self) {
+        self.disabled.store(false, Ordering::SeqCst);
     }
 
     /// 是否有尚未落盘的改动（供 Lua 更新后的落盘调度判断）。
@@ -147,6 +175,9 @@ impl UserDictionary {
 
     /// 加载用户词典；同一底层 store 只全量扫描一次。
     pub fn load(&mut self) -> bool {
+        if self.disabled() {
+            return false;
+        }
         if !self.loaded.swap(true, Ordering::SeqCst) {
             self.scans.fetch_add(1, Ordering::SeqCst);
         }
@@ -161,21 +192,40 @@ impl UserDictionary {
         let snapshot = (
             self.entries.lock().expect("user dictionary").clone(),
             self.tick(),
+            Instant::now(),
         );
-        self.transactions
-            .lock()
-            .expect("transactions")
-            .push(snapshot);
+        let mut transactions = self.transactions.lock().expect("transactions");
+        transactions.clear();
+        transactions.push(snapshot);
         true
     }
 
     pub fn revert_recent_transaction(&mut self) -> bool {
-        let snapshot = self.transactions.lock().expect("transactions").pop();
-        let Some((entries, tick)) = snapshot else {
+        let mut transactions = self.transactions.lock().expect("transactions");
+        let Some((_, _, started)) = transactions.last() else {
             return false;
         };
-        *self.entries.lock().expect("user dictionary") = entries;
+        if started.elapsed() > TRANSACTION_WINDOW {
+            return false;
+        }
+        let Some((entries, tick, _)) = transactions.pop() else {
+            return false;
+        };
+        drop(transactions);
+        let current = self.entries.lock().expect("user dictionary").clone();
+        *self.entries.lock().expect("user dictionary") = entries.clone();
         self.set_tick(tick);
+        let mut dirty = self.dirty.lock().expect("user dictionary dirty");
+        for key in current.keys().chain(entries.keys()) {
+            if current.get(key) == entries.get(key) {
+                continue;
+            }
+            if entries.contains_key(key) {
+                dirty.insert(key.clone());
+            } else {
+                dirty.remove(key);
+            }
+        }
         true
     }
 
@@ -189,6 +239,10 @@ impl UserDictionary {
 
     /// 直接写入一条 userdb 记录（测试/导入路径）。
     pub fn add_raw(&mut self, key: &str, value: &str) -> bool {
+        self.insert_raw(key, value, true)
+    }
+
+    fn insert_raw(&mut self, key: &str, value: &str, mark_dirty: bool) -> bool {
         let Some((code, text)) = key.split_once('\t') else {
             return false;
         };
@@ -197,14 +251,20 @@ impl UserDictionary {
             return false;
         }
         let tick = user_value.tick;
-        self.dirty
-            .lock()
-            .expect("user dictionary dirty")
-            .insert(key.to_string());
+        if mark_dirty {
+            self.dirty
+                .lock()
+                .expect("user dictionary dirty")
+                .insert(key.to_string());
+        }
+        let stored_code = code.trim_end();
+        let stored_code = stored_code
+            .strip_prefix("\u{7f}enc\u{1f}")
+            .unwrap_or(stored_code);
         self.entries.lock().expect("user dictionary").insert(
             key.to_string(),
             StoredEntry {
-                code: code.trim_end().to_string(),
+                code: stored_code.to_string(),
                 text: text.to_string(),
                 commits: user_value.commits,
                 dee: user_value.dee,
@@ -239,7 +299,7 @@ impl UserDictionary {
             if key.starts_with('\u{1}') {
                 continue;
             }
-            if self.add_raw(&key, &value) {
+            if self.insert_raw(&key, &value, false) {
                 imported += 1;
             }
         }
@@ -255,6 +315,22 @@ impl UserDictionary {
             let mut dirty = self.dirty.lock().expect("user dictionary dirty");
             std::mem::take(&mut *dirty).into_iter().collect()
         };
+        self.packed_for_keys(keys)
+    }
+
+    /// 不改动 dirty 集合地读取当前脏词条（后台写线程落盘成功后确认清除）。
+    pub fn drain_dirty_entries(&self) -> Vec<(String, String)> {
+        let keys: Vec<String> = self
+            .dirty
+            .lock()
+            .expect("user dictionary dirty")
+            .iter()
+            .cloned()
+            .collect();
+        self.packed_for_keys(keys)
+    }
+
+    fn packed_for_keys(&self, keys: Vec<String>) -> Vec<(String, String)> {
         if keys.is_empty() {
             return Vec::new();
         }
@@ -274,19 +350,43 @@ impl UserDictionary {
             .collect()
     }
 
+    /// 后台写线程确认落盘成功后清除对应 dirty。
+    ///
+    /// 只有当前内存值仍等于已落盘值时才清除，避免清除期间新发生的修改。
+    pub fn confirm_dirty_entries(&self, persisted: &[(String, String)]) {
+        let entries = self.entries.lock().expect("user dictionary");
+        let mut dirty = self.dirty.lock().expect("user dictionary dirty");
+        for (key, persisted_value) in persisted {
+            let current = entries.get(key).map(|entry| {
+                UserDbValue {
+                    commits: entry.commits,
+                    dee: entry.dee,
+                    tick: entry.tick,
+                }
+                .pack()
+            });
+            if current.as_deref() == Some(persisted_value.as_str()) {
+                dirty.remove(key);
+            }
+        }
+    }
+
     pub fn sync_to_leveldb(&self, db: &mut crate::user_db::LevelDbUserDb) -> bool {
         if !db.loaded() && !db.open() {
             return false;
         }
         let tick = self.tick();
-        // 只写自上次落盘以来改过的词条。全量写一遍是 O(词条数)，用户词典有几万条
-        // 时每次上屏都要几百毫秒，打字会周期性卡住。
-        let keys: Vec<String> = {
-            let mut dirty = self.dirty.lock().expect("user dictionary dirty");
-            std::mem::take(&mut *dirty).into_iter().collect()
-        };
+        // 只写自上次落盘以来改过的词条。成功落盘后才清除 dirty；
+        // 失败时保留 dirty 以便下次重试。
         let entries = self.entries.lock().expect("user dictionary");
-        let mut ok = true;
+        let keys: Vec<String> = self
+            .dirty
+            .lock()
+            .expect("user dictionary dirty")
+            .iter()
+            .cloned()
+            .collect();
+        let mut persisted = Vec::with_capacity(keys.len());
         for key in keys {
             let Some(entry) = entries.get(&key) else {
                 continue;
@@ -297,10 +397,15 @@ impl UserDictionary {
                 tick: entry.tick,
             }
             .pack();
-            ok &= db.update(&key, &value);
+            persisted.push((key, value));
         }
         drop(entries);
-        ok &= db.meta_update("/tick", &tick.to_string());
+        let mut puts = persisted.clone();
+        puts.push(("\u{1}/tick".to_string(), tick.to_string()));
+        let ok = db.write_batch(&puts, &[]);
+        if ok {
+            self.confirm_dirty_entries(&persisted);
+        }
         ok
     }
 
@@ -343,6 +448,103 @@ impl UserDictionary {
             text.push('\n');
         }
         text
+    }
+
+    /// plain userdb（`.userdb.txt`）格式导出（UniformBackup）。
+    pub fn export_plain_tsv(&self, name: &str, user_id: Option<&str>) -> String {
+        let mut metadata = BTreeMap::new();
+        metadata.insert("/db_name".to_string(), name.to_string());
+        metadata.insert("/db_type".to_string(), "userdb".to_string());
+        metadata.insert(
+            "/rime_version".to_string(),
+            crate::user_db::RIME_VERSION.to_string(),
+        );
+        metadata.insert("/tick".to_string(), self.tick().to_string());
+        if let Some(user_id) = user_id {
+            metadata.insert("/user_id".to_string(), user_id.to_string());
+        }
+        let entries = self.entries.lock().expect("user dictionary");
+        let rows: Vec<(String, String)> = entries
+            .iter()
+            .map(|(key, entry)| {
+                (
+                    key.clone(),
+                    UserDbValue {
+                        commits: entry.commits,
+                        dee: entry.dee,
+                        tick: entry.tick,
+                    }
+                    .pack(),
+                )
+            })
+            .collect();
+        crate::user_db::write_plain_userdb_text(&metadata, &rows)
+    }
+
+    /// 导入 plain userdb 并按 `UserDbMerger` 规则合并。
+    pub fn import_plain_tsv(&mut self, text: &str) -> usize {
+        let (metadata, rows) = crate::user_db::parse_plain_userdb_text(text);
+        let their_tick = metadata
+            .get("/tick")
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let our_tick = self.tick();
+        let max_tick = our_tick.max(their_tick);
+        let mut imported = 0usize;
+        for (key, raw_value) in rows {
+            let Some((code, phrase)) = key.split_once('\t') else {
+                continue;
+            };
+            let mut incoming = UserDbValue::new(&raw_value);
+            if incoming.tick < their_tick {
+                incoming.dee =
+                    formula_d(0.0, their_tick as f64, incoming.dee, incoming.tick as f64);
+            }
+            let mut existing = self
+                .entries
+                .lock()
+                .expect("user dictionary")
+                .get(&key)
+                .map(|entry| UserDbValue {
+                    commits: entry.commits,
+                    dee: entry.dee,
+                    tick: entry.tick,
+                })
+                .unwrap_or_default();
+            if existing.tick < our_tick {
+                existing.dee = formula_d(0.0, our_tick as f64, existing.dee, existing.tick as f64);
+            }
+            if existing.commits.unsigned_abs() < incoming.commits.unsigned_abs() {
+                existing.commits = incoming.commits;
+            }
+            existing.dee = existing.dee.max(incoming.dee);
+            existing.tick = max_tick;
+            let stored_code = code
+                .trim_end()
+                .strip_prefix("\u{7f}enc\u{1f}")
+                .unwrap_or(code.trim_end())
+                .to_string();
+            let phrase = phrase.to_string();
+            self.dirty
+                .lock()
+                .expect("user dictionary dirty")
+                .insert(key.clone());
+            self.entries.lock().expect("user dictionary").insert(
+                key,
+                StoredEntry {
+                    code: stored_code,
+                    text: phrase,
+                    commits: existing.commits,
+                    dee: existing.dee,
+                    tick: existing.tick,
+                },
+            );
+            imported += 1;
+        }
+        if imported > 0 {
+            self.set_tick(max_tick);
+        }
+        imported
     }
 
     /// 导入 `UserDictManager::Export` 的 TSV 格式。
@@ -410,9 +612,11 @@ impl UserDictionary {
 
     /// 按输入查询用户词；返回的 weight 为 log 域。
     pub fn lookup_words(&self, input: &str, predictive: bool) -> Vec<DictEntry> {
+        if self.disabled() {
+            return Vec::new();
+        }
         let present_tick = self.tick() + 1;
         let entries = self.entries.lock().expect("user dictionary");
-        let mut result: Vec<DictEntry> = Vec::new();
         // C++ `LazyTableTranslation::FetchUserPhrases` 对编码派生词只做
         // 精确查询（`encoder->LookupPhrases(input, false)`），不会把派生词当
         // 补全候选返回；预测查询（`LookupWords(input, true)`）只扫普通条目。
@@ -428,6 +632,8 @@ impl UserDictionary {
                 collected.push((key, entry, !prefix.is_empty()));
             }
         }
+        let mut normal = Vec::new();
+        let mut encoded = Vec::new();
         for (key, entry, constructed) in collected {
             if entry.commits < 0 {
                 continue;
@@ -456,7 +662,7 @@ impl UserDictionary {
                 + 1.0;
             let full_code = entry.code.trim_end();
             let remaining = full_code.len().saturating_sub(input.len());
-            result.push(DictEntry {
+            let candidate = DictEntry {
                 text: entry.text.clone(),
                 custom_code: full_code.to_string(),
                 commit_count: entry.commits,
@@ -474,14 +680,22 @@ impl UserDictionary {
                 },
                 constructed,
                 ..DictEntry::default()
-            });
+            };
+            if constructed {
+                encoded.push(candidate);
+            } else {
+                normal.push(candidate);
+            }
         }
-        result.sort_by(|a, b| {
+        let by_weight = |a: &DictEntry, b: &DictEntry| {
             b.weight
                 .partial_cmp(&a.weight)
                 .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        result
+        };
+        normal.sort_by(by_weight);
+        encoded.sort_by(by_weight);
+        normal.extend(encoded);
+        normal
     }
 
     /// 对齐 C++ `UserDictionary::LookupWords`（`lua Memory:user_lookup` /
@@ -489,6 +703,9 @@ impl UserDictionary {
     /// 看 `key[len] == ' '`，非预测遇非精确即停；`limit` 仅限制非精确条目数
     /// （0 不限）；精确前缀段按权重降序稳定排序；`custom_code` 保留键里的尾空格。
     pub fn lookup_words_cpp(&self, input: &str, predictive: bool, limit: usize) -> Vec<DictEntry> {
+        if self.disabled() {
+            return Vec::new();
+        }
         let present_tick = self.tick() + 1;
         let len = input.len();
         let entries = self.entries.lock().expect("user dictionary");
@@ -594,12 +811,40 @@ impl UserDictionary {
         predict_from_depth: usize,
         delimiters: &str,
     ) -> BTreeMap<usize, Vec<UserPhraseMatch>> {
+        self.lookup_phrases_with_options(
+            graph,
+            input,
+            start_pos,
+            depth_limit,
+            predict_from_depth,
+            0.0,
+            0,
+            delimiters,
+        )
+    }
+
+    /// 完整查询选项：`initial_credibility` 叠加到所有命中权重，
+    /// `min_end_pos` 只收终点不小于该值的桶（0 为不限）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn lookup_phrases_with_options(
+        &self,
+        graph: &engine::syllable::SyllableGraph,
+        input: &str,
+        start_pos: usize,
+        depth_limit: usize,
+        predict_from_depth: usize,
+        initial_credibility: f64,
+        min_end_pos: usize,
+        delimiters: &str,
+    ) -> BTreeMap<usize, Vec<UserPhraseMatch>> {
         self.lookup_phrases_with_key_prefix(
             graph,
             input,
             start_pos,
             depth_limit,
             predict_from_depth,
+            initial_credibility,
+            min_end_pos,
             delimiters,
             "",
         )
@@ -622,6 +867,8 @@ impl UserDictionary {
             start_pos,
             depth_limit,
             predict_from_depth,
+            0.0,
+            0,
             delimiters,
             "\u{7f}enc\u{1f}",
         )
@@ -635,10 +882,15 @@ impl UserDictionary {
         start_pos: usize,
         depth_limit: usize,
         predict_from_depth: usize,
+        initial_credibility: f64,
+        min_end_pos: usize,
         delimiters: &str,
         key_prefix: &str,
     ) -> BTreeMap<usize, Vec<UserPhraseMatch>> {
         let mut result: BTreeMap<usize, Vec<UserPhraseMatch>> = BTreeMap::new();
+        if self.disabled() || start_pos >= graph.interpreted_length {
+            return result;
+        }
         let present_tick = self.tick() + 1;
         let entries = self.entries.lock().expect("user dictionary");
         let syllabary = self.syllabary.lock().expect("syllabary");
@@ -657,12 +909,13 @@ impl UserDictionary {
             0,
             depth_limit,
             predict_from_depth,
+            min_end_pos,
             present_tick,
             delimiters,
             &mut prefix,
             &mut spans,
             &mut code_ids,
-            0.0,
+            initial_credibility,
             0.0,
             &mut result,
         );
@@ -693,6 +946,7 @@ impl UserDictionary {
         depth: usize,
         depth_limit: usize,
         predict_from_depth: usize,
+        min_end_pos: usize,
         present_tick: u64,
         delimiters: &str,
         prefix: &mut String,
@@ -756,6 +1010,9 @@ impl UserDictionary {
                     }
                 }
                 for stored in exact {
+                    if min_end_pos != 0 && end_pos < min_end_pos {
+                        continue;
+                    }
                     if let Some(matched) = recruit_phrase(
                         stored,
                         present_tick,
@@ -784,6 +1041,7 @@ impl UserDictionary {
                                 new_depth,
                                 depth_limit,
                                 predict_from_depth,
+                                min_end_pos,
                                 present_tick,
                                 delimiters,
                                 prefix,
@@ -794,7 +1052,10 @@ impl UserDictionary {
                                 result,
                             );
                         }
-                    } else if predict_from_depth != 0 && new_depth >= predict_from_depth {
+                    } else if predict_from_depth != 0
+                        && new_depth >= predict_from_depth
+                        && (min_end_pos == 0 || end_pos >= min_end_pos)
+                    {
                         for stored in longer {
                             if let Some(matched) = recruit_phrase(
                                 stored,
@@ -936,6 +1197,9 @@ impl UserDictionary {
         commits: i32,
         new_entry_prefix: &str,
     ) -> bool {
+        if self.readonly() || self.disabled() {
+            return false;
+        }
         let mut code_str = entry.custom_code.clone();
         if code_str.is_empty() {
             let Some(translated) = self.translate_code(&entry.code) else {

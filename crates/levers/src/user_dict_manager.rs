@@ -37,12 +37,21 @@ impl UserDictManager {
         Ok(self.dict.import_tsv(&text))
     }
 
+    /// plain userdb 格式导出（UniformBackup 快照）。
     pub fn backup(&mut self, dict_name: &str, path: impl AsRef<Path>) -> io::Result<usize> {
-        self.export(dict_name, path)
+        let text = self.dict.export_plain_tsv(dict_name, None);
+        let count = text
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .count();
+        std::fs::write(path, text)?;
+        Ok(count)
     }
 
+    /// plain userdb 快照合并恢复（UserDbMerger 口径）。
     pub fn restore(&mut self, path: impl AsRef<Path>) -> io::Result<usize> {
-        self.import(path)
+        let text = std::fs::read_to_string(path)?;
+        Ok(self.dict.import_plain_tsv(&text))
     }
 }
 
@@ -65,6 +74,16 @@ mod tests {
         let mut other = UserDictManager::new(UserDictionary::new());
         assert_eq!(other.import(&path).unwrap(), 1);
         assert_eq!(other.dict().lookup_words("ni", false).len(), 1);
+
+        let backup = dir.join("test.userdb.txt");
+        assert_eq!(manager.backup("test", &backup).unwrap(), 1);
+        let text = std::fs::read_to_string(&backup).unwrap();
+        assert!(text.starts_with("# Rime user dictionary\n"));
+        assert!(text.contains("#@/db_name\ttest\n"));
+        assert!(text.contains("ni \t你\t"));
+        let mut restored = UserDictManager::new(UserDictionary::new());
+        assert_eq!(restored.restore(&backup).unwrap(), 1);
+        assert_eq!(restored.dict().lookup_words("ni", false).len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -76,6 +76,54 @@ fn exclude_patterns() {
     assert!(encoder.is_code_excluded("x"));
     assert!(encoder.is_code_excluded("xyz"));
     assert!(!encoder.is_code_excluded("XYZ"));
+
+    // boost::regex_match 是整串匹配，不是子串搜索。
+    let mut config = Config::new();
+    config.set_string("encoder/exclude_patterns/@0", "x");
+    let mut encoder = TableEncoder::new();
+    let _ = encoder.load_settings(&config);
+    assert!(encoder.is_code_excluded("x"));
+    assert!(!encoder.is_code_excluded("xy"));
+}
+
+#[test]
+fn max_phrase_length_is_capped_at_32() {
+    let mut config = Config::new();
+    config.set_int("encoder/rules/@0/length_in_range/@0", 1);
+    config.set_int("encoder/rules/@0/length_in_range/@1", 99);
+    config.set_string("encoder/rules/@0/formula", "Aa");
+    let mut encoder = TableEncoder::new();
+    assert!(encoder.load_settings(&config));
+    assert_eq!(encoder.max_phrase_length(), 32);
+}
+
+#[test]
+fn script_encoder_respects_limit_and_relative_weight() {
+    use algo::encoder::ScriptEncoder;
+    let encoder = ScriptEncoder::new();
+    let mut calls = 0;
+    let codes = encoder.encode_phrase("abc", |word| {
+        calls += 1;
+        match word {
+            "a" => vec!["x".to_string()],
+            "b" => vec!["y".to_string(), "z".to_string()],
+            "c" => vec!["w".to_string()],
+            _ => Vec::new(),
+        }
+    });
+    assert!(calls > 0);
+    assert_eq!(
+        codes,
+        vec![
+            vec!["x".to_string(), "y".to_string(), "w".to_string()],
+            vec!["x".to_string(), "z".to_string(), "w".to_string()],
+        ]
+    );
+    assert!(
+        encoder
+            .encode_phrase(&"a".repeat(33), |_| Vec::new())
+            .is_empty()
+    );
 }
 
 #[test]

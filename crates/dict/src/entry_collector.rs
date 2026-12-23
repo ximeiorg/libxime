@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use algo::encoder::{RawCode, TableEncoder};
+use algo::encoder::{RawCode, ScriptEncoder, TableEncoder, significant_encodings};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RawDictEntry {
@@ -24,16 +24,31 @@ pub struct TablePhraseEncoder(pub TableEncoder);
 
 impl PhraseEncoder for TablePhraseEncoder {
     fn encode_phrase(&mut self, phrase: &str, value: &str, collector: &mut EntryCollector) -> bool {
-        let Some(code) = collector.resolve_phrase_code(phrase) else {
-            return false;
-        };
-        let mut encoded = String::new();
-        if self.0.encode(&code, &mut encoded) {
-            collector.create_entry(phrase, &encoded, value);
-            true
-        } else {
-            false
+        let encoded = self
+            .0
+            .encode_phrase(phrase, |word| collector.translate_word(word));
+        let mut any = false;
+        for code in encoded {
+            collector.create_entry(phrase, &code, value);
+            any = true;
         }
+        any
+    }
+}
+
+pub struct ScriptPhraseEncoder(pub ScriptEncoder);
+
+impl PhraseEncoder for ScriptPhraseEncoder {
+    fn encode_phrase(&mut self, phrase: &str, value: &str, collector: &mut EntryCollector) -> bool {
+        let codes = self
+            .0
+            .encode_phrase(phrase, |word| collector.translate_word(word));
+        let mut any = false;
+        for code in codes {
+            collector.create_entry(phrase, &code.join(" "), value);
+            any = true;
+        }
+        any
     }
 }
 
@@ -103,15 +118,19 @@ impl EntryCollector {
         if self.has_preset {
             self.collection.insert(word.to_string());
         }
-        let mut weight = parse_weight(weight_str);
-        if weight_str.is_empty() {
-            if let Some(preset_weight) = self.preset.get(word).copied() {
-                weight = preset_weight;
-            }
-        } else if weight_str.ends_with('%')
+        let scaled = weight_str.ends_with('%');
+        let mut weight = 0.0;
+        if (weight_str.is_empty() || scaled)
             && let Some(preset_weight) = self.preset.get(word).copied()
         {
-            weight *= preset_weight;
+            weight = preset_weight;
+        }
+        if scaled {
+            let percentage =
+                parse_leading_f64(&weight_str[..weight_str.len() - 1]).unwrap_or(100.0);
+            weight *= percentage / 100.0;
+        } else if !weight_str.is_empty() {
+            weight = parse_leading_f64(weight_str).unwrap_or(0.0);
         }
         if code_str.is_empty() {
             self.encode_queue
@@ -143,14 +162,10 @@ impl EntryCollector {
     }
 
     pub fn translate_word(&mut self, word: &str) -> Vec<String> {
-        let mut codes: Vec<String> = self
-            .words
+        self.words
             .get(word)
-            .map(|values| values.iter().map(|(code, _)| code.clone()).collect())
-            .unwrap_or_default();
-        codes.sort();
-        codes.dedup();
-        codes
+            .map(|values| significant_encodings(values))
+            .unwrap_or_default()
     }
 
     pub fn collect(&mut self, path: impl AsRef<Path>) -> bool {
@@ -237,12 +252,20 @@ impl EntryCollector {
     }
 }
 
-fn parse_weight(weight: &str) -> f64 {
-    if let Some(percent) = weight.strip_suffix('%') {
-        percent.parse::<f64>().unwrap_or(100.0) / 100.0
-    } else if weight.is_empty() {
-        0.0
-    } else {
-        weight.parse::<f64>().unwrap_or(0.0)
+fn parse_leading_f64(value: &str) -> Option<f64> {
+    let trimmed = value.trim_start();
+    if trimmed.is_empty() {
+        return None;
     }
+    let mut end = trimmed.len();
+    while end > 0 {
+        if let Ok(parsed) = trimmed[..end].parse::<f64>() {
+            return Some(parsed);
+        }
+        end -= 1;
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+    }
+    None
 }

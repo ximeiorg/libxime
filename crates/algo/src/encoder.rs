@@ -3,6 +3,11 @@
 use config::{Config, ConfigItem, ConfigValue};
 use regex::Regex;
 
+/// 编码器 DFS 输出条数上限。
+pub const ENCODER_DFS_LIMIT: usize = 32;
+/// 脚本编码短语的最大字符数。
+pub const MAX_PHRASE_LENGTH: usize = 32;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RawCode(pub Vec<String>);
 
@@ -118,6 +123,9 @@ impl TableEncoder {
                 }
                 self.rules.push(parsed);
             }
+            if self.max_phrase_length > MAX_PHRASE_LENGTH as i32 {
+                self.max_phrase_length = MAX_PHRASE_LENGTH as i32;
+            }
         }
         if let Some(patterns) = config.get_list("encoder/exclude_patterns") {
             for item in patterns.iter() {
@@ -167,9 +175,70 @@ impl TableEncoder {
     }
 
     pub fn is_code_excluded(&self, code: &str) -> bool {
-        self.exclude_patterns
-            .iter()
-            .any(|pattern| pattern.is_match(code))
+        self.exclude_patterns.iter().any(|pattern| {
+            pattern
+                .find(code)
+                .is_some_and(|found| found.start() == 0 && found.end() == code.len())
+        })
+    }
+
+    /// 规则词典的短语编码：逐字符取码、应用 `encode` 公式，最多产出 32 条。
+    pub fn encode_phrase<F>(&self, phrase: &str, mut translate: F) -> Vec<String>
+    where
+        F: FnMut(&str) -> Vec<String>,
+    {
+        if phrase.chars().count() > self.max_phrase_length.max(0) as usize {
+            return Vec::new();
+        }
+        let mut results = Vec::new();
+        let mut code: Vec<String> = Vec::new();
+        let mut limit = ENCODER_DFS_LIMIT;
+        self.dfs_encode_phrase(phrase, &mut translate, &mut code, &mut limit, &mut results);
+        results
+    }
+
+    fn dfs_encode_phrase<F>(
+        &self,
+        phrase: &str,
+        translate: &mut F,
+        code: &mut Vec<String>,
+        limit: &mut usize,
+        results: &mut Vec<String>,
+    ) -> bool
+    where
+        F: FnMut(&str) -> Vec<String>,
+    {
+        if phrase.is_empty() {
+            if *limit > 0 {
+                *limit -= 1;
+            }
+            let mut encoded = String::new();
+            if self.encode(&RawCode(code.clone()), &mut encoded) && !encoded.is_empty() {
+                results.push(encoded);
+                return true;
+            }
+            return false;
+        }
+        let mut chars = phrase.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        let rest = chars.as_str();
+        let word = first.to_string();
+        let mut ret = false;
+        for translation in translate(&word) {
+            if self.is_code_excluded(&translation) {
+                continue;
+            }
+            code.push(translation);
+            let ok = self.dfs_encode_phrase(rest, translate, code, limit, results);
+            ret |= ok;
+            code.pop();
+            if *limit == 0 {
+                return ret;
+            }
+        }
+        ret
     }
 
     pub fn encode(&self, code: &RawCode, result: &mut String) -> bool {
@@ -269,4 +338,99 @@ impl TableEncoder {
         }
         k
     }
+}
+
+/// 脚本编码器：按词表递归取码，长词优先，最多产出 32 条。
+#[derive(Clone, Debug, Default)]
+pub struct ScriptEncoder;
+
+impl ScriptEncoder {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn encode_phrase<F>(&self, phrase: &str, mut translate: F) -> Vec<Vec<String>>
+    where
+        F: FnMut(&str) -> Vec<String>,
+    {
+        let mut results = Vec::new();
+        if phrase.chars().count() > MAX_PHRASE_LENGTH {
+            return results;
+        }
+        let mut code = Vec::new();
+        let mut limit = ENCODER_DFS_LIMIT;
+        self.dfs_encode_phrase(phrase, &mut translate, &mut code, &mut limit, &mut results);
+        results
+    }
+
+    fn dfs_encode_phrase<F>(
+        &self,
+        phrase: &str,
+        translate: &mut F,
+        code: &mut Vec<String>,
+        limit: &mut usize,
+        results: &mut Vec<Vec<String>>,
+    ) -> bool
+    where
+        F: FnMut(&str) -> Vec<String>,
+    {
+        if phrase.is_empty() {
+            if *limit > 0 {
+                *limit -= 1;
+            }
+            results.push(code.clone());
+            return true;
+        }
+        let mut ret = false;
+        let mut boundaries: Vec<usize> = phrase
+            .char_indices()
+            .skip(1)
+            .map(|(index, _)| index)
+            .collect();
+        boundaries.push(phrase.len());
+        boundaries.sort_unstable_by(|a, b| b.cmp(a));
+        for end in boundaries {
+            let word = &phrase[..end];
+            for translation in translate(word) {
+                code.push(translation);
+                let ok = self.dfs_encode_phrase(&phrase[end..], translate, code, limit, results);
+                ret |= ok;
+                code.pop();
+                if *limit == 0 {
+                    return ret;
+                }
+            }
+        }
+        ret
+    }
+}
+
+/// 词条多编码选择：总权重 5% 阈值，按编码字符串排序。
+pub fn significant_encodings(encodings: &[(String, f64)]) -> Vec<String> {
+    if encodings.is_empty() {
+        return Vec::new();
+    }
+    if encodings.len() == 1 {
+        let (code, weight) = &encodings[0];
+        return if significant_weight(*weight, *weight) {
+            vec![code.clone()]
+        } else {
+            Vec::new()
+        };
+    }
+    let mut encodings = encodings.to_vec();
+    encodings.sort_by(|a, b| a.0.cmp(&b.0));
+    let total_weight: f64 = encodings.iter().map(|(_, weight)| *weight).sum();
+    encodings
+        .into_iter()
+        .filter(|(_, weight)| significant_weight(*weight, total_weight))
+        .map(|(code, _)| code)
+        .collect()
+}
+
+fn significant_weight(weight: f64, total_weight: f64) -> bool {
+    !matches!(
+        weight.partial_cmp(&(total_weight * 0.05)),
+        Some(std::cmp::Ordering::Less)
+    )
 }

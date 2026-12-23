@@ -41,6 +41,8 @@ pub struct Session {
     pub(super) user_db: Option<UserDbWriter>,
     /// 用户词典用文本后端（`db_class: tabledb`）而不是 LevelDB。
     pub(super) user_db_tabledb: bool,
+    /// 部署器身份 user_id，写入 userdb 元数据 `/user_id`。
+    pub(super) user_id: String,
     pub(super) lua_filters: Vec<plugin_lua::LuaFilter>,
     pub(super) lua_runtimes: Vec<std::sync::Arc<std::sync::Mutex<plugin_lua::LuaRuntime>>>,
     /// 已接入 Engine Context 的 Lua 通知回调 `(kind, connection_id)`。

@@ -1,7 +1,4 @@
-//! 移植自上游同名测试。
-//!
-//! 当前 `build_syllable_graph_cached` 复用全量 BFS（缓存只记录元信息），
-//! 因此增量与全量必然一致；后续再把缓存扩展换成真正的增量 BFS。
+//! 移植自上游同名测试：T9 增量音节图缓存与全量构建逐字段一致。
 
 use std::collections::BTreeSet;
 
@@ -29,11 +26,16 @@ fn t9_key(syllable: &str) -> String {
         .collect()
 }
 
-fn prism() -> Prism<'static> {
+fn prism_with_checksum(dict_checksum: u32) -> Prism<'static> {
     let keys: BTreeSet<String> = SYLLABLES.iter().map(|s| t9_key(s)).collect();
     let keys: Vec<String> = keys.into_iter().collect();
-    let image: &'static [u8] = Box::leak(PrismBuilder::build(&keys, 0, 0).into_boxed_slice());
+    let image: &'static [u8] =
+        Box::leak(PrismBuilder::build(&keys, dict_checksum, 0).into_boxed_slice());
     Prism::from_bytes(image).unwrap()
+}
+
+fn prism() -> Prism<'static> {
+    prism_with_checksum(0)
 }
 
 fn run_sequence(prism: &Prism<'_>, sequence: &str) {
@@ -66,6 +68,41 @@ fn incremental_build_matches_full_build() {
     ] {
         run_sequence(&prism, sequence);
     }
+}
+
+#[test]
+fn cache_falls_back_when_prism_or_options_change() {
+    let prism = prism();
+    let mut cache = SyllableGraphCache::default();
+    let mut inc_graph = SyllableGraph::default();
+    let mut inc = Syllabifier::with_options(" '", true, false, None);
+    inc.build_syllable_graph_cached("242", &prism, &mut inc_graph, &mut cache);
+    assert!(cache.valid);
+
+    // prism 校验和变化：不能复用旧图，应回退全量并仍与全量一致。
+    let other_prism = prism_with_checksum(42);
+    let mut inc_graph = SyllableGraph::default();
+    let got = inc.build_syllable_graph_cached("2426", &other_prism, &mut inc_graph, &mut cache);
+    let mut full_graph = SyllableGraph::default();
+    let mut full_syllabifier = Syllabifier::with_options(" '", true, false, None);
+    let expected = full_syllabifier.build_syllable_graph("2426", &other_prism, &mut full_graph);
+    assert_eq!(got, expected);
+    assert_eq!(inc_graph, full_graph);
+    assert_eq!(cache.dict_checksum, 42);
+
+    // strict_spelling / completion 选项变化同样回退全量。
+    let mut strict = Syllabifier::with_options(" '", true, true, None);
+    let mut cache = SyllableGraphCache::default();
+    let mut graph = SyllableGraph::default();
+    let mut normal = Syllabifier::with_options(" '", true, false, None);
+    normal.build_syllable_graph_cached("242", &prism, &mut graph, &mut cache);
+    let mut graph = SyllableGraph::default();
+    let got = strict.build_syllable_graph_cached("2426", &prism, &mut graph, &mut cache);
+    let mut full_graph = SyllableGraph::default();
+    let mut reference = Syllabifier::with_options(" '", true, true, None);
+    let expected = reference.build_syllable_graph("2426", &prism, &mut full_graph);
+    assert_eq!(got, expected);
+    assert_eq!(graph, full_graph);
 }
 
 #[test]

@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::marker::PhantomData;
 
 use crate::darts::Darts;
 use crate::offset::{read_cstr, read_f32, read_fixed_str, read_i32, read_u32, resolve_offset};
@@ -79,7 +80,7 @@ pub type PrismMatch = (usize, i32);
 
 /// 只读 Prism。
 pub struct Prism<'a> {
-    data: &'a [u8],
+    data: Vec<u8>,
     darts: Darts,
     format: f64,
     spelling_map: Option<usize>,
@@ -89,15 +90,21 @@ pub struct Prism<'a> {
     num_syllables: u32,
     num_spellings: u32,
     max_key_length: usize,
+    _marker: PhantomData<&'a ()>,
 }
 
 impl<'a> Prism<'a> {
     pub fn from_bytes(data: &'a [u8]) -> Result<Self, PrismError> {
-        if data.len() < METADATA_SIZE_V4 {
+        Self::from_owned(data.to_vec())
+    }
+
+    pub fn from_owned(data: Vec<u8>) -> Result<Self, PrismError> {
+        let bytes = data.as_slice();
+        if bytes.len() < METADATA_SIZE_V4 {
             return Err(PrismError::TooShort);
         }
         let format_str =
-            read_fixed_str(data, FORMAT_OFFSET, FORMAT_LEN).ok_or(PrismError::TooShort)?;
+            read_fixed_str(bytes, FORMAT_OFFSET, FORMAT_LEN).ok_or(PrismError::TooShort)?;
         let Some(version_str) = format_str.strip_prefix(FORMAT_PREFIX) else {
             return Err(PrismError::BadFormat(format_str));
         };
@@ -112,30 +119,40 @@ impl<'a> Prism<'a> {
         } else {
             METADATA_SIZE_V4
         };
-        if data.len() < metadata_size {
+        if bytes.len() < metadata_size {
             return Err(PrismError::TooShort);
         }
 
         let array_size =
-            read_u32(data, DOUBLE_ARRAY_SIZE_OFFSET).ok_or(PrismError::TooShort)? as usize;
-        let array_offset = resolve_offset(data, DOUBLE_ARRAY_OFFSET).ok_or(PrismError::TooShort)?;
+            read_u32(bytes, DOUBLE_ARRAY_SIZE_OFFSET).ok_or(PrismError::TooShort)? as usize;
+        let array_offset =
+            resolve_offset(bytes, DOUBLE_ARRAY_OFFSET).ok_or(PrismError::TooShort)?;
         let array_bytes = array_size.checked_mul(4).ok_or(PrismError::TooShort)?;
         let array_end = array_offset
             .checked_add(array_bytes)
             .ok_or(PrismError::TooShort)?;
-        let image = data
+        let image = bytes
             .get(array_offset..array_end)
             .ok_or(PrismError::TooShort)?;
         let darts = Darts::from_bytes(image).map_err(|_| PrismError::BadDoubleArray)?;
 
         let spelling_map = if format > 1.0 - f64::EPSILON {
-            resolve_offset(data, SPELLING_MAP_OFFSET)
+            resolve_offset(bytes, SPELLING_MAP_OFFSET)
         } else {
             None
         };
-        let alphabet = read_fixed_str(data, ALPHABET_OFFSET, ALPHABET_LEN)
+        let alphabet = read_fixed_str(bytes, ALPHABET_OFFSET, ALPHABET_LEN)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| DEFAULT_ALPHABET.to_string());
+        let dict_file_checksum = read_u32(bytes, DICT_CHECKSUM_OFFSET).unwrap_or(0);
+        let schema_file_checksum = read_u32(bytes, SCHEMA_CHECKSUM_OFFSET).unwrap_or(0);
+        let num_syllables = read_u32(bytes, NUM_SYLLABLES_OFFSET).unwrap_or(0);
+        let num_spellings = read_u32(bytes, NUM_SPELLINGS_OFFSET).unwrap_or(0);
+        let max_key_length = if format >= 5.0 - f64::EPSILON {
+            read_u32(bytes, MAX_KEY_LENGTH_OFFSET).unwrap_or(0) as usize
+        } else {
+            0
+        };
 
         Ok(Self {
             data,
@@ -143,15 +160,12 @@ impl<'a> Prism<'a> {
             format,
             spelling_map,
             alphabet,
-            dict_file_checksum: read_u32(data, DICT_CHECKSUM_OFFSET).unwrap_or(0),
-            schema_file_checksum: read_u32(data, SCHEMA_CHECKSUM_OFFSET).unwrap_or(0),
-            num_syllables: read_u32(data, NUM_SYLLABLES_OFFSET).unwrap_or(0),
-            num_spellings: read_u32(data, NUM_SPELLINGS_OFFSET).unwrap_or(0),
-            max_key_length: if format >= 5.0 - f64::EPSILON {
-                read_u32(data, MAX_KEY_LENGTH_OFFSET).unwrap_or(0) as usize
-            } else {
-                0
-            },
+            dict_file_checksum,
+            schema_file_checksum,
+            num_syllables,
+            num_spellings,
+            max_key_length,
+            _marker: PhantomData,
         })
     }
 
@@ -211,17 +225,18 @@ impl<'a> Prism<'a> {
         let Some(map_offset) = self.spelling_map else {
             return Vec::new();
         };
-        let Some(count) = read_u32(self.data, map_offset) else {
+        let data = self.data.as_slice();
+        let Some(count) = read_u32(data, map_offset) else {
             return Vec::new();
         };
         if syllable_id >= count {
             return Vec::new();
         }
         let item_offset = map_offset + 4 + syllable_id as usize * 8;
-        let Some(list_size) = read_u32(self.data, item_offset) else {
+        let Some(list_size) = read_u32(data, item_offset) else {
             return Vec::new();
         };
-        let Some(list_offset) = resolve_offset(self.data, item_offset + 4) else {
+        let Some(list_offset) = resolve_offset(data, item_offset + 4) else {
             return Vec::new();
         };
 
@@ -229,14 +244,14 @@ impl<'a> Prism<'a> {
         for i in 0..list_size as usize {
             let desc_offset = list_offset + i * 16;
             let (Some(syllable_id), Some(type_code), Some(credibility)) = (
-                read_u32(self.data, desc_offset),
-                read_i32(self.data, desc_offset + 4),
-                read_f32(self.data, desc_offset + 8),
+                read_u32(data, desc_offset),
+                read_i32(data, desc_offset + 4),
+                read_f32(data, desc_offset + 8),
             ) else {
                 break;
             };
-            let tips = resolve_offset(self.data, desc_offset + 12)
-                .and_then(|off| read_cstr(self.data, off))
+            let tips = resolve_offset(data, desc_offset + 12)
+                .and_then(|off| read_cstr(data, off))
                 .unwrap_or_default();
             result.push(SpellingDescriptor {
                 syllable_id,
@@ -258,6 +273,20 @@ impl<'a> Prism<'a> {
 
     pub fn max_key_length(&self) -> usize {
         self.max_key_length
+    }
+
+    /// 有效键长上限：旧格式（v4 及更早）没有该字段，按调用方给出的
+    /// 输入长度上限处理，避免退回 0 导致音节/纠错搜索被整体禁用。
+    pub fn effective_max_key_length(&self, requested: usize) -> usize {
+        if self.max_key_length == 0 {
+            requested
+        } else {
+            requested.min(self.max_key_length)
+        }
+    }
+
+    pub fn trie(&self) -> &Darts {
+        &self.darts
     }
 
     pub fn dict_file_checksum(&self) -> u32 {

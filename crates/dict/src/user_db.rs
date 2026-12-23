@@ -528,10 +528,77 @@ impl PlainUserDb {
 /// 与上游 `RIME_VERSION` 对齐，userdb 元数据写入该值。
 pub const RIME_VERSION: &str = "1.18.0";
 
+/// 解析 plain userdb（`.userdb.txt`）：首行说明、`#@` 元数据、`code\tphrase\tvalue`。
+pub fn parse_plain_userdb_text(text: &str) -> (BTreeMap<String, String>, Vec<(String, String)>) {
+    let mut metadata = BTreeMap::new();
+    let mut entries = Vec::new();
+    let mut enable_comment = true;
+    for raw_line in text.split('\n') {
+        let line = raw_line.trim_end_matches(|c: char| c.is_ascii_whitespace());
+        if line.is_empty() {
+            continue;
+        }
+        if enable_comment && line.starts_with('#') {
+            if let Some(meta) = line.strip_prefix("#@") {
+                let row: Vec<&str> = meta.split('\t').collect();
+                if row.len() == 2 {
+                    metadata.insert(row[0].to_string(), row[1].to_string());
+                }
+            } else if line == "# no comment" {
+                enable_comment = false;
+            }
+            continue;
+        }
+        let row: Vec<&str> = line.split('\t').collect();
+        if row.len() < 2 || row[0].is_empty() || row[1].is_empty() {
+            continue;
+        }
+        let mut code = row[0].to_string();
+        if !code.ends_with(' ') {
+            code.push(' ');
+        }
+        let key = format!("{code}\t{}", row[1]);
+        let value = row.get(2).copied().unwrap_or("").to_string();
+        entries.push((key, value));
+    }
+    (metadata, entries)
+}
+
+/// 生成 plain userdb 文本（`.userdb.txt`）。
+pub fn write_plain_userdb_text(
+    metadata: &BTreeMap<String, String>,
+    entries: &[(String, String)],
+) -> String {
+    let mut out = String::from("# Rime user dictionary\n");
+    for (key, value) in metadata {
+        out.push_str("#@");
+        out.push_str(key);
+        out.push('\t');
+        out.push_str(value);
+        out.push('\n');
+    }
+    for (key, value) in entries {
+        let Some((code, phrase)) = key.split_once('\t') else {
+            continue;
+        };
+        if code.is_empty() || phrase.is_empty() {
+            continue;
+        }
+        out.push_str(code);
+        out.push('\t');
+        out.push_str(phrase);
+        out.push('\t');
+        out.push_str(value);
+        out.push('\n');
+    }
+    out
+}
+
 pub struct LevelDbUserDb {
     path: PathBuf,
     db: Option<rusty_leveldb::DB>,
     db_name: Option<String>,
+    user_id: Option<String>,
 }
 
 impl LevelDbUserDb {
@@ -540,12 +607,18 @@ impl LevelDbUserDb {
             path: path.into(),
             db: None,
             db_name: None,
+            user_id: None,
         }
     }
 
-    /// 关联 userdb 名称；open 成功时写入 `CreateMetadata` 的三个元数据键。
+    /// 关联 userdb 名称；open 成功时写入 `CreateMetadata` 的元数据键。
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
         self.db_name = Some(name.into());
+        self
+    }
+
+    pub fn with_user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
         self
     }
 
@@ -651,7 +724,22 @@ impl LevelDbUserDb {
         db.delete(key.as_bytes()).is_ok()
     }
 
-    /// + `LevelDb::CreateMetadata`。
+    /// 原子写批次（`WriteBatch`）：全部成功或全部失败。
+    pub fn write_batch(&mut self, puts: &[(String, String)], deletes: &[String]) -> bool {
+        let Some(db) = self.db.as_mut() else {
+            return false;
+        };
+        let mut batch = rusty_leveldb::WriteBatch::default();
+        for (key, value) in puts {
+            batch.put(key.as_bytes(), value.as_bytes());
+        }
+        for key in deletes {
+            batch.delete(key.as_bytes());
+        }
+        db.write(batch, false).is_ok()
+    }
+
+    /// `Db::CreateMetadata` + `/db_type` + `/user_id`。
     fn create_metadata(&mut self) {
         let Some(name) = self.db_name.clone() else {
             return;
@@ -659,6 +747,106 @@ impl LevelDbUserDb {
         let _ = self.meta_update("/db_name", &name);
         let _ = self.meta_update("/rime_version", crate::user_db::RIME_VERSION);
         let _ = self.meta_update("/db_type", "userdb");
+        if let Some(user_id) = self.user_id.clone() {
+            let _ = self.meta_update("/user_id", &user_id);
+        }
+    }
+
+    /// `UserDbHelper::UniformBackup`：导出 plain userdb 快照。
+    pub fn uniform_backup(&mut self, snapshot_path: impl AsRef<Path>) -> bool {
+        if !self.loaded() {
+            return false;
+        }
+        let all = self.query_all();
+        let mut metadata = BTreeMap::new();
+        let mut entries = Vec::new();
+        for (key, value) in all {
+            if let Some(meta_key) = key.strip_prefix('\u{1}') {
+                metadata.insert(meta_key.to_string(), value);
+            } else {
+                entries.push((key, value));
+            }
+        }
+        let text = write_plain_userdb_text(&metadata, &entries);
+        std::fs::write(snapshot_path, text).is_ok()
+    }
+
+    /// `UserDbHelper::UniformRestore`：按 plain userdb 快照覆盖写回。
+    pub fn uniform_restore(&mut self, snapshot_path: impl AsRef<Path>) -> bool {
+        if !self.loaded() {
+            return false;
+        }
+        let Ok(text) = std::fs::read_to_string(snapshot_path) else {
+            return false;
+        };
+        let (metadata, entries) = parse_plain_userdb_text(&text);
+        let mut ok = true;
+        for (key, value) in metadata {
+            ok &= self.meta_update(&key, &value);
+        }
+        for (key, value) in entries {
+            ok &= self.update(&key, &value);
+        }
+        ok
+    }
+
+    /// `UserDictManager::Restore` 的 `UserDbMerger` 合并口径。
+    pub fn merge_restore(&mut self, snapshot_path: impl AsRef<Path>) -> bool {
+        if !self.loaded() {
+            return false;
+        }
+        let Ok(text) = std::fs::read_to_string(snapshot_path) else {
+            return false;
+        };
+        let (metadata, entries) = parse_plain_userdb_text(&text);
+        let our_tick = self
+            .meta_fetch("/tick")
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(1);
+        let their_tick = metadata
+            .get("/tick")
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let max_tick = our_tick.max(their_tick);
+        let mut merged = 0usize;
+        for (key, raw_value) in entries {
+            let mut incoming = UserDbValue::new(&raw_value);
+            if incoming.tick < their_tick {
+                incoming.dee = crate::user_dictionary::formula_d(
+                    0.0,
+                    their_tick as f64,
+                    incoming.dee,
+                    incoming.tick as f64,
+                );
+            }
+            let mut existing = self
+                .fetch(&key)
+                .map(|value| UserDbValue::new(&value))
+                .unwrap_or_default();
+            if existing.tick < our_tick {
+                existing.dee = crate::user_dictionary::formula_d(
+                    0.0,
+                    our_tick as f64,
+                    existing.dee,
+                    existing.tick as f64,
+                );
+            }
+            if existing.commits.unsigned_abs() < incoming.commits.unsigned_abs() {
+                existing.commits = incoming.commits;
+            }
+            existing.dee = existing.dee.max(incoming.dee);
+            existing.tick = max_tick;
+            if self.update(&key, &existing.pack()) {
+                merged += 1;
+            }
+        }
+        if merged > 0 {
+            let _ = self.meta_update("/tick", &max_tick.to_string());
+            if let Some(user_id) = self.user_id.clone() {
+                let _ = self.meta_update("/user_id", &user_id);
+            }
+        }
+        true
     }
 
     /// 元数据键使用 `\x01` 前缀。

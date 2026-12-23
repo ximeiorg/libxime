@@ -6,10 +6,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 
 use engine::{SpellingType, SyllableGraph, SyllableId};
 
-use crate::mapped_file::MappedFile;
 use crate::offset::{read_f32, read_i32, read_u32, resolve_offset};
 use crate::string_table::{StringTable, StringTableError};
 
@@ -68,19 +68,19 @@ pub struct LongEntry {
 #[derive(Debug)]
 struct TrunkNode {
     key: i32,
-    entries: Vec<Entry>,
+    entries: Arc<[Entry]>,
     next: Option<IndexNode>,
 }
 
 #[derive(Debug)]
 enum IndexNode {
     Trunk(Vec<TrunkNode>),
-    Tail(Vec<LongEntry>),
+    Tail(Arc<[LongEntry]>),
 }
 
 #[derive(Debug)]
 struct HeadNode {
-    entries: Vec<Entry>,
+    entries: Arc<[Entry]>,
     next: Option<IndexNode>,
 }
 
@@ -88,8 +88,8 @@ struct HeadNode {
 #[derive(Clone, Debug, Default)]
 pub struct TableAccessor {
     index_code: Vec<i32>,
-    entries: Vec<Entry>,
-    long_entries: Vec<LongEntry>,
+    entries: Arc<[Entry]>,
+    long_entries: Arc<[LongEntry]>,
     cursor: usize,
     credibility: f64,
     quality_len: f64,
@@ -98,28 +98,33 @@ pub struct TableAccessor {
 impl TableAccessor {
     fn from_entries(
         index_code: Vec<i32>,
-        entries: Vec<Entry>,
+        entries: Arc<[Entry]>,
         credibility: f64,
         quality_len: f64,
     ) -> Self {
         Self {
             index_code,
             entries,
-            long_entries: Vec::new(),
+            long_entries: Arc::from([]),
             cursor: 0,
             credibility,
             quality_len,
         }
     }
 
-    fn from_long_entries(index_code: Vec<i32>, entries: Vec<LongEntry>) -> Self {
+    fn from_long_entries(
+        index_code: Vec<i32>,
+        entries: Arc<[LongEntry]>,
+        credibility: f64,
+        quality_len: f64,
+    ) -> Self {
         Self {
             index_code,
-            entries: Vec::new(),
+            entries: Arc::from([]),
             long_entries: entries,
             cursor: 0,
-            credibility: 0.0,
-            quality_len: 0.0,
+            credibility,
+            quality_len,
         }
     }
 
@@ -238,8 +243,7 @@ pub struct Table {
 
 impl Table {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, TableError> {
-        let mapped = MappedFile::open(path)?;
-        Self::from_bytes(mapped.as_slice().to_vec())
+        Self::from_bytes(std::fs::read(path)?)
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, TableError> {
@@ -408,8 +412,18 @@ impl Table {
 
     /// 从 `start_pos` 查询音节图，返回 `end_pos -> accessors`。
     pub fn query(&self, graph: &SyllableGraph, start_pos: usize) -> Option<TableQueryResult> {
+        self.query_with_min_end_pos(graph, start_pos, 0)
+    }
+
+    /// 同 [`Table::query`]，只收集终点不小于 `min_end_pos` 的桶（0 为不限）。
+    pub fn query_with_min_end_pos(
+        &self,
+        graph: &SyllableGraph,
+        start_pos: usize,
+        min_end_pos: usize,
+    ) -> Option<TableQueryResult> {
         let mut per_start: BTreeMap<i32, TableQueryResult> = BTreeMap::new();
-        if !self.query_multi(graph, &[start_pos], &mut per_start, 0, 0) {
+        if !self.query_multi(graph, &[start_pos], &mut per_start, min_end_pos, 0) {
             return None;
         }
         per_start.remove(&(start_pos as i32))
@@ -753,12 +767,12 @@ fn parse_syllabary(data: &[u8], offset: usize) -> Result<Vec<u32>, TableError> {
     Ok(result)
 }
 
-fn parse_entries(data: &[u8], list_offset: usize) -> Result<Vec<Entry>, TableError> {
+fn parse_entries(data: &[u8], list_offset: usize) -> Result<Arc<[Entry]>, TableError> {
     let size = read_u32(data, list_offset).ok_or(TableError::Truncated)? as usize;
     let at = resolve_offset(data, list_offset + 4);
     let mut result = Vec::with_capacity(size);
     if size == 0 {
-        return Ok(result);
+        return Ok(Arc::from(result));
     }
     let at = at.ok_or(TableError::Truncated)?;
     for i in 0..size {
@@ -767,7 +781,7 @@ fn parse_entries(data: &[u8], list_offset: usize) -> Result<Vec<Entry>, TableErr
         let weight = read_f32(data, pos + 4).ok_or(TableError::Truncated)?;
         result.push(Entry { text, weight });
     }
-    Ok(result)
+    Ok(Arc::from(result))
 }
 
 fn parse_code(data: &[u8], list_offset: usize) -> Result<Vec<i32>, TableError> {
@@ -813,7 +827,7 @@ fn parse_index(data: &[u8], offset: usize, depth: usize) -> Result<IndexNode, Ta
                 entry: Entry { text, weight },
             });
         }
-        return Ok(IndexNode::Tail(entries));
+        return Ok(IndexNode::Tail(Arc::from(entries)));
     }
     let size = read_u32(data, offset).ok_or(TableError::Truncated)? as usize;
     let mut nodes = Vec::with_capacity(size);
@@ -880,14 +894,19 @@ impl<'a> TableQuery<'a> {
             code.push(syllable_id);
             return TableAccessor::from_entries(
                 code,
-                self.table.head[syllable_id as usize].entries.clone(),
+                Arc::clone(&self.table.head[syllable_id as usize].entries),
                 credibility,
                 quality_len,
             );
         }
         if self.level == 3 {
             if let Some(IndexNode::Tail(entries)) = self.current {
-                return TableAccessor::from_long_entries(code, entries.clone());
+                return TableAccessor::from_long_entries(
+                    code,
+                    Arc::clone(entries),
+                    credibility,
+                    quality_len,
+                );
             }
             return TableAccessor::default();
         }
@@ -898,7 +917,7 @@ impl<'a> TableQuery<'a> {
             return TableAccessor::default();
         };
         code.push(syllable_id);
-        TableAccessor::from_entries(code, node.entries.clone(), credibility, quality_len)
+        TableAccessor::from_entries(code, Arc::clone(&node.entries), credibility, quality_len)
     }
 
     fn advance(

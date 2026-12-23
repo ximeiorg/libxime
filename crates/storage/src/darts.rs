@@ -163,19 +163,30 @@ impl Darts {
         results
     }
 
-    /// 从 `node_pos`/`key_pos` 继续遍历。
+    /// 从 `node_pos`/`key_pos` 继续遍历到 `length`（或到 key 末尾）。
     ///
     /// 返回值保持一致：
     /// - `-2`：无法继续（label 不匹配）
     /// - `-1`：走完 key 但没有叶子
     /// - 其他：叶子 value
-    pub fn traverse(&self, key: &[u8], node_pos: &mut usize, key_pos: &mut usize) -> i32 {
+    pub fn traverse_to(
+        &self,
+        key: &[u8],
+        node_pos: &mut usize,
+        key_pos: &mut usize,
+        length: usize,
+    ) -> i32 {
         let Some(mut unit) = self.unit(*node_pos) else {
             return -2;
         };
         let mut id = *node_pos;
+        let end = if length == 0 {
+            key.len()
+        } else {
+            length.min(key.len())
+        };
 
-        while *key_pos < key.len() {
+        while *key_pos < end {
             let b = key[*key_pos];
             id ^= (Self::offset(unit) ^ u32::from(b)) as usize;
             let Some(next) = self.unit(id) else {
@@ -197,6 +208,11 @@ impl Darts {
             Some(leaf) => Self::value(leaf),
             None => -2,
         }
+    }
+
+    /// 从 `node_pos`/`key_pos` 遍历到输入末尾。
+    pub fn traverse(&self, key: &[u8], node_pos: &mut usize, key_pos: &mut usize) -> i32 {
+        self.traverse_to(key, node_pos, key_pos, key.len())
     }
 }
 

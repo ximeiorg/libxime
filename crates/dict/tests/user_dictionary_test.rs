@@ -326,6 +326,127 @@ fn tick_meta_roundtrip_through_leveldb() {
 }
 
 #[test]
+fn dirty_cleared_only_after_successful_persistence() {
+    let dir = std::env::temp_dir().join(format!("xime-userdb-dirty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut dictionary = UserDictionary::new();
+    dictionary.add_raw("ni \t你", "c=1 d=0.5 t=1");
+    assert!(dictionary.has_dirty());
+
+    // 路径不可打开：失败时保留 dirty。
+    let bad_path =
+        std::env::temp_dir().join(format!("xime-userdb-dirty-file-{}", std::process::id()));
+    std::fs::write(&bad_path, b"x").unwrap();
+    let mut bad = dict::user_db::LevelDbUserDb::new(bad_path.join("db"));
+    assert!(!dictionary.sync_to_leveldb(&mut bad));
+    assert!(dictionary.has_dirty());
+
+    let mut db = dict::user_db::LevelDbUserDb::new(&dir);
+    assert!(dictionary.sync_to_leveldb(&mut db));
+    assert!(!dictionary.has_dirty());
+    db.close();
+
+    // 从库加载不产生新的 dirty。
+    let mut db = dict::user_db::LevelDbUserDb::new(&dir);
+    let mut loaded = UserDictionary::new();
+    assert_eq!(loaded.load_from_leveldb(&mut db), 1);
+    assert!(!loaded.has_dirty());
+    db.close();
+    let _ = std::fs::remove_file(&bad_path);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn new_transaction_commits_previous_pending_snapshot() {
+    let mut dictionary = UserDictionary::new();
+    let entry = DictEntry {
+        text: "泥".to_string(),
+        custom_code: "ni".to_string(),
+        ..DictEntry::default()
+    };
+    assert!(dictionary.new_transaction());
+    assert!(dictionary.update_entry(&entry, 1));
+    // 第二次开启事务会先确认前一事务（保留已有写入）。
+    assert!(dictionary.new_transaction());
+    assert!(dictionary.revert_recent_transaction());
+    assert!(
+        dictionary
+            .lookup_words("ni", false)
+            .iter()
+            .any(|e| e.text == "泥")
+    );
+}
+
+#[test]
+fn encoded_user_words_follow_normal_exact_entries() {
+    let mut dictionary = UserDictionary::new();
+    dictionary.add_raw("\u{7f}enc\u{1f}ni \t泥", "c=100 d=1 t=1");
+    dictionary.add_raw("ni \t你", "c=1 d=1 t=1");
+    let words = dictionary.lookup_words("ni", false);
+    assert_eq!(
+        words.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+        vec!["你", "泥"]
+    );
+    assert!(!words[0].constructed);
+    assert!(words[1].constructed);
+}
+
+#[test]
+fn plain_tsv_export_and_import_roundtrip_merges() {
+    let mut dictionary = UserDictionary::new();
+    dictionary.set_tick(5);
+    dictionary.add_raw("ni \t你", "c=2 d=1 t=5");
+    let text = dictionary.export_plain_tsv("test", Some("u1"));
+    assert!(text.starts_with("# Rime user dictionary\n"));
+    assert!(text.contains("#@/db_name\ttest\n"));
+    assert!(text.contains("#@/rime_version\t1.18.0\n"));
+    assert!(text.contains("#@/db_type\tuserdb\n"));
+    assert!(text.contains("#@/tick\t5\n"));
+    assert!(text.contains("#@/user_id\tu1\n"));
+    assert!(text.contains("ni \t你\tc=2 d=1 t=5\n"));
+
+    let mut other = UserDictionary::new();
+    assert_eq!(other.import_plain_tsv(&text), 1);
+    assert_eq!(other.tick(), 5);
+    let entry = other.lookup_words("ni", false);
+    assert_eq!(entry[0].text, "你");
+    assert_eq!(entry[0].commit_count, 2);
+
+    let mut existing = UserDictionary::new();
+    existing.set_tick(20);
+    existing.add_raw("ni \t你", "c=1 d=0.9 t=15");
+    assert_eq!(existing.import_plain_tsv(&text), 1);
+    let merged = existing.lookup_words("ni", false);
+    assert_eq!(merged[0].commit_count, 2);
+    assert_eq!(existing.tick(), 20);
+}
+
+#[test]
+fn readonly_and_disabled_user_dictionaries() {
+    let mut dictionary = UserDictionary::new();
+    dictionary.add_raw("ni \t你", "c=1 d=1 t=1");
+    assert_eq!(dictionary.lookup_words("ni", false).len(), 1);
+
+    dictionary.set_readonly(true);
+    let entry = DictEntry {
+        text: "泥".to_string(),
+        custom_code: "ni".to_string(),
+        ..DictEntry::default()
+    };
+    assert!(!dictionary.update_entry(&entry, 1));
+    assert_eq!(dictionary.lookup_words("ni", false).len(), 1);
+    dictionary.set_readonly(false);
+
+    dictionary.disable();
+    assert!(dictionary.lookup_words("ni", false).is_empty());
+    assert!(!dictionary.load());
+    assert!(!dictionary.update_entry(&entry, 1));
+    dictionary.enable();
+    assert!(dictionary.load());
+    assert!(dictionary.update_entry(&entry, 1));
+}
+
+#[test]
 fn update_entry_writes_real_tick_and_dee() {
     let mut dictionary = UserDictionary::new();
     dictionary.set_tick(100);

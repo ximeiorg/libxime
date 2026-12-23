@@ -283,22 +283,29 @@
 
 ### W4. 词典、算法、存储与用户词典（P0/P1）
 
-- [ ] W4.1 对齐 `DictCompiler`：依据词典/schema/反查校验和决定重建、临时 staging、不无故覆盖；`import_tables` 直接/递归语义、校验和范围、权重 `%`、`vocabulary/preset` 发现与权重、只对正确词条应用 encoder/阈值；生成 `reverse.bin` 与 DictSettings。
+- [x] W4.1 对齐 `DictCompiler`：依据词典/schema/反查校验和决定重建、临时 staging、不无故覆盖；`import_tables` 直接/递归语义、校验和范围、权重 `%`、`vocabulary/preset` 发现与权重、只对正确词条应用 encoder/阈值；生成 `reverse.bin` 与 DictSettings。
   - [x] 2026-12-17：部署按 dict/schema checksum 判定重建（同 `DictCompiler::Compile`）、按 `default.yaml` `schema_list` 顺序编译并清共享 prism/字典缓存
-  - [ ] 剩余：临时 staging、`import_tables` 语义、权重 `%`、`vocabulary/preset`、encoder/阈值范围、DictSettings
-- [ ] W4.2 对齐 Encoder：`ScriptEncoder`、短语递归取码与 32 次上限、相对总权重 5% 阈值、排除规则整串匹配、Unity/规则编码词典路径。
-- [ ] W4.3 对齐拼写代数与 Syllabifier：lookaround/反向引用方案的可预期行为；取消 Rust 独有 `reorder` 或按参考禁用；实现真正 `TryExtendSyllableGraph`/缓存与有效性检查。
-- [ ] W4.4 对齐纠错：Darts 状态容错搜索、阈值/邻键/描述符、多位置替换、调用侧过滤；Prism v4 读取不得令纠错上限为 0；EditDistanceCorrector 保持参考的本树状态。
+  - [x] 2026-12-23：`import_tables` 只展开一层并跳过自引用，checksum 按同一文件范围 + 自定义 `vocabulary` 词表计算；权重 `%`/空权重回落 preset 权重、preset 过滤只作用于 preset 词条、显式词条不被 encoder/阈值过滤；TableEncoder/ScriptEncoder 只用于无编码词条与 preset 词条；table/prism/reverse 原子临时文件写入后 rename；规则编码词典生成 `reverse.bin` 并写入 `DictSettings`（D-142）
+- [x] W4.2 对齐 Encoder：`ScriptEncoder`、短语递归取码与 32 次上限、相对总权重 5% 阈值、排除规则整串匹配、Unity/规则编码词典路径。
+  - [x] 2026-12-23：新增 `ScriptEncoder`（最长词优先递归、32 条输出上限、32 字符短语上限）与 `TableEncoder::encode_phrase`（逐字符取码、排除过滤、32 条上限）、`significant_encodings`（相对总权重 5% 阈值、编码排序）、`TableEncoder` max_phrase_length 上限 32 与 `exclude_patterns` 整串匹配；`EntryCollector`/编译器接入（D-142）
+- [x] W4.3 对齐拼写代数与 Syllabifier：lookaround/反向引用方案的可预期行为；取消 Rust 独有 `reorder` 或按参考禁用；实现真正 `TryExtendSyllableGraph`/缓存与有效性检查。
+  - [x] 2026-12-23：`algo` 使用 `fancy-regex` 支持 lookaround/反向引用；`reorder` 与参考 `calculus.cc` 一致保留；Syllabifier 实现真正 `TryExtendSyllableGraph`（缓存图复用、按优先级续跑 BFS、缓存指纹/选项/分隔符失效回退、缓存准入仅纯数字无 corrector/strict/数字分隔符、快照存于剪枝/补全之前）；v4 Prism 使用有效 max_key_length 回退（D-142）
+- [x] W4.4 对齐纠错：Darts 状态容错搜索、阈值/邻键/描述符、多位置替换、调用侧过滤；Prism v4 读取不得令纠错上限为 0；EditDistanceCorrector 保持参考的本树状态。
   - [x] 2026-12-19：`correction_translator` 侧信道双门控（schema `correction/enable` + 宿主 `set_correction_enabled` 独立 flag，对齐 C++ `CorrectionPriors::enabled`）+ taps 进分前按 `CorrectionPriors::TapsFor` 口径对齐（尾部 n 个、不一致标无几何证据、半数以下拒绝）；oracle harness 补 `correction_set_enabled`，消解账本 W4.4 5 条（见 D-119）
-- [ ] W4.5 对齐二进制与内存模型：默认 Prism/Table 格式与参考读写兼容；Darts 真正兼容或行为等价且可校验；Table 保留 long-entry credibility/quality_len；避免查询克隆整表/整页；共享映射可失效、可释放，不永久泄漏。
-- [ ] W4.6 对齐查询：多 pack 的单一优先队列（精确→剩余码→credibility+weight）；`lookup_words` 排序/限制；`LookupAll`、多起点、`min_end_pos` 供 T9 增量。
-- [ ] W4.7 重建用户词典语义：仅正提交推进 tick、读时衰减但不污染持久态；真实 WriteBatch/事务窗口与失败回滚；dirty 在实际落盘成功后清除；`DfsLookup`、encoded 用户词可查询、补全顺序和限制、只读/禁用。
+  - [x] 2026-12-23：`NearSearchCorrector::tolerance_search` 重写为 Darts 状态转移容错搜索（阈值/键盘邻键/多位置替换，`Corrections` 按音节保留最小距离）；Syllabifier 调用侧只收 normal 非纠错描述符、纠错 credibility 固定为 -4.60517；`Darts::traverse_to` 支持定长前进；`Prism::effective_max_key_length` 修复 v4 上限 0；实现 `EditDistanceCorrector`（伤删 trie、RestrictedDistance/LevenshteinDistance）；transpose 按参考禁用用例改为不纠错（D-142）
+- [x] W4.5 对齐二进制与内存模型：默认 Prism/Table 格式与参考读写兼容；Darts 真正兼容或行为等价且可校验；Table 保留 long-entry credibility/quality_len；避免查询克隆整表/整页；共享映射可失效、可释放，不永久泄漏。
+  - [x] 2026-12-23：Prism 自持镜像 `Vec<u8>`（`from_owned`），移除 `PRISM_BYTES`/`Box::leak` 永久泄漏，`clear_shared_caches` 清空后可随最后一个 Arc 释放；Table 页/长词条用 `Arc<[Entry]>`/`Arc<[LongEntry]>` 共享，查询只克隆 Arc；`Table::load` 直接读文件；`TableAccessor` 长词条保留累计 credibility/quality_len；C++ 交叉测试实测加载 Rust 编译产物（D-142）
+- [x] W4.6 对齐查询：多 pack 的单一优先队列（精确→剩余码→credibility+weight）；`lookup_words` 排序/限制；`LookupAll`、多起点、`min_end_pos` 供 T9 增量。
+  - [x] 2026-12-23：`Dictionary::lookup_full` 补 `predict_word`/`initial_credibility`/`min_end_pos`；`Dictionary::lookup_all` 接 `Table::query_multi` 多起点与 `min_end_pos` 窗口裁剪；跨 pack chunk 单一优先队列（精确→剩余码→credibility+weight→插入序），`LookupWords` 保持首 chunk 原序；`UserDictionary::lookup_phrases_with_options` 支持 `initial_credibility`/`min_end_pos`；`ScriptTranslator` 透传 `predict_word` 并按 `is_predictive_match` 判 completion；新增 4 条查询测试（D-141）。
+- [x] W4.7 重建用户词典语义：仅正提交推进 tick、读时衰减但不污染持久态；真实 WriteBatch/事务窗口与失败回滚；dirty 在实际落盘成功后清除；`DfsLookup`、encoded 用户词可查询、补全顺序和限制、只读/禁用。
   - [x] 2026-12-17：音节图 `DfsLookup` 用户词查询（`lookup_phrases`，精确/预测 depth ≥ 4、组内权重排序并旋转精确条目到组首）；差分执行器跨用例清用户词典缓存
   - [x] 2026-12-18：`UserDbValue::pack` 浮点格式——`format_cpp_double` 近似 C++ ostream 默认 `%.6g`，修为 `c=1 d=1.09501 t=2` 等 files 精确输出，消解 `min-learn-commit-again-case-files` 旧登记（见 D-052）
   - [x] 2026-12-18：Memory 事务回滚（未处理 BackSpace 撤销最近提交）——`Session::learn_selected_entry` 在写入前 `commit_pending_transaction()` + `new_transaction()` 建内存快照并记录 touched（组件+整词）到 `learned_entries`；`on_unhandled_key` BackSpace 改调用 `revert_user_dict_transaction`（`UserDictionary::revert_recent_transaction` 恢复 entries/tick），通过新增 `raw_key/packed_entry` 对比恢复后内存生成 `UserDbOp::Delete/Update` 投递写线程（tabledb 走全量导出），使先前异步落盘的 learned 条目被撤销；非 BackSpace 未处理键 `commit_pending_transaction` 结束窗口；`UserDbWriter` 队列改 `UserDbOp::{Update,Delete}` 按序执行；消解 `idle-backspace-after-space-case-files` 旧登记（files 恢复 `{}`），账本 **38 → 37 条**且 W4.7 清零；全量 132 cases / 0 未解释 / 37 条已登记 / 0 过期，golden 不变（`cmp=0`）
-  - [ ] 剩余：正提交 tick 与读时衰减、真实 WriteBatch/事务 3 秒窗口/失败回滚、dirty 落盘成功后清除、encoded 用户词、补全限制、只读/禁用
-- [ ] W4.8 持久化互操作：LevelDB 元数据（真实版本/user_id、不每次覆盖）、真实 Repair/损坏隔离重建、TextDb 三列与 metadata、Uniform export/import、备份恢复、设备合并、legacy 升级、UserDictManager。
-- [ ] W4.9 补充 C++ 产物交叉测试：Rust 编译 → C++ 加载/查询/写用户库 → Rust 再读取；覆盖 pack、百分比、preset、纠错、sync/recovery。
+  - [x] 2026-12-23：读时衰减保持本地不改持久态（参考 fork `advance_tick` 全更新推进 tick）；`sync_to_leveldb` 用 `WriteBatch` 原子写且成功后才确认 dirty，失败保留 dirty 重试；写线程改用 `drain_dirty_entries`+`confirm_dirty_entries`（值未变才清除）；事务 3 秒回滚窗口、新事务先确认旧快照、回滚按当前/快照差重建 dirty；`load_from_leveldb` 不标脏；encoded 词条修复 StoredEntry code 去前缀且精确查询普通词在前/encoded 在后；`readonly`/`disabled` 标志门控加载/查询/写入
+- [x] W4.8 持久化互操作：LevelDB 元数据（真实版本/user_id、不每次覆盖）、真实 Repair/损坏隔离重建、TextDb 三列与 metadata、Uniform export/import、备份恢复、设备合并、legacy 升级、UserDictManager。
+  - [x] 2026-12-23：LevelDB 元数据补 `/user_id`（`with_user_id`，仅缺 `/db_name` 时创建、不覆盖既有值）；损坏库 `user_dict_recovery` 将旧库重命名为 `.userdb.old` 后重建并由 plain 快照恢复；plain userdb 解析/写入 helper 与 `UserDictionary::export_plain_tsv`/`import_plain_tsv`（UserDbMerger 衰减/max commits/max dee/tick 语义）；`LevelDbUserDb::uniform_backup`/`uniform_restore`/`merge_restore`；`UserDictManager::backup/restore`、C API `backup_user_dict`/`restore_user_dict`、`XimeApi::import_user_dict_file`/`restore_user_dict_file` 全部改走 plain 快照并写回 LevelDB/内存；Session 写线程携带 name/user_id 元数据（D-142）
+- [x] W4.9 补充 C++ 产物交叉测试：Rust 编译 → C++ 加载/查询/写用户库 → Rust 再读取；覆盖 pack、百分比、preset、纠错、sync/recovery。
+  - [x] 2026-12-23：新增 `crates/dict/tests/w4_cpp_cross_test.rs`（本机 `tools/oracle/build/rime_oracle` 存在时运行）：Rust 编译 main+pack 与规则/preset/百分比词典 → C++ 加载并查询 甲乙/丙/丙丁/C++ 纠错插件候选 → C++ 提交写 userdb → Rust 读取/修复损坏 CURRENT 后保留条目 → Rust 再同步后 C++ 再次读取（D-142）
 
 **验收：** 新编译产物双向可读且候选权重/顺序在容差内；用户词写入、衰减、回滚、恢复、合并和 encoded 查询差分通过；默认不再写私有不兼容格式。
 

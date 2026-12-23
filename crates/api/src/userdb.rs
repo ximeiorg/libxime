@@ -14,8 +14,19 @@ pub(crate) struct UserDbWriter {
 }
 
 impl UserDbWriter {
-    pub(crate) fn spawn(path: &std::path::Path) -> Option<Self> {
-        let mut db = dict::user_db::LevelDbUserDb::new(path);
+    pub(crate) fn spawn(
+        path: &std::path::Path,
+        dirty_owner: Option<dict::user_dictionary::UserDictionary>,
+        user_id: String,
+    ) -> Option<Self> {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".userdb"))
+            .unwrap_or("user");
+        let mut db = dict::user_db::LevelDbUserDb::new(path)
+            .with_name(name)
+            .with_user_id(user_id);
         if !db.open() {
             return None;
         }
@@ -24,21 +35,33 @@ impl UserDbWriter {
         let worker_queue = std::sync::Arc::clone(&queue);
         let worker_stop = std::sync::Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
+            let apply =
+                |db: &mut dict::user_db::LevelDbUserDb,
+                 ops: Vec<UserDbOp>,
+                 owner: Option<&dict::user_dictionary::UserDictionary>| {
+                    let mut persisted = Vec::new();
+                    for op in ops {
+                        match op {
+                            UserDbOp::Update(key, value) => {
+                                if db.update(&key, &value) {
+                                    persisted.push((key, value));
+                                }
+                            }
+                            UserDbOp::Delete(key) => {
+                                db.erase(&key);
+                            }
+                        }
+                    }
+                    if let Some(owner) = owner {
+                        owner.confirm_dirty_entries(&persisted);
+                    }
+                };
             loop {
                 let batch: Vec<UserDbOp> = {
                     let mut queue = worker_queue.lock().expect("user db queue");
                     std::mem::take(&mut *queue)
                 };
-                for op in batch {
-                    match op {
-                        UserDbOp::Update(key, value) => {
-                            db.update(&key, &value);
-                        }
-                        UserDbOp::Delete(key) => {
-                            db.erase(&key);
-                        }
-                    }
-                }
+                apply(&mut db, batch, dirty_owner.as_ref());
                 if worker_stop.load(std::sync::atomic::Ordering::SeqCst) {
                     // 收尾：把退出前又投递进来的写完再走。
                     let rest: Vec<UserDbOp> = {
@@ -48,16 +71,7 @@ impl UserDbWriter {
                     if rest.is_empty() {
                         return db;
                     }
-                    for op in rest {
-                        match op {
-                            UserDbOp::Update(key, value) => {
-                                db.update(&key, &value);
-                            }
-                            UserDbOp::Delete(key) => {
-                                db.erase(&key);
-                            }
-                        }
-                    }
+                    apply(&mut db, rest, dirty_owner.as_ref());
                     return db;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(30));

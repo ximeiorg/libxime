@@ -378,8 +378,12 @@ impl ScriptTranslator {
         graph: &Arc<SyllableGraph>,
         offset: usize,
         full_code_length: usize,
+        predict_word: bool,
     ) -> Vec<CandidatePtr> {
-        let Some(result) = self.dictionary.lookup(graph, 0, None) else {
+        let Some(result) = self
+            .dictionary
+            .lookup_full(graph, 0, None, predict_word, 0.0, 0)
+        else {
             return Vec::new();
         };
         let mut groups: Vec<_> = result.into_iter().collect();
@@ -441,7 +445,7 @@ impl ScriptTranslator {
                     String::new()
                 };
                 let comment = apply_format(&self.comment_format, &comment);
-                let candidate_type = if entry.remaining_code_length > 0 {
+                let candidate_type = if entry.is_predictive_match() {
                     "completion"
                 } else {
                     "phrase"
@@ -1072,11 +1076,12 @@ impl ScriptTranslator {
             return None;
         }
         let graph = std::sync::Arc::new(graph);
-        // 系统词条候选。
-        let system = self.translate_script_phrases(input, &graph, offset, full_code_length);
-        // 用户词典音节图查询：`predict_word` 整串补全预测取深度 4。
-        // C++ 判定 `start_ + consumed == end_of_input_`（完整输入长度）。
+        // 整串补全预测：判定 `start_ + consumed == end_of_input_`。
         let predict_word = self.enable_word_completion && offset + consumed == end_of_input;
+        // 系统词条候选。
+        let system =
+            self.translate_script_phrases(input, &graph, offset, full_code_length, predict_word);
+        // 用户词典音节图查询：`predict_word` 整串补全预测取深度 4。
         let predict_from_depth = if predict_word { 4 } else { 0 };
         let user_matches: BTreeMap<usize, Vec<UserPhraseMatch>> = if self.enable_user_dict
             && !self.user_dict_disabled_for(input)
