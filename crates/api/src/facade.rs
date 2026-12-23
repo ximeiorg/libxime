@@ -19,6 +19,37 @@ pub struct XimeApi {
     pub(super) correction_channel_path: Option<std::path::PathBuf>,
     /// 部署器身份（C++ `traits.distribution_*` → `Deployer`）。
     pub(super) identity: DistributionIdentity,
+    pub(crate) shared_data_dir: Option<std::path::PathBuf>,
+    pub(crate) prebuilt_data_dir: Option<std::path::PathBuf>,
+    pub(crate) staging_dir: Option<std::path::PathBuf>,
+    pub(crate) sync_dir: Option<std::path::PathBuf>,
+    pub(crate) app_name: String,
+    pub(crate) backup_config_files: bool,
+    pub(crate) deploy_user_id: String,
+    pub(super) schema_page_sizes: BTreeMap<String, usize>,
+}
+
+/// `RimeTraits` 中与部署器相关的字段。
+#[derive(Default, Clone)]
+pub struct TraitsConfig {
+    pub shared_data_dir: Option<String>,
+    pub user_data_dir: Option<String>,
+    pub distribution_name: Option<String>,
+    pub distribution_code_name: Option<String>,
+    pub distribution_version: Option<String>,
+    pub app_name: Option<String>,
+    pub prebuilt_data_dir: Option<String>,
+    pub staging_dir: Option<String>,
+}
+
+pub(crate) struct DeployerState {
+    pub shared_data_dir: Option<std::path::PathBuf>,
+    pub prebuilt_data_dir: Option<std::path::PathBuf>,
+    pub staging_dir: Option<std::path::PathBuf>,
+    pub sync_dir: Option<std::path::PathBuf>,
+    pub app_name: String,
+    pub backup_config_files: bool,
+    pub deploy_user_id: String,
 }
 
 /// 宿主/部署器身份，注入 lua `rime_api.get_distribution_*`/`get_user_id`。
@@ -32,7 +63,164 @@ pub struct DistributionIdentity {
 
 impl XimeApi {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            deploy_user_id: "unknown".to_string(),
+            backup_config_files: true,
+            ..Self::default()
+        }
+    }
+
+    /// 服务/维护状态：维护期间禁用会话（`Service::disabled`）。
+    pub fn is_disabled(&self) -> bool {
+        crate::maintenance::is_running()
+    }
+
+    pub fn start_maintenance(&mut self, full_check: bool) -> bool {
+        crate::maintenance::start_maintenance(self, full_check)
+    }
+
+    pub fn start_sync_user_data(&mut self) -> bool {
+        self.cleanup_all_sessions();
+        crate::maintenance::start_sync(self)
+    }
+
+    pub fn is_maintenance_mode() -> bool {
+        crate::maintenance::is_running()
+    }
+
+    pub fn join_maintenance_thread() {
+        crate::maintenance::join();
+    }
+
+    pub fn finalize_service(&mut self) {
+        crate::maintenance::join();
+        self.cleanup_all_sessions();
+    }
+
+    /// 覆盖指定方案的每页候选数（JNI `setPageSize`：写入 schema 配置缓存并刷新当前会话）。
+    pub fn set_schema_page_size(&mut self, schema_id: &str, page_size: usize) -> bool {
+        if schema_id.is_empty() || page_size == 0 {
+            return false;
+        }
+        self.schema_page_sizes
+            .insert(schema_id.to_string(), page_size);
+        let target = self
+            .sessions
+            .iter()
+            .find(|(_, session)| session.schema_id == schema_id)
+            .map(|(id, _)| *id);
+        if let Some(id) = target
+            && let Some(session) = self.sessions.get_mut(&id)
+        {
+            session.set_page_size(page_size);
+            session
+                .engine
+                .schema_mut()
+                .config_mut()
+                .set_int("menu/page_size", page_size as i64);
+        }
+        true
+    }
+
+    /// 当前会话组合的脚本文本（`Composition::GetScriptText(false)`，去掉 tab 后提示）。
+    pub fn composition_script_text(&mut self, session_id: u64) -> Option<String> {
+        self.session(session_id).map(|session| {
+            if !session.active_context().is_composing() {
+                return String::new();
+            }
+            let text = session
+                .active_context()
+                .composition()
+                .get_script_text(false);
+            text.split('\t').next().unwrap_or("").to_string()
+        })
+    }
+
+    /// 当前会话是否启用了 `t9_processor`。
+    pub fn t9_active(&mut self, session_id: u64) -> bool {
+        self.session(session_id).is_some_and(|session| {
+            session
+                .engine
+                .schema()
+                .config()
+                .get_list("engine/processors")
+                .is_some_and(|list| {
+                    list.iter().any(|item| {
+                        item.as_value()
+                            .and_then(|value| value.as_str())
+                            .is_some_and(|name| name == "t9_processor")
+                    })
+                })
+        })
+    }
+
+    /// `RimeGetSchemaList` 口径：读取 default 配置的 `schema_list`。
+    pub fn schema_list_entries(&mut self) -> Vec<(String, String)> {
+        let config = self.load_default_config();
+        let Some(list) = config.get_list("schema_list") else {
+            return Vec::new();
+        };
+        let mut entries = Vec::new();
+        for item in list.iter() {
+            let Some(schema_id) = item
+                .as_map()
+                .and_then(|map| map.get_value("schema"))
+                .map(config::ConfigValue::to_string_value)
+            else {
+                continue;
+            };
+            let name = self
+                .load_deployed_schema_config(&schema_id)
+                .and_then(|config| config.get_string("schema/name"))
+                .unwrap_or_else(|| schema_id.clone());
+            entries.push((schema_id, name));
+        }
+        entries
+    }
+
+    pub(crate) fn load_default_config(&self) -> config::Config {
+        let (staging, prebuilt) = (self.staging_data_path(), self.prebuilt_data_path());
+        let staged = staging.join("default.yaml");
+        if staged.is_file()
+            && let Ok(config) = config::Config::load_from_file(&staged)
+        {
+            return config;
+        }
+        let prebuilt = prebuilt.join("default.yaml");
+        if prebuilt.is_file()
+            && let Ok(config) = config::Config::load_from_file(&prebuilt)
+        {
+            return config;
+        }
+        config::Config::new()
+    }
+
+    pub fn load_deployed_schema_config(&self, schema_id: &str) -> Option<config::Config> {
+        let (staging, prebuilt) = (self.staging_data_path(), self.prebuilt_data_path());
+        let name = format!("{schema_id}.schema.yaml");
+        let staged = staging.join(&name);
+        if staged.is_file()
+            && let Ok(config) = config::Config::load_from_file(&staged)
+        {
+            return Some(config);
+        }
+        let prebuilt = prebuilt.join(&name);
+        if prebuilt.is_file()
+            && let Ok(config) = config::Config::load_from_file(&prebuilt)
+        {
+            return Some(config);
+        }
+        None
+    }
+
+    pub(crate) fn restore_deployer_state(&mut self, state: DeployerState) {
+        self.shared_data_dir = state.shared_data_dir;
+        self.prebuilt_data_dir = state.prebuilt_data_dir;
+        self.staging_dir = state.staging_dir;
+        self.sync_dir = state.sync_dir;
+        self.app_name = state.app_name;
+        self.backup_config_files = state.backup_config_files;
+        self.deploy_user_id = state.deploy_user_id;
     }
 
     pub fn create_session(&mut self) -> u64 {
@@ -44,6 +232,8 @@ impl XimeApi {
             schema_id: String::new(),
             schema_name: String::new(),
             last_committed: None,
+            commit_buffer: String::new(),
+            last_active: std::cell::Cell::new(std::time::Instant::now()),
             pending_commit_suffix: String::new(),
             commit_serial: 0,
             page_size: 5,
@@ -117,7 +307,9 @@ impl XimeApi {
     }
 
     pub fn session(&mut self, session_id: u64) -> Option<&mut Session> {
-        self.sessions.get_mut(&session_id)
+        let session = self.sessions.get_mut(&session_id)?;
+        session.last_active.set(std::time::Instant::now());
+        Some(session)
     }
 
     pub fn set_correction_model_paths(
@@ -192,8 +384,18 @@ impl XimeApi {
         changed
     }
 
-    /// 返回开关当前状态的显示文案。
+    /// 返回开关当前状态的显示文案（`Switches::GetStateLabel`）。
     pub fn state_label(&mut self, session_id: u64, option: &str, state: i32) -> Option<String> {
+        self.state_label_abbreviated(session_id, option, state, false)
+    }
+
+    pub fn state_label_abbreviated(
+        &mut self,
+        session_id: u64,
+        option: &str,
+        state: i32,
+        abbreviated: bool,
+    ) -> Option<String> {
         let session = self.session(session_id)?;
         let list = session
             .engine
@@ -205,31 +407,48 @@ impl XimeApi {
             let Some(map) = item.as_map() else {
                 continue;
             };
-            let matches = map
-                .get_value("name")
-                .is_some_and(|value| value.to_string_value() == option)
-                || map
-                    .get("options")
-                    .and_then(config::ConfigItem::as_list)
-                    .is_some_and(|options| {
-                        options.iter().any(|value| {
-                            value
-                                .as_value()
-                                .is_some_and(|value| value.to_string_value() == option)
-                        })
-                    });
-            if !matches {
-                continue;
+            let states = map.get("states").and_then(config::ConfigItem::as_list);
+            let state_label = |index: usize| -> Option<String> {
+                let states = states?;
+                if states.size() <= index {
+                    return None;
+                }
+                if abbreviated
+                    && let Some(abbrev) = map.get("abbrev").and_then(config::ConfigItem::as_list)
+                    && abbrev.size() > index
+                {
+                    return abbrev
+                        .get_value_at(index)
+                        .map(config::ConfigValue::to_string_value);
+                }
+                let value = states.get_value_at(index)?.to_string_value();
+                if abbreviated {
+                    value.chars().next().map(|ch| ch.to_string())
+                } else {
+                    Some(value)
+                }
+            };
+            if let Some(name) = map.get_value("name")
+                && name.to_string_value() == option
+            {
+                if state < 0 {
+                    return None;
+                }
+                return state_label(state as usize);
             }
-            let states = map.get("states").and_then(config::ConfigItem::as_list)?;
-            return states
-                .iter()
-                .nth(state.max(0) as usize)
-                .and_then(|item| item.as_value())
-                .map(|value| value.to_string_value())
-                .or_else(|| Some(option.to_string()));
+            if let Some(options) = map.get("options").and_then(config::ConfigItem::as_list)
+                && let Some(index) = options.iter().position(|item| {
+                    item.as_value()
+                        .is_some_and(|value| value.to_string_value() == option)
+                })
+            {
+                if state == 0 {
+                    return None;
+                }
+                return state_label(index);
+            }
         }
-        Some(option.to_string())
+        None
     }
 
     pub fn process_key(&mut self, session_id: u64, keycode: u32, modifier: i32) -> bool {
@@ -426,6 +645,88 @@ impl XimeApi {
         }
     }
 
+    /// 按 `RimeTraits` 配置部署器路径与身份（`SetupDeployer` 语义）。
+    pub fn configure_traits(&mut self, traits: &TraitsConfig) {
+        if let Some(user) = traits.user_data_dir.as_deref().filter(|v| !v.is_empty()) {
+            self.set_data_dir(user);
+        }
+        self.shared_data_dir = traits
+            .shared_data_dir
+            .clone()
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from);
+        self.prebuilt_data_dir = traits
+            .prebuilt_data_dir
+            .clone()
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from);
+        self.staging_dir = traits
+            .staging_dir
+            .clone()
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from);
+        if let Some(app_name) = traits.app_name.clone() {
+            self.app_name = app_name;
+        }
+        self.identity.distribution_name = traits.distribution_name.clone().unwrap_or_default();
+        self.identity.distribution_code_name =
+            traits.distribution_code_name.clone().unwrap_or_default();
+        self.identity.distribution_version =
+            traits.distribution_version.clone().unwrap_or_default();
+    }
+
+    pub fn user_data_path(&self) -> Option<&Path> {
+        self.data_dir.as_deref()
+    }
+
+    pub fn shared_data_path(&self) -> std::path::PathBuf {
+        self.shared_data_dir
+            .clone()
+            .or_else(|| self.data_dir.clone())
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+    }
+
+    pub fn prebuilt_data_path(&self) -> std::path::PathBuf {
+        self.prebuilt_data_dir
+            .clone()
+            .unwrap_or_else(|| self.shared_data_path().join("build"))
+    }
+
+    pub fn staging_data_path(&self) -> std::path::PathBuf {
+        self.staging_dir.clone().unwrap_or_else(|| {
+            self.data_dir
+                .clone()
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join("build")
+        })
+    }
+
+    pub fn sync_data_path(&self) -> std::path::PathBuf {
+        match &self.sync_dir {
+            Some(dir) if dir.is_absolute() => dir.clone(),
+            Some(dir) => self
+                .user_data_path()
+                .map(|user| user.join(dir))
+                .unwrap_or_else(|| dir.clone()),
+            None => self
+                .user_data_path()
+                .map(|user| user.join("sync"))
+                .unwrap_or_else(|| std::path::PathBuf::from("sync")),
+        }
+    }
+
+    pub fn deployer_user_id(&self) -> &str {
+        if self.deploy_user_id.is_empty() {
+            "unknown"
+        } else {
+            &self.deploy_user_id
+        }
+    }
+
+    pub fn user_data_sync_path(&self) -> std::path::PathBuf {
+        self.sync_data_path().join(self.deployer_user_id())
+    }
+
     /// 设置部署器身份（对齐 C++ `rime_start` 的 traits → `Deployer`）。
     /// 未设置时取 `Deployer` 构造默认（distribution_* 空、user_id 空）。
     pub fn set_distribution_identity(&mut self, identity: DistributionIdentity) {
@@ -488,20 +789,16 @@ impl XimeApi {
         })
     }
 
-    /// 读会话 commit 缓冲，读即清。
+    /// 读会话 commit 缓冲（累积提交文本），读即清。
     pub fn get_commit(&mut self, session_id: u64) -> Option<String> {
-        self.session(session_id).and_then(|session| {
-            let base = session.last_committed.take();
-            let suffix = std::mem::take(&mut session.pending_commit_suffix);
-            match base {
-                Some(mut text) => {
-                    text.push_str(&suffix);
-                    Some(text)
-                }
-                None if suffix.is_empty() => None,
-                None => Some(suffix),
-            }
-        })
+        self.session(session_id)
+            .and_then(|session| session.take_commit_buffer())
+    }
+
+    pub fn has_commit(&mut self, session_id: u64) -> bool {
+        self.sessions
+            .get(&session_id)
+            .is_some_and(|session| !session.commit_buffer.is_empty())
     }
 
     /// 上屏序号：每次上屏递增，调用方用它判断是否出现了新的上屏。
@@ -515,6 +812,63 @@ impl XimeApi {
     }
 
     pub fn get_status(&self, session_id: u64) -> Option<XimeStatus> {
-        self.sessions.get(&session_id).map(Session::get_status)
+        let session = self.sessions.get(&session_id)?;
+        session.last_active.set(std::time::Instant::now());
+        Some(session.get_status())
+    }
+
+    pub fn menu_snapshot(&mut self, session_id: u64) -> Option<XimeMenuSnapshot> {
+        self.session(session_id).map(Session::menu_snapshot)
+    }
+
+    pub fn has_menu(&mut self, session_id: u64) -> Option<bool> {
+        self.session(session_id).map(|session| session.has_menu())
+    }
+
+    pub fn preedit_info(&mut self, session_id: u64) -> Option<engine::composition::Preedit> {
+        self.session(session_id)
+            .map(|session| session.preedit_info())
+    }
+
+    pub fn commit_text_preview(&mut self, session_id: u64) -> Option<String> {
+        self.session(session_id)
+            .map(|session| session.commit_text_preview())
+    }
+
+    pub fn candidate_preview(
+        &mut self,
+        session_id: u64,
+    ) -> Option<engine::composition::CandidatePreview> {
+        self.session(session_id)
+            .map(|session| session.candidate_preview())
+    }
+
+    pub fn all_menu_candidates(&mut self, session_id: u64) -> Option<Vec<(String, String)>> {
+        self.session(session_id)
+            .and_then(|session| session.all_menu_candidates())
+    }
+
+    pub fn schema_select_keys(&mut self, session_id: u64) -> Option<String> {
+        let session = self.session(session_id)?;
+        session
+            .engine
+            .schema()
+            .config()
+            .get_string("menu/alternative_select_keys")
+            .filter(|keys| !keys.is_empty())
+    }
+
+    pub fn schema_select_labels(&mut self, session_id: u64) -> Option<Vec<String>> {
+        let session = self.session(session_id)?;
+        session
+            .engine
+            .schema()
+            .config()
+            .get_list("menu/alternative_select_labels")
+            .map(|list| {
+                list.iter()
+                    .filter_map(|item| item.as_value().map(config::ConfigValue::to_string_value))
+                    .collect()
+            })
     }
 }

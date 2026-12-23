@@ -313,15 +313,16 @@
 
 ### W5. C API / JNI / 配置 / 部署 / Levers（P1）
 
-- [ ] W5.1 修正会话状态隔离：option/property/status/page_size/input 均绑定指定 session 并实时读取。
-- [ ] W5.2 重建提交队列：按键/选择产生真实提交事件，`get_commit` 读取即清，JNI `committed_text` 不重复旧值；`commit_composition`、raw commit 语义区分。
-- [ ] W5.3 对齐上下文 API：preedit、composition、commit_text_preview、候选 preview、select_keys/labels、模拟按键完整 KeySequence。
-- [ ] W5.4 真实维护生命周期：异步 maintenance 线程/状态、join、finalize；部署任务不再恒 true；迁移/清理/symlink/legacy userdb/log 清理任务名与参考一致。
-- [ ] W5.5 配置 ABI：config/schema/user_config 的搜索回退、对象类型、路径和迭代器键语义、严格标量转换、签名格式；与 C++ 互通。
-- [ ] W5.6 Levers：读取 staging/prebuilt 基配置与 custom；写入 `patch/`、单选组和签名；`select_schemas`、hotkeys 等行为按参考或明确返回未实现。
-- [ ] W5.7 部署与数据管理：预构建、副本/校验、词典同步、用户词合并和备份恢复采用兼容格式；清理只移旧垃圾不删除有效数据。
-- [ ] W5.8 JNI：补缺失导出；替换 ASCII/维护/同步/T9 补丁/模块查询等恒值或空实现；页面大小/目录/初始化按参考；Android 交叉编译与宿主 JNI 冒烟。
-- [ ] W5.9 单独决策二进制 ABI 目标：若要直接替换 `rime_get_api/rime_api.h`，保留现有 `Xime*` 为扩展并提供严格兼容入口；若不要求 ABI，至少保证符号语义与调用结果一致。
+- [x] W5.1 修正会话状态隔离：option/property/status/page_size/input 均绑定指定 session 并实时读取。
+- [x] W5.2 重建提交队列：按键/选择产生真实提交事件，`get_commit` 读取即清，JNI `committed_text` 不重复旧值；`commit_composition`、raw commit 语义区分。
+- [x] W5.3 对齐上下文 API：preedit、composition、commit_text_preview、候选 preview、select_keys/labels、模拟按键完整 KeySequence。
+- [x] W5.4 真实维护生命周期：异步 maintenance 线程/状态、join、finalize；部署任务不再恒 true；迁移/清理/symlink/legacy userdb/log 清理任务名与参考一致。
+- [x] W5.5 配置 ABI：config/schema/user_config 的搜索回退、对象类型、路径和迭代器键语义、严格标量转换、签名格式；与 C++ 互通。
+- [x] W5.6 Levers：读取 staging/prebuilt 基配置与 custom；写入 `patch/`、单选组和签名；`select_schemas`、hotkeys 等行为按参考或明确返回未实现。
+- [x] W5.7 部署与数据管理：预构建、副本/校验、词典同步、用户词合并和备份恢复采用兼容格式；清理只移旧垃圾不删除有效数据。
+- [x] W5.8 JNI：补缺失导出；替换 ASCII/维护/同步/T9 补丁/模块查询等恒值或空实现；页面大小/目录/初始化按参考；Android 交叉编译与宿主 JNI 冒烟。
+- [x] W5.9 单独决策二进制 ABI 目标：若要直接替换 `rime_get_api/rime_api.h`，保留现有 `Xime*` 为扩展并提供严格兼容入口；若不要求 ABI，至少保证符号语义与调用结果一致。
+  - [x] 2026-12-23（D-143）：决策不提供 `rime_get_api/rime_api.h` 二进制替换入口；保留 `Xime*` 命名与镜像布局的版本化 C ABI，以 C harness + `w5_api_test` 保证符号语义/调用结果对齐参考。W5.1–W5.8 由 `w5_api_test`、`levers_api_test` 与 C/JNI 冒烟覆盖；`set_hotkeys` 按参考未实现返回 false，Levers 用户词典导出/导入/备份/恢复走真实 LevelDB 与兼容格式。
 
 **验收：** C harness 对两端调用相同 API 序列结果一致；JNI 导出对比无缺失；多会话、维护、配置签名与 levers 写入能被参考读取。
 

@@ -19,7 +19,8 @@ dict = { path = "../dict" }
 regex = "1"
 algo = { path = "../algo" }
 engine = { path = "../engine" }
-levers = { path = "../levers" }
+common = { path = "../common" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }

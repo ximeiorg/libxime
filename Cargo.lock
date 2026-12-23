@@ -103,11 +103,12 @@ name = "api"
 version = "0.1.0"
 dependencies = [
  "algo",
+ "chrono",
+ "common",
  "config",
  "dict",
  "engine",
  "gears",
- "levers",
  "plugin-correction",
  "plugin-lua",
  "plugin-octagram",

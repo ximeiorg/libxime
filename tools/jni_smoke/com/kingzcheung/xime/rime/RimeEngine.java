@@ -55,6 +55,9 @@ public final class RimeEngine {
             try (java.io.FileWriter dict = new java.io.FileWriter(tempDir + "/smoke.dict.yaml")) {
                 dict.write("---\nname: smoke\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n");
             }
+            try (java.io.FileWriter defaults = new java.io.FileWriter(tempDir + "/default.yaml")) {
+                defaults.write("config_version: '1'\nschema_list:\n  - schema: xime\n");
+            }
         } catch (java.io.IOException error) {
             throw new AssertionError(error);
         }
@@ -78,8 +81,8 @@ public final class RimeEngine {
         if (!"ni".equals(engine.nativeGetInput())) {
             throw new AssertionError("processKey input mismatch");
         }
-        if (!"ni".equals(engine.nativeCommit())) {
-            throw new AssertionError("commit mismatch");
+        if (!"".equals(engine.nativeCommit())) {
+            throw new AssertionError("commit should be empty before selection");
         }
         engine.nativeSetInput("ni");
         engine.nativeSetOption("ascii_mode", true);
@@ -93,7 +96,7 @@ public final class RimeEngine {
         if (composition.caretPos != 2 || composition.preeditCursorPos != 2) {
             throw new AssertionError("composition caret mismatch");
         }
-        if (!"ni".equals(composition.committedText)) {
+        if (!"".equals(composition.committedText)) {
             throw new AssertionError("composition committed mismatch: " + composition.committedText);
         }
         if (!composition.isAsciiMode) {
@@ -116,8 +119,9 @@ public final class RimeEngine {
         if (!engine.nativeSyncUserData()) {
             throw new AssertionError("sync user data failed");
         }
-        if (!new java.io.File(tempDir, "xime_user_config.txt").isFile()) {
-            throw new AssertionError("config file missing");
+        if (!new java.io.File(tempDir, "user.yaml").isFile()
+                || !new java.io.File(tempDir, "installation.yaml").isFile()) {
+            throw new AssertionError("sync output files missing");
         }
         engine.nativeInitialize(tempDir, tempDir);
         if (!"ok".equals(engine.nativeGetUserConfigString("smoke"))) {
@@ -145,6 +149,9 @@ public final class RimeEngine {
         engine.nativeProcessKey(' ', 0);
         if (!"你".equals(engine.nativeGetComposition().committedText)) {
             throw new AssertionError("space did not commit first candidate");
+        }
+        if (!"".equals(engine.nativeGetComposition().committedText)) {
+            throw new AssertionError("committed text repeated");
         }
         String userDict = engine.nativeReadUserDictText("smoke");
         if (userDict == null || !userDict.contains("你")) {
@@ -219,8 +226,8 @@ public final class RimeEngine {
         if (!engine.nativeT9Memorize("你", "ni")) {
             throw new AssertionError("t9 memorize failed");
         }
-        if (!new java.io.File(tempDir, "t9_userdict.txt").isFile()) {
-            throw new AssertionError("t9 userdict missing");
+        if (!new java.io.File(tempDir, "t9_digit_user.userdb").exists()) {
+            throw new AssertionError("t9 userdb missing");
         }
         if (!engine.nativeT9Forget("你", "ni")) {
             throw new AssertionError("t9 forget failed");

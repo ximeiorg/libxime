@@ -42,7 +42,9 @@ impl Composition {
     pub fn new() -> Self {
         Self::default()
     }
+}
 
+impl Segmentation {
     pub fn has_finished_composition(&self) -> bool {
         if self.is_empty() {
             return false;
@@ -144,11 +146,11 @@ impl Composition {
     }
 
     pub fn get_commit_text(&self) -> String {
-        commit_text(&self.segmentation)
+        commit_text(self)
     }
 
     pub fn get_script_text(&self, keep_selection: bool) -> String {
-        script_text(&self.segmentation, keep_selection)
+        script_text(self, keep_selection)
     }
 
     pub fn get_debug_text(&self) -> String {

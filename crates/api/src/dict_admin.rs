@@ -21,12 +21,16 @@ impl XimeApi {
         let mut db = dict::user_db::LevelDbUserDb::new(path.as_ref())
             .with_name(name)
             .with_user_id(user_id);
-        self.user_dict(name).sync_to_leveldb(&mut db)
+        let ok = self.user_dict(name).sync_to_leveldb(&mut db);
+        db.close();
+        ok
     }
 
     pub fn load_user_dict_from_leveldb(&mut self, name: &str, path: impl AsRef<Path>) -> usize {
         let mut db = dict::user_db::LevelDbUserDb::new(path.as_ref()).with_name(name);
-        self.user_dict(name).load_from_leveldb(&mut db)
+        let loaded = self.user_dict(name).load_from_leveldb(&mut db);
+        db.close();
+        loaded
     }
 
     /// 取（必要时装上）某本用户词典。
@@ -124,61 +128,6 @@ impl XimeApi {
         }
     }
 
-    /// 的最小任务集。
-    pub fn run_task(&mut self, name: &str) -> bool {
-        let Some(dir) = self.data_dir.clone() else {
-            return false;
-        };
-        match name {
-            "prebuild" | "prebuild_all_schemas" => self.deploy(&dir).is_ok(),
-            "user_dict_sync" => true,
-            "user_dict_recovery" | "user_dict_upgrade" => {
-                self.recover_user_dicts(&dir);
-                true
-            }
-            "cleanup_trash" => {
-                let trash = dir.join("trash");
-                !trash.exists() || std::fs::remove_dir_all(trash).is_ok()
-            }
-            "clean_old_logs" => {
-                let log_dir = dir.join("log");
-                if !log_dir.exists() {
-                    return true;
-                }
-                let Ok(entries) = std::fs::read_dir(log_dir) else {
-                    return false;
-                };
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|ext| ext.to_str()) == Some("log") {
-                        let _ = std::fs::remove_file(path);
-                    }
-                }
-                true
-            }
-            "backup_config_files" => {
-                let backup = dir.join("backup_config");
-                if std::fs::create_dir_all(&backup).is_err() {
-                    return false;
-                }
-                let Ok(entries) = std::fs::read_dir(&dir) else {
-                    return false;
-                };
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|ext| ext.to_str()) == Some("yaml") {
-                        let Some(file_name) = path.file_name() else {
-                            continue;
-                        };
-                        let _ = std::fs::copy(&path, backup.join(file_name));
-                    }
-                }
-                true
-            }
-            other => levers::Deployer::new(&dir).run_task(other),
-        }
-    }
-
     pub fn read_user_dict_text(&mut self, name: &str) -> String {
         self.user_dict(name).export_text()
     }
@@ -246,18 +195,41 @@ impl XimeApi {
         let text = std::fs::read_to_string(path)?;
         let first = text.lines().next().unwrap_or("").trim();
         let imported = if first == "# Rime user dictionary" {
+            let (metadata, _) = dict::user_db::parse_plain_userdb_text(&text);
+            if metadata.get("/db_type").map(String::as_str) != Some("userdb") {
+                return Err(std::io::Error::other("not a userdb snapshot"));
+            }
+            let db_name = metadata.get("/db_name").cloned().unwrap_or_default();
+            if db_name.is_empty() {
+                return Err(std::io::Error::other("missing db_name"));
+            }
             if let Some(dir) = self.data_dir.clone() {
                 let mut db = dict::user_db::LevelDbUserDb::new(dir.join(format!("{name}.userdb")))
                     .with_name(name)
                     .with_user_id(self.identity.user_id.clone());
-                if db.open() {
-                    db.merge_restore(path);
-                    db.close();
+                if !db.open() {
+                    return Err(std::io::Error::other("open userdb failed"));
+                }
+                let ok = db.merge_restore(path);
+                db.close();
+                if !ok {
+                    return Err(std::io::Error::other("restore userdb failed"));
                 }
             }
             self.user_dict(name).import_plain_tsv(&text)
         } else {
-            self.import_user_dict_file(name, path)?
+            let imported = self.import_user_dict_file(name, path)?;
+            if let Some(dir) = self.data_dir.clone() {
+                let mut db = dict::user_db::LevelDbUserDb::new(dir.join(format!("{name}.userdb")))
+                    .with_name(name)
+                    .with_user_id(self.identity.user_id.clone());
+                let ok = self.user_dict(name).sync_to_leveldb(&mut db);
+                db.close();
+                if !ok {
+                    return Err(std::io::Error::other("sync userdb failed"));
+                }
+            }
+            imported
         };
         Ok(imported)
     }

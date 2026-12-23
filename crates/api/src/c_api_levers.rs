@@ -1,11 +1,11 @@
 //! `XimeLeversApi` C ABI。
 
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use config::{Config, ConfigItem, ConfigList};
+use config::{Config, ConfigItem, ConfigList, ConfigMap, ConfigValue};
 
-use crate::c_api::{user_data_dir, with_api};
+use crate::c_api::with_api;
 use crate::c_api_table::{
     XimeConfig, XimeSchemaList, XimeSchemaListItem, boxed_config, clone_config, drop_config,
 };
@@ -13,17 +13,11 @@ use crate::c_api_table::{
 #[repr(C)]
 pub struct XimeCustomSettings {
     config: Config,
+    custom_config: Config,
     config_id: String,
     generator_id: String,
     path: PathBuf,
     modified: bool,
-    first_run: bool,
-}
-
-#[repr(C)]
-pub struct XimeSwitcherSettings {
-    config: Config,
-    path: PathBuf,
 }
 
 #[repr(C)]
@@ -34,6 +28,16 @@ pub struct XimeSchemaInfo {
     author: CString,
     description: CString,
     path: CString,
+}
+
+#[repr(C)]
+pub struct XimeSwitcherSettings {
+    /// 与 `RimeSwitcherSettings : RimeCustomSettings` 一致，首字段保证指针互转。
+    custom: XimeCustomSettings,
+    available: Vec<XimeSchemaInfo>,
+    selection: Vec<String>,
+    hotkeys: String,
+    selected_strings: Vec<CString>,
 }
 
 #[repr(C)]
@@ -93,13 +97,48 @@ pub struct XimeLeversApi {
     >,
 }
 
-fn config_dir() -> Option<PathBuf> {
-    let dir = user_data_dir().lock().ok()?.clone();
-    (!dir.is_empty()).then(|| PathBuf::from(dir))
+fn user_dir() -> Option<PathBuf> {
+    with_api(|api| api.user_data_path().map(Path::to_path_buf))
 }
 
-fn config_path(name: &str) -> Option<PathBuf> {
-    Some(config_dir()?.join(format!("{name}.custom.yaml")))
+fn custom_file_name(config_id: &str) -> String {
+    let stem = config_id.strip_suffix(".schema").unwrap_or(config_id);
+    format!("{stem}.custom.yaml")
+}
+
+fn load_base_config(config_id: &str) -> Config {
+    let (staging, prebuilt) = with_api(|api| (api.staging_data_path(), api.prebuilt_data_path()));
+    let file_name = format!("{config_id}.yaml");
+    let staged = staging.join(&file_name);
+    if staged.is_file()
+        && let Ok(config) = Config::load_from_file(&staged)
+    {
+        return config;
+    }
+    let prebuilt = prebuilt.join(&file_name);
+    if prebuilt.is_file()
+        && let Ok(config) = Config::load_from_file(&prebuilt)
+    {
+        return config;
+    }
+    Config::new()
+}
+
+fn sign_config(config: &mut Config, generator: &str, key: &str) {
+    let now = chrono::Local::now()
+        .format("%a %b %e %H:%M:%S %Y")
+        .to_string();
+    let (dist_code, dist_version) = with_api(|api| {
+        (
+            api.identity.distribution_code_name.clone(),
+            api.identity.distribution_version.clone(),
+        )
+    });
+    config.set_string(&format!("{key}/generator"), generator);
+    config.set_string(&format!("{key}/modified_time"), &now);
+    config.set_string(&format!("{key}/distribution_code_name"), &dist_code);
+    config.set_string(&format!("{key}/distribution_version"), &dist_version);
+    config.set_string(&format!("{key}/rime_version"), "1.18.0");
 }
 
 unsafe fn text(pointer: *const c_char) -> Option<String> {
@@ -120,24 +159,17 @@ unsafe extern "C" fn custom_settings_init(
         return std::ptr::null_mut();
     };
     let generator_id = unsafe { text(generator_id) }.unwrap_or_default();
-    let Some(path) = config_path(&config_id) else {
+    let Some(dir) = user_dir() else {
         return std::ptr::null_mut();
     };
-    let first_run = !path.is_file();
-    let mut config = Config::load_from_file(&path).unwrap_or_default();
-    if first_run {
-        config.set_string("config_version", "1");
-    }
-    if !generator_id.is_empty() {
-        config.set_string("generator", &generator_id);
-    }
+    let path = dir.join(custom_file_name(&config_id));
     Box::into_raw(Box::new(XimeCustomSettings {
-        config,
+        config: Config::new(),
+        custom_config: Config::new(),
         config_id,
         generator_id,
         path,
         modified: false,
-        first_run,
     }))
 }
 
@@ -152,12 +184,11 @@ unsafe extern "C" fn load_settings(settings: *mut XimeCustomSettings) -> c_int {
         return 0;
     }
     let settings = unsafe { &mut *settings };
-    let Ok(config) = Config::load_from_file(&settings.path) else {
-        return 0;
-    };
-    settings.config = config;
+    settings.config = load_base_config(&settings.config_id);
     settings.modified = false;
-    1
+    let loaded = Config::load_from_file(&settings.path);
+    settings.custom_config = loaded.unwrap_or_default();
+    settings.path.is_file() as c_int
 }
 
 unsafe extern "C" fn save_settings(settings: *mut XimeCustomSettings) -> c_int {
@@ -165,11 +196,35 @@ unsafe extern "C" fn save_settings(settings: *mut XimeCustomSettings) -> c_int {
         return 0;
     }
     let settings = unsafe { &mut *settings };
-    let saved = settings.config.save_to_file(&settings.path).is_ok();
+    if !settings.modified {
+        return 0;
+    }
+    sign_config(
+        &mut settings.custom_config,
+        &settings.generator_id,
+        "customization",
+    );
+    let saved = settings.custom_config.save_to_file(&settings.path).is_ok();
     if saved {
         settings.modified = false;
     }
     saved as c_int
+}
+
+fn customize_patch(settings: &mut XimeCustomSettings, key: &str, item: ConfigItem) -> bool {
+    let mut patch = settings
+        .custom_config
+        .get_map("patch")
+        .cloned()
+        .unwrap_or_else(ConfigMap::new);
+    patch.insert(key, item);
+    let ok = settings
+        .custom_config
+        .set_item("patch", ConfigItem::Map(patch));
+    if ok {
+        settings.modified = true;
+    }
+    ok
 }
 
 unsafe extern "C" fn customize_bool(
@@ -180,9 +235,12 @@ unsafe extern "C" fn customize_bool(
     let (Some(settings), Some(key)) = (unsafe { settings.as_mut() }, unsafe { text(key) }) else {
         return 0;
     };
-    let ok = settings.config.set_bool(&key, value != 0);
-    settings.modified |= ok;
-    ok as c_int
+    let item = ConfigItem::Value(ConfigValue::String(if value != 0 {
+        "true".to_string()
+    } else {
+        "false".to_string()
+    }));
+    customize_patch(settings, &key, item) as c_int
 }
 
 unsafe extern "C" fn customize_int(
@@ -193,9 +251,8 @@ unsafe extern "C" fn customize_int(
     let (Some(settings), Some(key)) = (unsafe { settings.as_mut() }, unsafe { text(key) }) else {
         return 0;
     };
-    let ok = settings.config.set_int(&key, value as i64);
-    settings.modified |= ok;
-    ok as c_int
+    let item = ConfigItem::Value(ConfigValue::String(value.to_string()));
+    customize_patch(settings, &key, item) as c_int
 }
 
 unsafe extern "C" fn customize_double(
@@ -206,9 +263,8 @@ unsafe extern "C" fn customize_double(
     let (Some(settings), Some(key)) = (unsafe { settings.as_mut() }, unsafe { text(key) }) else {
         return 0;
     };
-    let ok = settings.config.set_string(&key, &value.to_string());
-    settings.modified |= ok;
-    ok as c_int
+    let item = ConfigItem::Value(ConfigValue::String(format!("{value:.6}")));
+    customize_patch(settings, &key, item) as c_int
 }
 
 unsafe extern "C" fn customize_string(
@@ -223,13 +279,21 @@ unsafe extern "C" fn customize_string(
     else {
         return 0;
     };
-    let ok = settings.config.set_string(&key, &value);
-    settings.modified |= ok;
-    ok as c_int
+    customize_patch(
+        settings,
+        &key,
+        ConfigItem::Value(ConfigValue::String(value)),
+    ) as c_int
 }
 
 unsafe extern "C" fn is_first_run(settings: *mut XimeCustomSettings) -> c_int {
-    unsafe { settings.as_ref() }.is_some_and(|settings| settings.first_run) as c_int
+    let Some(settings) = (unsafe { settings.as_ref() }) else {
+        return 1;
+    };
+    let Ok(config) = Config::load_from_file(&settings.path) else {
+        return 1;
+    };
+    config.get_map("customization").is_none() as c_int
 }
 
 unsafe extern "C" fn settings_is_modified(settings: *mut XimeCustomSettings) -> c_int {
@@ -251,87 +315,172 @@ unsafe extern "C" fn settings_get_config(
     1
 }
 
-unsafe extern "C" fn switcher_settings_init() -> *mut XimeSwitcherSettings {
-    let Some(path) = config_path("default") else {
-        return std::ptr::null_mut();
+fn schema_author_string(config: &Config) -> String {
+    let mut author = String::new();
+    let Some(list) = config.get_list("schema/author") else {
+        if let Some(value) = config.get_string("schema/author") {
+            author = value;
+        }
+        return author;
     };
-    let config = Config::load_from_file(&path).unwrap_or_default();
-    Box::into_raw(Box::new(XimeSwitcherSettings { config, path }))
+    for item in list.iter() {
+        if let Some(value) = item
+            .as_value()
+            .map(ConfigValue::to_string_value)
+            .filter(|value| !value.is_empty())
+        {
+            if !author.is_empty() {
+                author.push('\n');
+            }
+            author.push_str(&value);
+        }
+    }
+    author
 }
 
-fn collect_schemas(
-    selected_only: bool,
-    switcher: Option<&XimeSwitcherSettings>,
-) -> Vec<XimeSchemaListItem> {
-    let Some(dir) = config_dir() else {
-        return Vec::new();
-    };
-    let selected: Vec<String> = if selected_only {
-        switcher
-            .and_then(|settings| settings.config.get_list("schema_list"))
-            .map(|list| {
-                list.iter()
-                    .filter_map(|item| {
-                        item.as_map()
-                            .and_then(|map| map.get_value("schema"))
-                            .map(|value| value.to_string_value())
-                    })
-                    .collect()
+fn collect_available_schemas() -> Vec<XimeSchemaInfo> {
+    let (shared, user) = with_api(|api| {
+        (
+            api.shared_data_path(),
+            api.user_data_path().map(Path::to_path_buf),
+        )
+    });
+    let mut dirs = vec![shared];
+    if let Some(user) = user
+        && !dirs.iter().any(|dir| dir == &user)
+    {
+        dirs.push(user);
+    }
+    let mut items: Vec<XimeSchemaInfo> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".schema.yaml"))
             })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut items = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("yaml") {
-            continue;
+            .collect();
+        paths.sort();
+        for path in paths {
+            let Ok(config) = Config::load_from_file(&path) else {
+                continue;
+            };
+            let (Some(id), Some(name)) = (
+                config.get_string("schema/schema_id"),
+                config.get_string("schema/name"),
+            ) else {
+                continue;
+            };
+            if items
+                .iter()
+                .any(|item| item.id.to_str().ok() == Some(id.as_str()))
+            {
+                continue;
+            }
+            items.push(XimeSchemaInfo {
+                id: CString::new(id).unwrap_or_default(),
+                name: CString::new(name).unwrap_or_default(),
+                version: CString::new(config.get_string("schema/version").unwrap_or_default())
+                    .unwrap_or_default(),
+                author: CString::new(schema_author_string(&config)).unwrap_or_default(),
+                description: CString::new(
+                    config.get_string("schema/description").unwrap_or_default(),
+                )
+                .unwrap_or_default(),
+                path: CString::new(path.to_string_lossy().as_ref()).unwrap_or_default(),
+            });
         }
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        let Some(schema_id) = name.strip_suffix(".schema.yaml") else {
-            continue;
-        };
-        if selected_only && !selected.is_empty() && !selected.iter().any(|item| item == schema_id) {
-            continue;
-        }
-        let Ok(config) = Config::load_from_file(&path) else {
-            continue;
-        };
-        let id = config
-            .get_string("schema/schema_id")
-            .unwrap_or_else(|| schema_id.to_string());
-        let display_name = config
-            .get_string("schema/name")
-            .unwrap_or_else(|| id.clone());
-        let info = Box::new(XimeSchemaInfo {
-            id: CString::new(id).unwrap_or_default(),
-            name: CString::new(display_name).unwrap_or_default(),
-            version: CString::new(config.get_string("schema/version").unwrap_or_default())
-                .unwrap_or_default(),
-            author: CString::new(config.get_string("schema/author").unwrap_or_default())
-                .unwrap_or_default(),
-            description: CString::new(config.get_string("schema/description").unwrap_or_default())
-                .unwrap_or_default(),
-            path: CString::new(path.to_string_lossy().as_ref()).unwrap_or_default(),
-        });
-        let pointer = Box::into_raw(info);
-        items.push(XimeSchemaListItem {
-            schema_id: unsafe { (*pointer).id.as_ptr() as *mut c_char },
-            name: unsafe { (*pointer).name.as_ptr() as *mut c_char },
-            reserved: pointer.cast::<c_void>(),
-        });
     }
     items
 }
 
+fn parse_selection(config: &Config) -> Vec<String> {
+    config
+        .get_list("schema_list")
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| {
+                    item.as_map()
+                        .and_then(|map| map.get_value("schema"))
+                        .map(ConfigValue::to_string_value)
+                        .filter(|value| !value.is_empty())
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_hotkeys(config: &Config) -> String {
+    config
+        .get_list("switcher/hotkeys")
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| item.as_value().map(ConfigValue::to_string_value))
+                .filter(|hotkey| !hotkey.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+fn load_switcher(settings: &mut XimeSwitcherSettings) -> bool {
+    settings.custom.config = load_base_config("default");
+    let loaded = Config::load_from_file(&settings.custom.path);
+    settings.custom.custom_config = loaded.unwrap_or_default();
+    settings.available = collect_available_schemas();
+    settings.selection = parse_selection(&settings.custom.config);
+    settings.hotkeys = parse_hotkeys(&settings.custom.config);
+    settings.custom.modified = false;
+    settings.custom.path.is_file()
+}
+
+unsafe extern "C" fn switcher_settings_init() -> *mut XimeSwitcherSettings {
+    let Some(dir) = user_dir() else {
+        return std::ptr::null_mut();
+    };
+    let path = dir.join(custom_file_name("default"));
+    let mut settings = XimeSwitcherSettings {
+        custom: XimeCustomSettings {
+            config: Config::new(),
+            custom_config: Config::new(),
+            config_id: "default".to_string(),
+            generator_id: "Rime::SwitcherSettings".to_string(),
+            path,
+            modified: false,
+        },
+        available: Vec::new(),
+        selection: Vec::new(),
+        hotkeys: String::new(),
+        selected_strings: Vec::new(),
+    };
+    load_switcher(&mut settings);
+    Box::into_raw(Box::new(settings))
+}
+
+fn schema_info_to_item(pointer: *mut XimeSchemaInfo) -> XimeSchemaListItem {
+    unsafe {
+        XimeSchemaListItem {
+            schema_id: (*pointer).id.as_ptr() as *mut c_char,
+            name: (*pointer).name.as_ptr() as *mut c_char,
+            reserved: pointer.cast::<c_void>(),
+        }
+    }
+}
+
 unsafe fn fill_schema_list(list: *mut XimeSchemaList, items: Vec<XimeSchemaListItem>) -> c_int {
     if list.is_null() {
+        return 0;
+    }
+    if items.is_empty() {
+        unsafe {
+            (*list).size = 0;
+            (*list).list = std::ptr::null_mut();
+        }
         return 0;
     }
     let mut items = items.into_boxed_slice();
@@ -349,16 +498,45 @@ unsafe extern "C" fn get_available_schema_list(
     settings: *mut XimeSwitcherSettings,
     list: *mut XimeSchemaList,
 ) -> c_int {
-    let switcher = unsafe { settings.as_ref() };
-    unsafe { fill_schema_list(list, collect_schemas(false, switcher)) }
+    let Some(settings) = (unsafe { settings.as_mut() }) else {
+        return 0;
+    };
+    if settings.available.is_empty() {
+        return unsafe { fill_schema_list(list, Vec::new()) };
+    }
+    let mut pointers: Vec<*mut XimeSchemaInfo> = Vec::with_capacity(settings.available.len());
+    for info in &mut settings.available {
+        pointers.push(info as *mut XimeSchemaInfo);
+    }
+    let items = pointers.into_iter().map(schema_info_to_item).collect();
+    unsafe { fill_schema_list(list, items) }
 }
 
 unsafe extern "C" fn get_selected_schema_list(
     settings: *mut XimeSwitcherSettings,
     list: *mut XimeSchemaList,
 ) -> c_int {
-    let switcher = unsafe { settings.as_ref() };
-    unsafe { fill_schema_list(list, collect_schemas(true, switcher)) }
+    let Some(settings) = (unsafe { settings.as_mut() }) else {
+        return 0;
+    };
+    if settings.selection.is_empty() {
+        return unsafe { fill_schema_list(list, Vec::new()) };
+    }
+    settings.selected_strings = settings
+        .selection
+        .iter()
+        .map(|id| CString::new(id.as_str()).unwrap_or_default())
+        .collect();
+    let items = settings
+        .selected_strings
+        .iter()
+        .map(|id| XimeSchemaListItem {
+            schema_id: id.as_ptr() as *mut c_char,
+            name: std::ptr::null_mut(),
+            reserved: std::ptr::null_mut(),
+        })
+        .collect();
+    unsafe { fill_schema_list(list, items) }
 }
 
 unsafe extern "C" fn schema_list_destroy(list: *mut XimeSchemaList) {
@@ -367,39 +545,45 @@ unsafe extern "C" fn schema_list_destroy(list: *mut XimeSchemaList) {
     }
     let list = unsafe { &mut *list };
     if !list.list.is_null() {
-        let items = unsafe { Vec::from_raw_parts(list.list, list.size, list.size) };
-        for item in items {
-            if !item.reserved.is_null() {
-                drop(unsafe { Box::from_raw(item.reserved as *mut XimeSchemaInfo) });
-            }
-        }
+        // `reserved`/字符串指针归 settings 所有（参考实现同样只释放数组）。
+        let _ = unsafe { Vec::from_raw_parts(list.list, list.size, list.size) };
     }
     list.list = std::ptr::null_mut();
     list.size = 0;
 }
 
+unsafe fn schema_field(
+    info: *mut XimeSchemaInfo,
+    field: fn(&XimeSchemaInfo) -> &CString,
+) -> *const c_char {
+    unsafe { info.as_ref() }
+        .map(field)
+        .filter(|value| !value.as_bytes().is_empty())
+        .map_or(std::ptr::null(), |value| value.as_ptr())
+}
+
 unsafe extern "C" fn get_schema_id(info: *mut XimeSchemaInfo) -> *const c_char {
-    unsafe { info.as_ref() }.map_or(std::ptr::null(), |info| info.id.as_ptr())
+    unsafe { schema_field(info, |info| &info.id) }
 }
 
 unsafe extern "C" fn get_schema_name(info: *mut XimeSchemaInfo) -> *const c_char {
-    unsafe { info.as_ref() }.map_or(std::ptr::null(), |info| info.name.as_ptr())
+    unsafe { schema_field(info, |info| &info.name) }
 }
 
 unsafe extern "C" fn get_schema_version(info: *mut XimeSchemaInfo) -> *const c_char {
-    unsafe { info.as_ref() }.map_or(std::ptr::null(), |info| info.version.as_ptr())
+    unsafe { schema_field(info, |info| &info.version) }
 }
 
 unsafe extern "C" fn get_schema_author(info: *mut XimeSchemaInfo) -> *const c_char {
-    unsafe { info.as_ref() }.map_or(std::ptr::null(), |info| info.author.as_ptr())
+    unsafe { schema_field(info, |info| &info.author) }
 }
 
 unsafe extern "C" fn get_schema_description(info: *mut XimeSchemaInfo) -> *const c_char {
-    unsafe { info.as_ref() }.map_or(std::ptr::null(), |info| info.description.as_ptr())
+    unsafe { schema_field(info, |info| &info.description) }
 }
 
 unsafe extern "C" fn get_schema_file_path(info: *mut XimeSchemaInfo) -> *const c_char {
-    unsafe { info.as_ref() }.map_or(std::ptr::null(), |info| info.path.as_ptr())
+    unsafe { schema_field(info, |info| &info.path) }
 }
 
 unsafe extern "C" fn select_schemas(
@@ -414,68 +598,53 @@ unsafe extern "C" fn select_schemas(
         return 0;
     }
     let mut list = ConfigList::new();
+    let mut selection = Vec::new();
     for index in 0..count as usize {
         let pointer = unsafe { *schema_ids.add(index) };
         let Some(schema) = (unsafe { text(pointer) }) else {
             continue;
         };
-        let mut map = config::ConfigMap::new();
-        map.insert("schema".to_string(), ConfigItem::Value(schema.into()));
+        let mut map = ConfigMap::new();
+        map.insert(
+            "schema",
+            ConfigItem::Value(ConfigValue::String(schema.clone())),
+        );
         list.push(ConfigItem::Map(map));
+        selection.push(schema);
     }
-    settings
-        .config
-        .set_item("schema_list", ConfigItem::List(list));
-    settings.config.save_to_file(&settings.path).is_ok() as c_int
+    settings.selection = selection;
+    customize_patch(&mut settings.custom, "schema_list", ConfigItem::List(list)) as c_int
 }
 
 unsafe extern "C" fn get_hotkeys(settings: *mut XimeSwitcherSettings) -> *const c_char {
     let Some(settings) = (unsafe { settings.as_ref() }) else {
         return std::ptr::null();
     };
-    thread_local! {
-        static HOTKEYS: std::cell::RefCell<CString> = std::cell::RefCell::new(CString::new("F4").expect("cstring"));
+    if settings.hotkeys.is_empty() {
+        return std::ptr::null();
     }
-    let value = settings
-        .config
-        .get_list("switcher/hotkeys")
-        .map(|list| {
-            list.iter()
-                .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .unwrap_or_else(|| "F4".to_string());
+    thread_local! {
+        static HOTKEYS: std::cell::RefCell<CString> = std::cell::RefCell::new(CString::default());
+    }
     HOTKEYS.with(|hotkeys| {
-        *hotkeys.borrow_mut() = CString::new(value).unwrap_or_default();
+        *hotkeys.borrow_mut() = CString::new(settings.hotkeys.as_str()).unwrap_or_default();
         hotkeys.borrow().as_ptr()
     })
 }
 
 unsafe extern "C" fn set_hotkeys(
-    settings: *mut XimeSwitcherSettings,
-    hotkeys: *const c_char,
+    _settings: *mut XimeSwitcherSettings,
+    _hotkeys: *const c_char,
 ) -> c_int {
-    let (Some(settings), Some(hotkeys)) = (unsafe { settings.as_mut() }, unsafe { text(hotkeys) })
-    else {
-        return 0;
-    };
-    let list: Vec<String> = hotkeys.split_whitespace().map(str::to_string).collect();
-    let mut items = ConfigList::new();
-    for key in list {
-        items.push(ConfigItem::Value(key.into()));
-    }
-    let ok = settings
-        .config
-        .set_item("switcher/hotkeys", ConfigItem::List(items));
-    (ok && settings.config.save_to_file(&settings.path).is_ok()) as c_int
+    // 上游 SetHotkeys 未实现（TODO: validation required），按参考恒返回 false。
+    0
 }
 
 unsafe extern "C" fn user_dict_iterator_init(iter: *mut XimeUserDictIterator) -> c_int {
     if iter.is_null() {
         return 0;
     }
-    let Some(dir) = config_dir() else {
+    let Some(dir) = user_dir() else {
         return 0;
     };
     let mut names = Vec::new();
@@ -488,6 +657,14 @@ unsafe extern "C" fn user_dict_iterator_init(iter: *mut XimeUserDictIterator) ->
                 names.push(CString::new(name).unwrap_or_default());
             }
         }
+    }
+    names.sort();
+    if names.is_empty() {
+        unsafe {
+            (*iter).names = std::ptr::null_mut();
+            (*iter).index = 0;
+        }
+        return 0;
     }
     let names = Box::into_raw(Box::new(names));
     unsafe {
@@ -506,6 +683,7 @@ unsafe extern "C" fn user_dict_iterator_destroy(iter: *mut XimeUserDictIterator)
         drop(unsafe { Box::from_raw(names) });
         unsafe { (*iter).names = std::ptr::null_mut() };
     }
+    unsafe { (*iter).index = 0 };
 }
 
 unsafe extern "C" fn next_user_dict(iter: *mut XimeUserDictIterator) -> *const c_char {
@@ -524,37 +702,73 @@ unsafe extern "C" fn next_user_dict(iter: *mut XimeUserDictIterator) -> *const c
 }
 
 fn export_user_dict(name: &str, path: &str) -> c_int {
-    let Some(dir) = config_dir() else {
+    let Some(dir) = user_dir() else {
         return -1;
     };
-    with_api(|api| {
-        api.set_data_dir(&dir);
-        api.export_user_dict(name, path)
-            .map_or(-1, |count| count as c_int)
-    })
+    let db_path = dir.join(format!("{name}.userdb"));
+    if !db_path.exists() {
+        return -1;
+    }
+    let user_id = with_api(|api| api.deployer_user_id().to_string());
+    let mut db = dict::user_db::LevelDbUserDb::new(&db_path)
+        .with_name(name)
+        .with_user_id(user_id);
+    if !db.open_read_only() {
+        return -1;
+    }
+    if db.meta_fetch("/db_type").as_deref() != Some("userdb") {
+        db.close();
+        return -1;
+    }
+    let mut user_dict = dict::user_dictionary::UserDictionary::new();
+    user_dict.load_from_leveldb(&mut db);
+    db.close();
+    let text = user_dict.export_tsv(name);
+    let count = text
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .count() as c_int;
+    if std::fs::write(path, text).is_ok() {
+        count
+    } else {
+        -1
+    }
 }
 
 unsafe extern "C" fn backup_user_dict(dict_name: *const c_char) -> c_int {
-    let (Some(name), Some(dir)) = (unsafe { text(dict_name) }, config_dir()) else {
+    let Some(name) = (unsafe { text(dict_name) }) else {
         return 0;
     };
-    let backup = dir.join("sync").join("user_dict");
-    if std::fs::create_dir_all(&backup).is_err() {
-        return 0;
-    }
-    let path = backup.join(format!("{name}.userdb.txt"));
-    let mut db =
-        dict::user_db::LevelDbUserDb::new(dir.join(format!("{name}.userdb"))).with_name(&name);
-    if !db.open_read_only() {
-        return 0;
-    }
-    let ok = db.uniform_backup(&path);
-    db.close();
-    ok as c_int
+    with_api(|api| {
+        let Some(dir) = api.user_data_path().map(Path::to_path_buf) else {
+            return 0;
+        };
+        let backup_dir = api.user_data_sync_path();
+        if std::fs::create_dir_all(&backup_dir).is_err() {
+            return 0;
+        }
+        let snapshot = backup_dir.join(format!("{name}.userdb.txt"));
+        let db_path = dir.join(format!("{name}.userdb"));
+        let user_id = api.deployer_user_id().to_string();
+        let mut db = dict::user_db::LevelDbUserDb::new(&db_path)
+            .with_name(&name)
+            .with_user_id(user_id.clone());
+        if !db.open_read_only() {
+            return 0;
+        }
+        if db.meta_fetch("/user_id").as_deref() != Some(user_id.as_str())
+            && (!db.close() || !db.open() || !db.create_metadata())
+        {
+            return 0;
+        }
+        let ok = db.uniform_backup(&snapshot);
+        db.close();
+        ok as c_int
+    })
 }
 
 unsafe extern "C" fn restore_user_dict(snapshot_file: *const c_char) -> c_int {
-    let (Some(path), Some(dir)) = (unsafe { text(snapshot_file) }, config_dir()) else {
+    let Some(path) = (unsafe { text(snapshot_file) }) else {
         return 0;
     };
     let name = std::fs::read_to_string(&path)
@@ -566,7 +780,7 @@ unsafe extern "C" fn restore_user_dict(snapshot_file: *const c_char) -> c_int {
                 .cloned()
         })
         .or_else(|| {
-            std::path::Path::new(&path)
+            Path::new(&path)
                 .file_stem()
                 .and_then(|stem| stem.to_str())
                 .map(|stem| stem.trim_end_matches(".userdb").to_string())
@@ -577,9 +791,15 @@ unsafe extern "C" fn restore_user_dict(snapshot_file: *const c_char) -> c_int {
     }) else {
         return 0;
     };
+    let Some(dir) = user_dir() else {
+        return 0;
+    };
     with_api(|api| {
         api.set_data_dir(&dir);
-        api.restore_user_dict_file(&name, &path).is_ok() as c_int
+        api.reset_user_dict_cache();
+        let restored = api.restore_user_dict_file(&name, &path).is_ok();
+        api.reset_user_dict_cache();
+        restored as c_int
     })
 }
 
@@ -600,14 +820,24 @@ unsafe extern "C" fn import_user_dict_c(
     let (Some(name), Some(path), Some(dir)) = (
         unsafe { text(dict_name) },
         unsafe { text(text_file) },
-        config_dir(),
+        user_dir(),
     ) else {
         return -1;
     };
+    let db_path = dir.join(format!("{name}.userdb"));
     with_api(|api| {
         api.set_data_dir(&dir);
-        api.import_user_dict_file(&name, &path)
-            .map_or(-1, |count| count as c_int)
+        api.reset_user_dict_cache();
+        if db_path.is_dir() || db_path.is_file() {
+            let _ = api.load_user_dict_from_leveldb(&name, &db_path);
+        }
+        let count = match api.import_user_dict_file(&name, &path) {
+            Ok(count) => count,
+            Err(_) => return -1,
+        };
+        api.sync_user_dict_to_leveldb(&name, &db_path);
+        api.reset_user_dict_cache();
+        count as c_int
     })
 }
 
@@ -616,20 +846,17 @@ unsafe extern "C" fn customize_item(
     key: *const c_char,
     value: *mut XimeConfig,
 ) -> c_int {
-    let (Some(settings), Some(key), Some(value)) =
-        (unsafe { settings.as_mut() }, unsafe { text(key) }, unsafe {
-            value.as_ref()
-        })
-    else {
+    let (Some(settings), Some(key)) = (unsafe { settings.as_mut() }, unsafe { text(key) }) else {
         return 0;
     };
-    let Some(config) = clone_config(value.ptr) else {
-        return 0;
+    let item = if value.is_null() {
+        ConfigItem::Null
+    } else {
+        clone_config(unsafe { (*value).ptr })
+            .map(|config| config.root().clone())
+            .unwrap_or(ConfigItem::Null)
     };
-    let root = config.root().clone();
-    let ok = settings.config.set_item(&key, root);
-    settings.modified |= ok;
-    ok as c_int
+    customize_patch(settings, &key, item) as c_int
 }
 
 static mut API: XimeLeversApi = XimeLeversApi {

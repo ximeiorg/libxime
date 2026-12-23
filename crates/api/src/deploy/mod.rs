@@ -3,6 +3,7 @@
 //! `switch_schema` 篇幅最长（装配 translators/filters），单独放在 `schema.rs`。
 
 mod schema;
+mod tasks;
 
 use super::XimeApi;
 use crate::config_patch::patched_preset;

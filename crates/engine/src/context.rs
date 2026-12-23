@@ -505,6 +505,31 @@ impl Context {
         !self.input.is_empty() || !self.composition.is_empty()
     }
 
+    /// `Context::GetPreedit`：组合串、光标与选区的字节位置（soft_cursor 提示符）。
+    pub fn get_preedit(&self) -> crate::composition::Preedit {
+        let caret = if self.get_option("soft_cursor") {
+            "\u{2038}"
+        } else {
+            ""
+        };
+        self.composition
+            .get_preedit(&self.input, self.caret_pos, caret)
+    }
+
+    /// `Context::GetCommitText`：当前组合的提交预览（`dumb` 选项屏蔽）。
+    pub fn get_commit_text(&self) -> String {
+        if self.get_option("dumb") {
+            String::new()
+        } else {
+            self.composition.get_commit_text()
+        }
+    }
+
+    /// `Context::GetCandidatePreview`：当前输入按段拆成选中前/选中/选中后。
+    pub fn get_candidate_preview(&self) -> crate::composition::CandidatePreview {
+        self.composition.get_candidate_preview(&self.input)
+    }
+
     pub fn get_selected_candidate(&self) -> Option<crate::candidate::CandidatePtr> {
         self.composition
             .back()

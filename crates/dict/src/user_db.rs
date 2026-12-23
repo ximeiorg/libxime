@@ -740,16 +740,18 @@ impl LevelDbUserDb {
     }
 
     /// `Db::CreateMetadata` + `/db_type` + `/user_id`。
-    fn create_metadata(&mut self) {
+    pub fn create_metadata(&mut self) -> bool {
         let Some(name) = self.db_name.clone() else {
-            return;
+            return false;
         };
-        let _ = self.meta_update("/db_name", &name);
-        let _ = self.meta_update("/rime_version", crate::user_db::RIME_VERSION);
-        let _ = self.meta_update("/db_type", "userdb");
+        let mut ok = true;
+        ok &= self.meta_update("/db_name", &name);
+        ok &= self.meta_update("/rime_version", crate::user_db::RIME_VERSION);
+        ok &= self.meta_update("/db_type", "userdb");
         if let Some(user_id) = self.user_id.clone() {
-            let _ = self.meta_update("/user_id", &user_id);
+            ok &= self.meta_update("/user_id", &user_id);
         }
+        ok
     }
 
     /// `UserDbHelper::UniformBackup`：导出 plain userdb 快照。
