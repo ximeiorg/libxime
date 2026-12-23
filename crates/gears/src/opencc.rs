@@ -153,6 +153,27 @@ impl Opencc {
         (converted != text).then_some(converted)
     }
 
+    /// C++ `Opencc::RandomConvertText`：对每个最长前缀匹配独立随机取一形式；
+    /// 未发生转换返回 `None`（调用方回退原文本）。
+    pub fn random_convert_text(&self, text: &str) -> Option<String> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(1);
+        let seed = now ^ (text.len() as u64).wrapping_mul(2_654_435_761);
+        if self.chain.is_some() {
+            return self.random_convert_text_with_seed(text, seed);
+        }
+        // 非官方 MARISA 配置：对转换形式做选择；单形式退化为文本转换。
+        let mut forms = self.convert_word_inner(text)?;
+        if forms.is_empty() {
+            return None;
+        }
+        let index = (seed as usize) % forms.len();
+        let form = forms.swap_remove(index);
+        (form != text).then_some(form)
+    }
+
     fn convert_word_inner(&self, text: &str) -> Option<Vec<String>> {
         if let Some(chain) = &self.chain {
             return chain.convert_word(text);
@@ -187,23 +208,6 @@ impl crate::simplifier::Converter for Opencc {
     }
 
     fn random_convert(&mut self, text: &str) -> Option<String> {
-        if self.chain.is_some() {
-            let seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| duration.as_nanos() as u64)
-                .unwrap_or(1);
-            return self.random_convert_text_with_seed(text, seed);
-        }
-        // 非官方 MARISA 配置：对整串转换形式做选择；单形式退化为文本转换。
-        let forms = self.convert_word_inner(text)?;
-        if forms.len() == 1 {
-            return forms.into_iter().next();
-        }
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() as usize)
-            .unwrap_or(0)
-            ^ (text.len() * 2654435761);
-        forms.get(seed % forms.len()).cloned()
+        self.random_convert_text(text)
     }
 }

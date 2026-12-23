@@ -17,6 +17,17 @@ pub struct XimeApi {
     pub(super) data_dir: Option<std::path::PathBuf>,
     pub(super) correction_freq_path: Option<std::path::PathBuf>,
     pub(super) correction_channel_path: Option<std::path::PathBuf>,
+    /// 部署器身份（C++ `traits.distribution_*` → `Deployer`）。
+    pub(super) identity: DistributionIdentity,
+}
+
+/// 宿主/部署器身份，注入 lua `rime_api.get_distribution_*`/`get_user_id`。
+#[derive(Default, Clone)]
+pub struct DistributionIdentity {
+    pub distribution_name: String,
+    pub distribution_code_name: String,
+    pub distribution_version: String,
+    pub user_id: String,
 }
 
 impl XimeApi {
@@ -47,6 +58,8 @@ impl XimeApi {
             user_db_tabledb: false,
             lua_filters: Vec::new(),
             lua_runtimes: Vec::new(),
+            lua_notifier_ids: Vec::new(),
+            lua_update_suppressed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             correction: None,
             correction_taps: Vec::new(),
             predictor: None,
@@ -145,6 +158,7 @@ impl XimeApi {
             return false;
         };
         session.set_input(input);
+        session.drain_lua_writes();
         true
     }
 
@@ -171,7 +185,9 @@ impl XimeApi {
         let Some(session) = self.session(session_id) else {
             return false;
         };
-        session.engine.context_mut().highlight(index)
+        let changed = session.engine.context_mut().highlight(index);
+        session.drain_lua_writes();
+        changed
     }
 
     /// 返回开关当前状态的显示文案。
@@ -219,6 +235,7 @@ impl XimeApi {
             return false;
         };
         let accepted = session.process_key(keycode, modifier);
+        session.drain_lua_writes();
         // Switcher 选中方案：`SchemaSelection::Apply` → 门面执行完整切方案。
         if let Some(target) = session.pending_switch_schema.take() {
             self.switch_schema(session_id, &target);
@@ -328,18 +345,27 @@ impl XimeApi {
     }
 
     pub fn delete_candidate_on_page(&mut self, session_id: u64, index: usize) -> bool {
-        self.session(session_id)
-            .is_some_and(|session| session.delete_candidate_on_page(index))
+        self.session(session_id).is_some_and(|session| {
+            let removed = session.delete_candidate_on_page(index);
+            session.drain_lua_writes();
+            removed
+        })
     }
 
     pub fn delete_candidate(&mut self, session_id: u64, index: usize) -> bool {
-        self.session(session_id)
-            .is_some_and(|session| session.delete_candidate(index))
+        self.session(session_id).is_some_and(|session| {
+            let removed = session.delete_candidate(index);
+            session.drain_lua_writes();
+            removed
+        })
     }
 
     pub fn select_candidate_on_page(&mut self, session_id: u64, index: usize) -> bool {
-        self.session(session_id)
-            .is_some_and(|session| session.select_candidate_on_page(index))
+        self.session(session_id).is_some_and(|session| {
+            let selected = session.select_candidate_on_page(index);
+            session.drain_lua_writes();
+            selected
+        })
     }
 
     pub fn select_candidate(&mut self, session_id: u64, index: usize) -> bool {
@@ -356,8 +382,11 @@ impl XimeApi {
         if let Some(schema_id) = schema {
             return self.switch_schema(session_id, &schema_id);
         }
-        self.session(session_id)
-            .is_some_and(|session| session.select_candidate(index))
+        self.session(session_id).is_some_and(|session| {
+            let selected = session.select_candidate(index);
+            session.drain_lua_writes();
+            selected
+        })
     }
 
     pub fn page_down(&mut self, session_id: u64) -> bool {
@@ -395,6 +424,12 @@ impl XimeApi {
         }
     }
 
+    /// 设置部署器身份（对齐 C++ `rime_start` 的 traits → `Deployer`）。
+    /// 未设置时取 `Deployer` 构造默认（distribution_* 空、user_id 空）。
+    pub fn set_distribution_identity(&mut self, identity: DistributionIdentity) {
+        self.identity = identity;
+    }
+
     pub fn lookup(&mut self, session_id: u64, input: &str) -> Vec<String> {
         self.session(session_id)
             .map(|session| session.lookup(input))
@@ -411,18 +446,24 @@ impl XimeApi {
             return false;
         };
         session.commit_text_typed(text, commit_type);
+        session.drain_lua_writes();
         true
     }
 
     pub fn commit_text(&mut self, session_id: u64, text: &str) -> bool {
         self.session(session_id).is_some_and(|session| {
             session.commit_text(text);
+            session.drain_lua_writes();
             true
         })
     }
 
     pub fn commit(&mut self, session_id: u64) -> Option<String> {
-        self.session(session_id).and_then(Session::commit)
+        self.session(session_id).and_then(|session| {
+            let committed = session.commit();
+            session.drain_lua_writes();
+            committed
+        })
     }
 
     /// 当前输入串（不重建候选菜单）。

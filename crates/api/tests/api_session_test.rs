@@ -1746,8 +1746,9 @@ fn schema_lua_filter_rewrites_candidates() {
 local M = {}
 function M.func(input, env)
   for cand in input:iter() do
-    cand.text = cand.text .. "!"
-    yield(cand)
+    -- C++ `CandidateReg::set_text` 只对 SimpleCandidate 生效；Phrase 候选
+    -- 改文本需要包一层 ShadowCandidate。
+    yield(ShadowCandidate(cand, cand.type, cand.text .. "!", cand.comment))
   end
 end
 return M
@@ -1791,7 +1792,7 @@ fn schema_lua_translator_adds_candidates() {
         r#"
 local M = {}
 function M.func(input, segment, env)
-  yield({ type = "lua", text = "L" .. input, comment = "luatr", start = 0, _end = #input })
+  yield(Candidate("lua", 0, #input, "L" .. input, "luatr"))
 end
 return M
 "#,
@@ -1927,8 +1928,7 @@ local M = {}
 function M.func(input, env)
   local suffix = env.engine.schema.config:get_string("test/suffix") or "?"
   for cand in input:iter() do
-    cand.text = cand.text .. suffix
-    yield(cand)
+    yield(ShadowCandidate(cand, cand.type, cand.text .. suffix, cand.comment))
   end
 end
 return M
@@ -2814,7 +2814,10 @@ function M.func(input, env)
   local list = schema.config:get_list("speller/algebra")
   if list and list.size > 0 then
     yield(Candidate("schema", 0, #env.engine.context.input,
-      tostring(list.size) .. ":" .. list:get_value_at(0).value, ""))
+      tostring(list.size) .. ":" .. list:get_value_at(0).value
+      .. ":" .. schema.schema_id .. ":" .. schema.schema_name
+      .. ":" .. schema.page_size .. ":" .. schema.select_keys
+      .. ":" .. schema.config:get_string("schema/schema_id"), ""))
   end
   for cand in input:iter() do yield(cand) end
 end
@@ -2857,7 +2860,7 @@ return M
         api.get_context(id)
             .unwrap()
             .candidates
-            .contains(&"1:xlit/abc/ABC".to_string())
+            .contains(&"1:xlit/abc/ABC:other:other:5::other".to_string())
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -3849,7 +3852,8 @@ function M.func(input, env)
   local list = env.engine.schema.config:get_list("charset_filter")
   local item = list and list:get_at(0)
   local map = item and item:get_map()
-  local text = map and map:get_string("option") or "nil"
+  local value = map and map:get_value("option")
+  local text = value and value.value or "nil"
   yield(Candidate("list", 0, #env.engine.context.input, text, ""))
   for cand in input:iter() do yield(cand) end
 end
@@ -3951,10 +3955,12 @@ fn lua_userdb_query_iterates_values() {
         r#"
 local M = {}
 function M.func(input, env)
-  local db = UserDb("test")
+  local db = UserDb("test", "userdb")
+  db:open()
   db:update("k", "v")
   local found = ""
   for key, value in db:query("k"):iter() do found = key .. "=" .. value end
+  db:close()
   yield(Candidate("db", 0, #env.engine.context.input, found, ""))
   for cand in input:iter() do yield(cand) end
 end
@@ -4146,10 +4152,15 @@ fn lua_userdb_persists_to_user_data_dir() {
         r#"
 local M = {}
 function M.func(input, env)
-  local first = UserDb("persist_test")
+  local first = UserDb("persist_test", "userdb")
+  first:open()
   first:update("答案", "42")
-  local second = UserDb("persist_test")
-  yield(Candidate("db", 0, #env.engine.context.input, tostring(second:fetch("答案")), ""))
+  first:close()
+  local second = UserDb("persist_test", "userdb")
+  second:open()
+  local value = second:fetch("答案")
+  second:close()
+  yield(Candidate("db", 0, #env.engine.context.input, tostring(value), ""))
   for cand in input:iter() do yield(cand) end
 end
 return M
@@ -4198,10 +4209,12 @@ fn lua_userdb_persists_across_sessions() {
         r#"
 local M = {}
 function M.func(input, env)
-  local db = UserDb("shared_test")
+  local db = UserDb("shared_test", "userdb")
+  db:open()
   if env.engine.context.input == "save" then db:update("k", "persisted") end
   local value = db:fetch("k")
   if value == nil then value = "missing" end
+  db:close()
   yield(Candidate("db", 0, #env.engine.context.input, value, ""))
   for cand in input:iter() do yield(cand) end
 end
@@ -4254,12 +4267,18 @@ fn lua_opencc_and_regex_globals_work() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::create_dir_all(dir.join("lua")).unwrap();
+    common::link_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/oracle-fixtures/opencc"),
+        &dir.join("opencc"),
+    )
+    .unwrap();
     std::fs::write(
         dir.join("lua/tools_filter.lua"),
         r#"
 local M = {}
 function M.func(input, env)
-  local opencc = OpenCC("s2t.json")
+  local opencc = Opencc("s2t.json")
   local converted = opencc and opencc:convert("汉语") or "nil"
   local regex = Regex("[a-z]+")
   local found = regex and regex:find("abc123") or "nil"
@@ -4311,7 +4330,7 @@ fn lua_memory_iterators_and_userdict_fields() {
         r#"
 local M = {}
 function M.func(input, env)
-  local mem = Memory(env.engine, env.engine.schema, "test")
+  local mem = Memory(env.engine, env.engine.schema)
   local iterator = mem:dictiter_lookup("ni", false)
   local count = 0
   for _ in iterator:iter() do count = count + 1 end
@@ -6561,5 +6580,224 @@ fn navigator_before_delimiter_jumps_before_delimiter_and_recomposes() {
         ctx.candidate_preedits.first().map(String::as_str),
         Some("ni'hao")
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lua_config_writes_back_to_engine_schema() {
+    let dir =
+        std::env::temp_dir().join(format!("xime-lua-config-writeback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(dir.join("lua")).unwrap();
+    std::fs::write(
+        dir.join("lua/write_filter.lua"),
+        r#"
+local M = {}
+function M.func(input, env)
+  local config = env.engine.schema.config
+  local seen = config:get_string("test/written") or "none"
+  config:set_string("test/written", "yes")
+  config:set_int("test/counter", (config:get_int("test/counter") or 0) + 1)
+  yield(Candidate("probe", 0, #env.engine.context.input, seen, ""))
+  for cand in input:iter() do yield(cand) end
+end
+return M
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  filters:\n    - lua_filter@*write_filter\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dir.join("test.dict.yaml")],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "ni");
+    let config = api.session(id).unwrap().engine().schema().config().clone();
+    assert_eq!(config.get_string("test/written").as_deref(), Some("yes"));
+    assert_eq!(config.get_int("test/counter"), Some(1));
+    // 下一轮 Lua 看到上一轮的写入（同一个 schema.config 对象）。
+    let candidates = api.get_context(id).unwrap().candidates;
+    assert!(candidates.iter().any(|text| text == "none"));
+    api.set_input(id, "ni");
+    let candidates = api.get_context(id).unwrap().candidates;
+    assert!(candidates.iter().any(|text| text == "yes"));
+    let config = api.session(id).unwrap().engine().schema().config().clone();
+    assert_eq!(config.get_int("test/counter"), Some(2));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// W3.8：Lua 通知器直连真实 Engine Context，状态同步 + 选项/属性/菜单/选中项。
+#[test]
+fn lua_notifiers_sync_real_context_state_and_writes() {
+    let dir = std::env::temp_dir().join(format!("xime-lua-w38-notify-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(dir.join("lua")).unwrap();
+    std::fs::write(
+        dir.join("lua/state_filter.lua"),
+        r#"
+local function append(item)
+  __log = __log or {}
+  __log[#__log + 1] = item
+end
+local M = {}
+function M.init(env)
+  local ctx = env.engine.context
+  ctx.option_update_notifier:connect(function(c, name)
+    append("option:" .. tostring(name) .. "=" .. tostring(c:get_option(name))
+      .. "," .. tostring(c.options[name]))
+  end)
+  ctx.property_update_notifier:connect(function(c, name)
+    append("property:" .. tostring(name) .. "=" .. tostring(c:get_property(name)))
+  end)
+  ctx.update_notifier:connect(function(c)
+    local cand = c:get_selected_candidate()
+    append("update:" .. tostring(c.input) .. "|" .. tostring(c:has_menu())
+      .. "|" .. tostring(c.menu and c.menu:candidate_count() or -1)
+      .. "|" .. tostring(cand and cand.text or "nil"))
+    if c.input == "ni" and not c:get_option("from_notifier") then
+      c:set_option("from_notifier", true)
+    end
+  end)
+  ctx.select_notifier:connect(function(c)
+    local cand = c:get_selected_candidate()
+    append("select:" .. tostring(c.input) .. "|" .. tostring(cand and cand.text or "nil"))
+  end)
+  ctx.commit_notifier:connect(function(c)
+    append("commit:" .. tostring(c.input) .. "|" .. c:get_commit_text())
+  end)
+  ctx.delete_notifier:connect(function(c)
+    append("delete:" .. tostring(c.input))
+  end)
+end
+function M.func(input, env)
+  local ctx = env.engine.context
+  if ctx:get_option("probe") and not ctx:get_option("from_filter") then
+    ctx:set_option("from_filter", true)
+    ctx:set_property("filter_prop", "v" .. tostring(ctx:get_option("probe")))
+  end
+  if ctx.input == "ni" then
+    ctx:set_property("notify_log", table.concat(__log or {}, ";"))
+  end
+  for cand in input:iter() do
+    yield(cand)
+  end
+end
+return M
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  filters:\n    - lua_filter@*state_filter\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dir.join("test.dict.yaml")],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_option("probe", true);
+    assert!(api.get_option("probe"));
+    api.set_property(id, "api_prop", "hello");
+    assert!(api.get_property(id, "api_prop").as_deref() == Some("hello"));
+    api.set_input(id, "ni");
+    assert!(api.get_option("from_filter"));
+    assert!(api.get_option("from_notifier"));
+    assert_eq!(
+        api.get_property(id, "filter_prop").as_deref(),
+        Some("vtrue")
+    );
+    assert!(api.select_candidate(id, 0));
+    assert_eq!(api.get_context(id).unwrap().committed_text, "你");
+    // 再输入触发 filter 把上一轮记录写入属性，验证通知链与状态同步。
+    api.set_input(id, "ni");
+    let log = api.get_property(id, "notify_log").unwrap_or_default();
+    assert!(log.contains("option:probe=true,true"), "{log}");
+    assert!(log.contains("property:api_prop=hello"), "{log}");
+    assert!(log.contains("update:ni|true|1|你"), "{log}");
+    assert!(log.contains("commit:ni|你"), "{log}");
+    assert!(log.contains("select:ni|你"), "{log}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// W3.8：processor 内选项/属性写回真实 Context、super 位与上下文选项读取。
+#[test]
+fn lua_processor_context_writes_and_super_bit() {
+    let dir = std::env::temp_dir().join(format!("xime-lua-w38-proc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(dir.join("lua")).unwrap();
+    std::fs::write(
+        dir.join("lua/writer.lua"),
+        r#"
+local M = {}
+function M.func(key, env)
+  if key:super() and key.keycode == 49 then
+    local ctx = env.engine.context
+    local initial = ctx:get_option("probe")
+    ctx:set_option("from_lua", true)
+    ctx:set_property("lua_prop", "pv")
+    env.engine:commit_text(initial and "yes" or "no")
+    ctx:clear()
+    return 1
+  end
+  return 2
+end
+return M
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\nengine:\n  processors:\n    - lua_processor@*writer\n    - ascii_composer\n    - recognizer\n    - key_binder\n    - speller\n    - punctuator\n    - selector\n    - navigator\n    - express_editor\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    dict::dictionary::DictCompiler::compile(
+        &[&dir.join("test.dict.yaml")],
+        &dir.join("test.table.bin"),
+        &dir.join("test.prism.bin"),
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_option("probe", true);
+    let super_modifier = 1 << 26;
+    assert!(api.process_key(id, 49, super_modifier));
+    assert!(api.get_option("from_lua"));
+    assert_eq!(api.get_property(id, "lua_prop").as_deref(), Some("pv"));
+    assert_eq!(api.get_context(id).unwrap().committed_text, "yes");
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -1097,6 +1097,31 @@ impl Dictionary {
         limit: usize,
         dedup: bool,
     ) -> Vec<DictEntry> {
+        self.lookup_words_filtered_limited_counted(code, predictive, blacklist, limit, dedup)
+            .1
+    }
+
+    /// C++ `Dictionary::LookupWords` + `DictEntryIterator` 的完整查询流：
+    /// `limit` 是 `ExpandSearch` 上限（0 表示不限，不是结果条数截断），
+    /// 保留迭代器原始重复词条，返回 `(prism 命中键数, 词条)`。
+    pub fn lookup_words_iter(
+        &self,
+        code: &str,
+        predictive: bool,
+        limit: usize,
+    ) -> (usize, Vec<DictEntry>) {
+        let expand = if limit == 0 { usize::MAX } else { limit };
+        self.lookup_words_filtered_limited_counted(code, predictive, None, expand, false)
+    }
+
+    fn lookup_words_filtered_limited_counted(
+        &self,
+        code: &str,
+        predictive: bool,
+        blacklist: Option<&BTreeSet<String>>,
+        limit: usize,
+        dedup: bool,
+    ) -> (usize, Vec<DictEntry>) {
         let keys = if predictive {
             self.prism
                 .expand_search(code.as_bytes(), if limit == 0 { 1000 } else { limit })
@@ -1106,6 +1131,7 @@ impl Dictionary {
                 .map(|value| vec![(code.len(), value)])
                 .unwrap_or_default()
         };
+        let key_count = keys.len();
         // 每个音节匹配一个 chunk，按堆序供给。
         let mut chunks: Vec<LookupChunk> = Vec::new();
         for (matched_length, spelling_id) in keys {
@@ -1160,6 +1186,16 @@ impl Dictionary {
         }
         let mut result = Vec::new();
         let mut seen = BTreeSet::new();
+        // C++ `DictEntryIterator::Peek` 首次输出前不调用 `Sort`：首个 chunk
+        // 按 prism 展开序原样供给，其余 chunk 才按头元素择优。
+        if let Some(first) = chunks.first_mut() {
+            for entry in &first.entries {
+                if !dedup || seen.insert((entry.text.clone(), entry.code.clone())) {
+                    result.push(entry.clone());
+                }
+            }
+            first.cursor = first.entries.len();
+        }
         while let Some(index) = best_lookup_chunk(&chunks) {
             let chunk = &mut chunks[index];
             let entry = chunk.entries[chunk.cursor].clone();
@@ -1168,7 +1204,7 @@ impl Dictionary {
                 result.push(entry);
             }
         }
-        result
+        (key_count, result)
     }
 
     pub fn lookup(

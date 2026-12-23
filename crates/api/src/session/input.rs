@@ -54,6 +54,8 @@ impl Session {
                 correction.set_taps(self.correction_taps.clone());
             }
         }
+        self.lua_update_suppressed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.engine.set_input(input);
         self.syllable_spans = self.syllable_spans_for(input);
         self.engine
@@ -67,10 +69,10 @@ impl Session {
             segment.spans = seed_spans;
             segment.spans.add_span(start, end);
         }
-        let segments = self.segmentation();
         for runtime in &self.lua_runtimes {
             if let Ok(runtime) = runtime.lock() {
-                runtime.set_engine_segments(&segments);
+                // W3.3：带上段 status 与当前真实分段（对齐 C++ 活 ctx）。
+                runtime.set_engine_composition(self.engine.context().composition());
                 runtime.set_engine_spans(&self.syllable_spans);
                 // 引擎翻译期间建的 filter 协程同步的还是上一轮分段；
                 // 段标签更新后重新同步 ctx，filter 函数才能看到本轮段。
@@ -542,7 +544,11 @@ impl Session {
         }
         // 上下文更新后通知 Lua，
         // 让 `ctx.update_notifier` 监听者看到本轮最新组合与候选。
+        self.drain_lua_writes();
         self.run_lua_update();
+        self.drain_lua_writes();
+        self.lua_update_suppressed
+            .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// 丢弃处理器留下的挂起提交请求（候选选择走原生链路时）。
@@ -698,22 +704,25 @@ impl Session {
                 }
             }
         }
-        let previous_auto_select_candidate = if self
-            .engine
-            .schema()
-            .config()
-            .get_bool("speller/auto_select")
-            .unwrap_or(false)
-            && self.engine.context().has_menu()
-        {
-            let index = self.engine.context().highlighted_index();
-            self.engine
-                .context_mut()
-                .menu_mut()
-                .and_then(|menu| menu.get_candidate_at(index))
-        } else {
-            None
-        };
+        // C++ `AutoSelectPreviousMatch` 只在未设 `max_code_length` 且未设
+        // `auto_select_pattern` 时生效；最长码/正则模式下不回溯上屏前次候选。
+        let config = self.engine.schema().config();
+        let previous_match_enabled = config.get_bool("speller/auto_select").unwrap_or(false)
+            && config.get_int("speller/max_code_length").unwrap_or(0) <= 0
+            && config
+                .get_string("speller/auto_select_pattern")
+                .unwrap_or_default()
+                .is_empty();
+        let previous_auto_select_candidate =
+            if previous_match_enabled && self.engine.context().has_menu() {
+                let index = self.engine.context().highlighted_index();
+                self.engine
+                    .context_mut()
+                    .menu_mut()
+                    .and_then(|menu| menu.get_candidate_at(index))
+            } else {
+                None
+            };
         self.engine
             .context_mut()
             .set_page_start(self.page_no.saturating_mul(self.page_size));

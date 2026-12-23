@@ -1,0 +1,21 @@
+[package]
+name = "luna-core"
+version = "4.0.3"
+edition = "2024"
+description = "Pure-Rust Lua runtime (vendored from crates.io luna-core 4.0.3, upstream: https://github.com/goliajp/luna, MIT OR Apache-2.0). Local patches for librime alignment live here; do not upgrade blindly."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "luna_core"
+path = "src/lib.rs"
+
+[features]
+default = []
+gc-verify = []
+send = []
+
+# Vendored upstream source: keep upstream formatting untouched (re-vendoring
+# diffs stay clean), so clippy style lints are relaxed for this crate only.
+# Our own `[xime]` patches are still covered by tests.
+[lints.clippy]
+all = "allow"

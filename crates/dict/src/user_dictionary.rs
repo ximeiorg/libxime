@@ -136,6 +136,15 @@ impl UserDictionary {
         self.tick.store(tick, Ordering::SeqCst);
     }
 
+    pub fn loaded(&self) -> bool {
+        self.loaded.load(Ordering::SeqCst)
+    }
+
+    /// 是否有尚未落盘的改动（供 Lua 更新后的落盘调度判断）。
+    pub fn has_dirty(&self) -> bool {
+        !self.dirty.lock().expect("user dictionary dirty").is_empty()
+    }
+
     /// 加载用户词典；同一底层 store 只全量扫描一次。
     pub fn load(&mut self) -> bool {
         if !self.loaded.swap(true, Ordering::SeqCst) {
@@ -472,6 +481,79 @@ impl UserDictionary {
                 .partial_cmp(&a.weight)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
+        result
+    }
+
+    /// 对齐 C++ `UserDictionary::LookupWords`（`lua Memory:user_lookup` /
+    /// `UserDictionary:lookup_words` 的数据源）：按 DB 键前缀扫描，`is_exact_match`
+    /// 看 `key[len] == ' '`，非预测遇非精确即停；`limit` 仅限制非精确条目数
+    /// （0 不限）；精确前缀段按权重降序稳定排序；`custom_code` 保留键里的尾空格。
+    pub fn lookup_words_cpp(&self, input: &str, predictive: bool, limit: usize) -> Vec<DictEntry> {
+        let present_tick = self.tick() + 1;
+        let len = input.len();
+        let entries = self.entries.lock().expect("user dictionary");
+        let mut result = Vec::new();
+        let mut count = 0usize;
+        let mut exact_match_count = 0usize;
+        for (key, stored) in entries.range(input.to_string()..) {
+            if !key.starts_with(input) {
+                break;
+            }
+            let is_exact_match = len < key.len() && key.as_bytes()[len] == b' ';
+            if !is_exact_match && !predictive {
+                break;
+            }
+            let Some(separator) = key.find('\t') else {
+                continue;
+            };
+            let mut value = UserDbValue {
+                commits: stored.commits,
+                dee: stored.dee,
+                tick: stored.tick,
+            };
+            if value.commits < 0 {
+                continue;
+            }
+            if value.tick < present_tick {
+                value.dee = formula_d(0.0, present_tick as f64, value.dee, value.tick as f64);
+            }
+            if value.tick != 0 && value.dee <= DISCARD_THRESHOLD {
+                continue;
+            }
+            let u = value.commits as f64 / present_tick.max(1) as f64;
+            let weight = formula_p(0.0, u, present_tick as f64, value.dee)
+                .max(f64::EPSILON)
+                .ln()
+                + 1.0;
+            let full_code = &key[..separator];
+            let trimmed = full_code.trim_end();
+            let mut entry = DictEntry {
+                text: key[separator + 1..].to_string(),
+                commit_count: value.commits,
+                weight,
+                quality_len: len as f64,
+                custom_code: full_code.to_string(),
+                ..DictEntry::default()
+            };
+            if trimmed.len() > len {
+                entry.comment = format!("~{}", trimmed.get(len..).unwrap_or_default());
+                entry.remaining_code_length = trimmed.len() - len;
+            }
+            result.push(entry);
+            count += 1;
+            if is_exact_match {
+                exact_match_count += 1;
+            } else if limit != 0 && count >= limit {
+                break;
+            }
+        }
+        if exact_match_count > 0 {
+            result[..exact_match_count].sort_by(|a, b| {
+                b.weight
+                    .partial_cmp(&a.weight)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        }
         result
     }
 }

@@ -276,6 +276,254 @@ impl UserDb {
     }
 }
 
+/// `UserDbWrapper<TextDb>` + C++ `plain_userdb_format`（`.userdb.txt`）。
+///
+/// 文本格式（`tsv.cc` + `user_db.cc: userdb_entry_parser/formatter`）：
+/// - 首行 `# Rime user dictionary`；
+/// - 元数据行 `#@<key>\t<value>`；
+/// - 词条行 `code\tphrase\tvalue`（`key` 为 `code + "\t" + phrase`，读取时
+///   `code` 不以空格结尾会补一个空格；`value` 可空）。
+///
+/// 与引擎用的通用 `TextDb` 分开实现，保持既有 `UserDb` 测试的
+/// `key\tvalue` 简单文本约定不变。
+pub struct PlainUserDb {
+    path: PathBuf,
+    name: String,
+    loaded: bool,
+    read_only: bool,
+    modified: bool,
+    data: BTreeMap<String, String>,
+    metadata: BTreeMap<String, String>,
+}
+
+impl PlainUserDb {
+    pub const EXTENSION: &'static str = ".userdb.txt";
+    const DESCRIPTION: &'static str = "Rime user dictionary";
+
+    pub fn new(path: impl Into<PathBuf>, name: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            name: name.into(),
+            loaded: false,
+            read_only: false,
+            modified: false,
+            data: BTreeMap::new(),
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn exists(&self) -> bool {
+        self.path.exists()
+    }
+
+    pub fn remove(&mut self) -> bool {
+        if self.loaded {
+            return false;
+        }
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => true,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+
+    pub fn loaded(&self) -> bool {
+        self.loaded
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+
+    pub fn open(&mut self) -> bool {
+        if self.loaded {
+            return false;
+        }
+        self.read_only = false;
+        self.loaded = true;
+        if self.path.exists() {
+            self.loaded = self.load_from_file();
+        }
+        if self.loaded {
+            if self.meta_fetch("/db_name").is_none() && !self.create_metadata() {
+                eprintln!("Error creating metadata for userdb '{}'.", self.name);
+                self.close();
+            }
+        } else {
+            eprintln!("Error opening db '{}'.", self.name);
+        }
+        self.modified = false;
+        self.loaded
+    }
+
+    pub fn open_read_only(&mut self) -> bool {
+        if self.loaded {
+            return false;
+        }
+        self.loaded = true;
+        self.read_only = false;
+        self.loaded = self.path.exists() && self.load_from_file();
+        if self.loaded {
+            self.read_only = true;
+        } else {
+            eprintln!("Error opening db '{}' read-only.", self.name);
+        }
+        self.modified = false;
+        self.loaded
+    }
+
+    pub fn close(&mut self) -> bool {
+        if !self.loaded {
+            return false;
+        }
+        if self.modified && !self.save_to_file() {
+            return false;
+        }
+        self.loaded = false;
+        self.read_only = false;
+        self.data.clear();
+        self.metadata.clear();
+        self.modified = false;
+        true
+    }
+
+    pub fn update(&mut self, key: &str, value: &str) -> bool {
+        if !self.loaded || self.read_only {
+            return false;
+        }
+        self.data.insert(key.to_string(), value.to_string());
+        self.modified = true;
+        true
+    }
+
+    pub fn erase(&mut self, key: &str) -> bool {
+        if !self.loaded || self.read_only {
+            return false;
+        }
+        if self.data.remove(key).is_none() {
+            return false;
+        }
+        self.modified = true;
+        true
+    }
+
+    pub fn fetch(&self, key: &str) -> Option<String> {
+        if !self.loaded {
+            return None;
+        }
+        self.data.get(key).cloned()
+    }
+
+    pub fn query_all(&self) -> Vec<(String, String)> {
+        if !self.loaded {
+            return Vec::new();
+        }
+        self.data
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+
+    pub fn meta_fetch(&self, key: &str) -> Option<String> {
+        if !self.loaded {
+            return None;
+        }
+        self.metadata.get(key).cloned()
+    }
+
+    pub fn meta_update(&mut self, key: &str, value: &str) -> bool {
+        if !self.loaded || self.read_only {
+            return false;
+        }
+        self.metadata.insert(key.to_string(), value.to_string());
+        self.modified = true;
+        true
+    }
+
+    fn create_metadata(&mut self) -> bool {
+        let name = self.name.clone();
+        self.meta_update("/db_name", &name)
+            && self.meta_update("/rime_version", RIME_VERSION)
+            && self.meta_update("/db_type", "userdb")
+    }
+
+    fn load_from_file(&mut self) -> bool {
+        self.data.clear();
+        self.metadata.clear();
+        let Ok(bytes) = std::fs::read(&self.path) else {
+            return true;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let mut enable_comment = true;
+        for raw_line in text.split('\n') {
+            let line = raw_line.trim_end_matches(|c: char| c.is_ascii_whitespace());
+            if line.is_empty() {
+                continue;
+            }
+            if enable_comment && line.starts_with('#') {
+                if let Some(meta) = line.strip_prefix("#@") {
+                    let row: Vec<&str> = meta.split('\t').collect();
+                    if row.len() != 2 {
+                        eprintln!("invalid metadata in file: {}", self.path.display());
+                    } else {
+                        self.metadata.insert(row[0].to_string(), row[1].to_string());
+                    }
+                } else if line == "# no comment" {
+                    enable_comment = false;
+                }
+                continue;
+            }
+            let row: Vec<&str> = line.split('\t').collect();
+            if row.len() < 2 || row[0].is_empty() || row[1].is_empty() {
+                eprintln!("invalid entry in file: {}", self.path.display());
+                continue;
+            }
+            let mut code = row[0].to_string();
+            if !code.ends_with(' ') {
+                code.push(' ');
+            }
+            let key = format!("{code}\t{}", row[1]);
+            let value = row.get(2).copied().unwrap_or("").to_string();
+            self.data.insert(key, value);
+        }
+        true
+    }
+
+    fn save_to_file(&self) -> bool {
+        let mut out = String::new();
+        out.push_str("# ");
+        out.push_str(Self::DESCRIPTION);
+        out.push('\n');
+        for (key, value) in &self.metadata {
+            out.push_str("#@");
+            out.push_str(key);
+            out.push('\t');
+            out.push_str(value);
+            out.push('\n');
+        }
+        for (key, value) in &self.data {
+            let row: Vec<&str> = key.split('\t').collect();
+            if row.len() != 2 || row[0].is_empty() || row[1].is_empty() {
+                continue;
+            }
+            out.push_str(row[0]);
+            out.push('\t');
+            out.push_str(row[1]);
+            out.push('\t');
+            out.push_str(value);
+            out.push('\n');
+        }
+        std::fs::write(&self.path, out).is_ok()
+    }
+}
+
 /// LevelDB 后端。
 /// 与上游 `RIME_VERSION` 对齐，userdb 元数据写入该值。
 pub const RIME_VERSION: &str = "1.18.0";
@@ -332,7 +580,10 @@ impl LevelDbUserDb {
         match rusty_leveldb::DB::open(&self.path, options()) {
             Ok(db) => {
                 self.db = Some(db);
-                self.create_metadata();
+                // C++ `LevelDb::Open`：仅在缺少 `/db_name` 元数据时创建。
+                if self.meta_fetch("/db_name").is_none() {
+                    self.create_metadata();
+                }
                 true
             }
             Err(_) => {
@@ -342,11 +593,34 @@ impl LevelDbUserDb {
                     && let Ok(db) = rusty_leveldb::DB::open(&self.path, options())
                 {
                     self.db = Some(db);
-                    self.create_metadata();
+                    if self.meta_fetch("/db_name").is_none() {
+                        self.create_metadata();
+                    }
                     return true;
                 }
                 false
             }
+        }
+    }
+
+    /// C++ `LevelDb::OpenReadOnly`：`create_if_missing = false`，不写元数据。
+    ///
+    /// `rusty-leveldb` 4.0 没有只读选项，由调用方（Lua `UserDb` 封装）在
+    /// 只读状态拦截 Update/Erase，读路径与原实现一致。
+    pub fn open_read_only(&mut self) -> bool {
+        if self.db.is_some() {
+            return false;
+        }
+        let options = rusty_leveldb::Options {
+            create_if_missing: false,
+            ..rusty_leveldb::Options::default()
+        };
+        match rusty_leveldb::DB::open(&self.path, options) {
+            Ok(db) => {
+                self.db = Some(db);
+                true
+            }
+            Err(_) => false,
         }
     }
 

@@ -17,6 +17,7 @@ version = "0.1.0"
 dependencies = [
  "config",
  "engine",
+ "fancy-regex",
  "regex",
  "storage",
 ]
@@ -691,8 +692,6 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "luna-core"
 version = "4.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d74c6113979be2343d628c5dd113a54b0a26acc6e4d2446ade06939aed240c7"
 
 [[package]]
 name = "memchr"

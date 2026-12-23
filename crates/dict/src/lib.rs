@@ -10,7 +10,7 @@ pub mod user_dictionary;
 
 pub use dictionary::{DictCompiler, Dictionary};
 pub use entry_collector::{EntryCollector, PhraseEncoder, RawDictEntry, TablePhraseEncoder};
-pub use user_db::{LevelDbUserDb, TextDb, UserDb, UserDbValue};
+pub use user_db::{LevelDbUserDb, PlainUserDb, TextDb, UserDb, UserDbValue};
 pub use user_dictionary::{DictEntry, UserDictionary};
 
 pub mod translator;

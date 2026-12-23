@@ -580,6 +580,8 @@ impl Engine {
             }
         };
         self.commit_serial = self.commit_serial.wrapping_add(1);
+        self.context
+            .set_commit_notify_text(self.last_committed.clone());
         self.context.notify_commit();
         self.context.clear();
         self.composed_update_serial = self.context.update_serial();

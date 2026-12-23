@@ -154,17 +154,31 @@ pub struct ShadowCandidate {
     text: String,
     comment: String,
     inherit_comment: bool,
+    start: usize,
+    end: usize,
+    quality: f64,
 }
 
 impl ShadowCandidate {
     pub fn new(item: CandidatePtr, candidate_type: impl Into<String>) -> Self {
+        let (start, end, quality) = (item.start(), item.end(), item.quality());
         Self {
             candidate_type: candidate_type.into(),
             text: String::new(),
             comment: String::new(),
+            start,
+            end,
+            quality,
             item,
             inherit_comment: true,
         }
+    }
+
+    pub fn with_bounds(mut self, start: usize, end: usize, quality: f64) -> Self {
+        self.start = start;
+        self.end = end;
+        self.quality = quality;
+        self
     }
 
     pub fn with_text(mut self, text: impl Into<String>) -> Self {
@@ -186,14 +200,30 @@ impl ShadowCandidate {
         &self.item
     }
 
+    pub fn own_text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn own_comment(&self) -> &str {
+        &self.comment
+    }
+
+    pub fn inherits_comment(&self) -> bool {
+        self.inherit_comment
+    }
+
     /// 替换内层候选，保留外层类型/文本/注释/继承设置。
     pub fn with_item(&self, item: CandidatePtr) -> Self {
+        let (start, end, quality) = (item.start(), item.end(), item.quality());
         Self {
             item,
             candidate_type: self.candidate_type.clone(),
             text: self.text.clone(),
             comment: self.comment.clone(),
             inherit_comment: self.inherit_comment,
+            start,
+            end,
+            quality,
         }
     }
 }
@@ -204,15 +234,15 @@ impl Candidate for ShadowCandidate {
     }
 
     fn start(&self) -> usize {
-        self.item.start()
+        self.start
     }
 
     fn end(&self) -> usize {
-        self.item.end()
+        self.end
     }
 
     fn quality(&self) -> f64 {
-        self.item.quality()
+        self.quality
     }
 
     fn text(&self) -> &str {
@@ -251,15 +281,22 @@ pub struct UniquifiedCandidate {
     candidate_type: String,
     text: String,
     comment: String,
+    start: usize,
+    end: usize,
+    quality: f64,
 }
 
 impl UniquifiedCandidate {
     pub fn new(item: CandidatePtr, candidate_type: impl Into<String>) -> Self {
+        let (start, end, quality) = (item.start(), item.end(), item.quality());
         let mut result = Self {
             items: Vec::new(),
             candidate_type: candidate_type.into(),
             text: String::new(),
             comment: String::new(),
+            start,
+            end,
+            quality,
         };
         result.append(item);
         result
@@ -275,8 +312,22 @@ impl UniquifiedCandidate {
         self
     }
 
+    pub fn with_bounds(mut self, start: usize, end: usize, quality: f64) -> Self {
+        self.start = start;
+        self.end = end;
+        self.quality = quality;
+        self
+    }
+
     pub fn from_items(items: Vec<CandidatePtr>, candidate_type: impl Into<String>) -> Self {
+        let first = items.first();
         Self {
+            start: first.map_or(0, |item| item.start()),
+            end: first.map_or(0, |item| item.end()),
+            quality: items
+                .iter()
+                .map(|item| item.quality())
+                .fold(0.0_f64, f64::max),
             items,
             candidate_type: candidate_type.into(),
             text: String::new(),
@@ -285,11 +336,22 @@ impl UniquifiedCandidate {
     }
 
     pub fn append(&mut self, item: CandidatePtr) {
+        if self.quality < item.quality() {
+            self.quality = item.quality();
+        }
         self.items.push(item);
     }
 
     pub fn items(&self) -> &[CandidatePtr] {
         &self.items
+    }
+
+    pub fn own_text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn own_comment(&self) -> &str {
+        &self.comment
     }
 
     /// 替换指定位置的成员，保留其余成员与外层字段。
@@ -314,18 +376,15 @@ impl Candidate for UniquifiedCandidate {
     }
 
     fn start(&self) -> usize {
-        self.items.first().map_or(0, |item| item.start())
+        self.start
     }
 
     fn end(&self) -> usize {
-        self.items.first().map_or(0, |item| item.end())
+        self.end
     }
 
     fn quality(&self) -> f64 {
-        self.items
-            .iter()
-            .map(|item| item.quality())
-            .fold(0.0_f64, f64::max)
+        self.quality
     }
 
     fn text(&self) -> &str {
@@ -679,6 +738,7 @@ impl Candidate for PhraseCandidate {
 #[derive(Clone, Default)]
 pub struct SentenceCandidate {
     entry: PhraseEntry,
+    candidate_type: String,
     start: usize,
     end: usize,
     quality: f64,
@@ -691,6 +751,36 @@ pub struct SentenceCandidate {
 impl SentenceCandidate {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 从 wire/Lua 还原完整句候选。
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore(
+        candidate_type: impl Into<String>,
+        start: usize,
+        end: usize,
+        quality: f64,
+        entry: PhraseEntry,
+        components: Vec<PhraseEntry>,
+        word_lengths: Vec<usize>,
+        code_string: Option<String>,
+        spans: Spans,
+    ) -> Self {
+        let mut result = Self {
+            entry,
+            candidate_type: candidate_type.into(),
+            start,
+            end,
+            quality,
+            components,
+            word_lengths,
+            code_string,
+            syllabifier: None,
+        };
+        if !spans.vertices().is_empty() {
+            result.syllabifier = Some(Arc::new(StaticSpansSyllabifier::new(spans)));
+        }
+        result
     }
 
     /// 句尾追加另一个词条。
@@ -776,7 +866,11 @@ impl SentenceCandidate {
 
 impl Candidate for SentenceCandidate {
     fn candidate_type(&self) -> &str {
-        "sentence"
+        if self.candidate_type.is_empty() {
+            "sentence"
+        } else {
+            &self.candidate_type
+        }
     }
 
     fn start(&self) -> usize {

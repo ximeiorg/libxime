@@ -156,6 +156,9 @@ pub struct Context {
     /// `Navigator` 这类在构造时无法连接通知器的组件做 `OnSelect` 失效判断）。
     select_serial: u64,
     commit_notifier: SimpleNotifier,
+    /// commit 通知期间供 Lua 读取的本次提交文本（对应 C++ Context 持有组合时的
+    /// `GetCommitText()`；API 直接上屏路径在调用 notify_commit 前写入）。
+    commit_notify_text: Option<String>,
     delete_notifier: SimpleNotifier,
     abort_notifier: SimpleNotifier,
     option_notifier: NamedNotifier,
@@ -259,12 +262,21 @@ impl Context {
         self.commit_notifier.disconnect(id);
     }
 
+    pub fn set_commit_notify_text(&mut self, text: impl Into<String>) {
+        self.commit_notify_text = Some(text.into());
+    }
+
+    pub fn commit_notify_text(&self) -> Option<&str> {
+        self.commit_notify_text.as_deref()
+    }
+
     pub fn notify_commit(&mut self) {
         let notifier = std::mem::take(&mut self.commit_notifier);
         for (_, callback) in &notifier.callbacks {
             callback(self);
         }
         self.commit_notifier = notifier;
+        self.commit_notify_text = None;
     }
 
     pub fn connect_delete(&mut self, callback: impl Fn(&Context) + Send + 'static) -> u64 {
