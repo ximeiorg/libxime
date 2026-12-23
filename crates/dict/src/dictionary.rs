@@ -1186,6 +1186,16 @@ impl Dictionary {
         }
         let mut result = Vec::new();
         let mut seen = BTreeSet::new();
+        // C++ `DictEntryIterator::Peek` 首次输出前不调用 `Sort`：首个 chunk
+        // 按 prism 展开序原样供给，其余 chunk 才按头元素择优。
+        if let Some(first) = chunks.first_mut() {
+            for entry in &first.entries {
+                if !dedup || seen.insert((entry.text.clone(), entry.code.clone())) {
+                    result.push(entry.clone());
+                }
+            }
+            first.cursor = first.entries.len();
+        }
         while let Some(index) = best_lookup_chunk(&chunks) {
             let chunk = &mut chunks[index];
             let entry = chunk.entries[chunk.cursor].clone();

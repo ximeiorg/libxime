@@ -999,3 +999,10 @@
 - [x] **真实万象脚本回归**：plugin-lua 新增 `wanxiang_scripts_initialize_without_hidden_errors`、`auto_phrase_writes_user_dictionary_entry`（真实 auto_phrase 多段提交写入用户词典）；api 新增 `wanxiang_compat` 8 例：key_binder 自定义 match/send_sequence（含合成键）、charset_filter 配置规则、super_tips prompt+提交、shijian 日期本地时区、super_lookup 辅助码过滤/拒绝、super_sequence 手动排序持久化、auto_phrase、user_predict 学习/预测 panel（v18.4+ 包存在时运行，旧包显式跳过）。
 - [x] **验证**：`WANXIANG_LUA=/tmp/wx-pkg tools/wanxiang_acceptance.sh` 全绿；`WANXIANG_LUA=/tmp/wx-new/lua` 的 user_predict 学习/预测回归通过；synthetic golden **382 cases / 0 差异 / 0 登记 / 0 过期**；全 workspace 测试通过；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 通过。未提交 git。
 - 边界：万象包自身不含 `lua/data` 时代码文件加载由部署目录提供；`user_predict` v18.4+ 新增 helper 位于包内 `wanxiang.lua`，旧包测试跳过；Context 交互仍为影子表+队列回写，非 C++ userdata 指针级同步重入。
+
+### 本轮（CI 候选对齐测试修复，2026-12-23）
+
+- [x] **`AutoSelectPreviousMatch` 门控**：`crates/api/src/session/input.rs` 补 `max_code_length <= 0 && auto_select_pattern.is_empty()` 条件（对齐 C++ 早退），修复 `max_code_length: 4` 的五笔在未知 4 码（wubi98 抽样条目）上误上屏前缀候选并残留余串的问题（231 条假 commit/候选差异归零）。
+- [x] **`LookupWords` 首个 chunk 不排序**：`DictEntryIterator` 首次输出不经 `Sort`，`crates/dict/src/dictionary.rs` 先按 prism 展开序原样输出首桶再对剩余桶堆序择优；修复 `bgf`（隔墙/卫士）与 `dcn`（雄居/友情）2 条补全顺序差异；同步修正 `dictionary_compiler_test` 两个排序断言。
+- [x] **差异账本**：registry 清理已修好的 `a`/`e`/`nan`/`pyu` 4 条 candidate-set 登记（14→10）。对齐结果 **1000 条 / 980 一致 / 20 已知（candidate-set 10、order 10）/ 0 未登记 / 0 过期**。
+- [x] **验证**：`cargo test --workspace` 全过、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通过。未提交 git。

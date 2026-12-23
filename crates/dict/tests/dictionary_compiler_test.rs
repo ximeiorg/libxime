@@ -35,15 +35,16 @@ fn predictive_lookup() {
     let (dictionary, table, prism) = compile("dict-predictive");
     let entries = dictionary.lookup_words("z", true);
     assert!(!entries.is_empty());
-    // 头部比较：剩余码短者在前，同长度按 chunk 头权重降序，桶内候选交错
-    // 供给（每次取剩余候选头权重最高者）。
-    // 两字母音节桶头权重：ze(28270) > zu(22421) > zi(19769) > za(12160)。
+    // 头部比较：首个 chunk 按 prism 展开序原样输出；其余 chunk 按剩余码
+    // 长度升序、chunk 头权重降序供给，同一音节桶内权重降序。
+    // 两字母音节桶头权重：ze(28270) > zu(22421) > zi(19769) > za(12160)；
+    // 首个 prism 桶是 za，其余按头权重排列。
     assert!(entries.iter().any(|entry| entry.text == "咋"));
     let codes: Vec<Vec<String>> = entries
         .iter()
         .map(|entry| dictionary.decode(&entry.code))
         .collect();
-    assert_eq!(codes[0], vec!["ze"], "首条应为两字母桶里权重最高的 ze");
+    assert_eq!(codes[0], vec!["za"], "首条来自 prism 展开序首个桶");
     let mut bucket_order: Vec<String> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         if entry.remaining_code_length != 1 {
@@ -56,8 +57,8 @@ fn predictive_lookup() {
     }
     assert_eq!(
         bucket_order,
-        vec!["ze", "zu", "zi", "za"],
-        "两字母桶按头权重降序出场"
+        vec!["za", "ze", "zu", "zi"],
+        "剩余桶按头权重降序出场"
     );
     let _ = std::fs::remove_file(table);
     let _ = std::fs::remove_file(prism);
@@ -103,8 +104,8 @@ fn compiled(name: &str) -> Dictionary {
 
 #[test]
 fn predictive_lookup_follows_prism_order() {
-    // 供给堆序：先按剩余码长度升序，同层按 chunk 头权重降序（平手按 prism
-    // 插入序），同一音节桶内权重降序。
+    // 首桶按 prism 展开序原样输出，不参与堆序；其余桶按剩余码长度升序、
+    // 同层按 chunk 头权重降序（平手按 prism 插入序），同一音节桶内权重降序。
     for (name, code) in [("dict-order-z", "z"), ("dict-order-empty", "")] {
         let dictionary = compiled(name);
         let entries = dictionary.lookup_words(code, true);
@@ -117,6 +118,19 @@ fn predictive_lookup_follows_prism_order() {
             .iter()
             .map(|entry| dictionary.decode(&entry.code).join(" "))
             .collect();
+        let first_code = decoded[0].as_str();
+        let first_len = decoded
+            .iter()
+            .take_while(|code| code.as_str() == first_code)
+            .count();
+        for window in entries[..first_len].windows(2) {
+            assert!(
+                window[0].weight >= window[1].weight,
+                "{name}: 首桶 {first_code} 内权重降序"
+            );
+        }
+        let entries = &entries[first_len..];
+        let decoded = &decoded[first_len..];
         // 1) 剩余码长度单调不减（先短码桶，再长码桶）。
         for window in entries.windows(2) {
             assert!(

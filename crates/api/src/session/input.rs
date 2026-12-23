@@ -704,22 +704,25 @@ impl Session {
                 }
             }
         }
-        let previous_auto_select_candidate = if self
-            .engine
-            .schema()
-            .config()
-            .get_bool("speller/auto_select")
-            .unwrap_or(false)
-            && self.engine.context().has_menu()
-        {
-            let index = self.engine.context().highlighted_index();
-            self.engine
-                .context_mut()
-                .menu_mut()
-                .and_then(|menu| menu.get_candidate_at(index))
-        } else {
-            None
-        };
+        // C++ `AutoSelectPreviousMatch` 只在未设 `max_code_length` 且未设
+        // `auto_select_pattern` 时生效；最长码/正则模式下不回溯上屏前次候选。
+        let config = self.engine.schema().config();
+        let previous_match_enabled = config.get_bool("speller/auto_select").unwrap_or(false)
+            && config.get_int("speller/max_code_length").unwrap_or(0) <= 0
+            && config
+                .get_string("speller/auto_select_pattern")
+                .unwrap_or_default()
+                .is_empty();
+        let previous_auto_select_candidate =
+            if previous_match_enabled && self.engine.context().has_menu() {
+                let index = self.engine.context().highlighted_index();
+                self.engine
+                    .context_mut()
+                    .menu_mut()
+                    .and_then(|menu| menu.get_candidate_at(index))
+            } else {
+                None
+            };
         self.engine
             .context_mut()
             .set_page_start(self.page_no.saturating_mul(self.page_size));
