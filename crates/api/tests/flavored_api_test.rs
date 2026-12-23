@@ -49,10 +49,15 @@ fn run_task_cleanup_trash() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("trash")).unwrap();
     std::fs::write(dir.join("trash/old.txt"), "x").unwrap();
+    std::fs::write(dir.join("old.bin"), "garbage").unwrap();
+    std::fs::write(dir.join("keep.txt"), "valid").unwrap();
     let mut api = XimeApi::new();
     api.set_data_dir(&dir);
     assert!(api.run_task("cleanup_trash"));
-    assert!(!dir.join("trash").exists());
+    assert!(dir.join("trash/old.txt").is_file());
+    assert!(dir.join("trash/old.bin").is_file());
+    assert!(!dir.join("old.bin").exists());
+    assert!(dir.join("keep.txt").is_file());
     assert!(!api.run_task("unknown_task"));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -87,9 +92,25 @@ fn config_update_signature_writes_metadata() {
     let value = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }
         .to_str()
         .unwrap();
-    assert_eq!(value, "xime");
+    assert_eq!(value, "signature");
+    let mut version_buffer = [0i8; 64];
+    assert_eq!(
+        unsafe {
+            get(
+                &mut config,
+                c"signature/rime_version".as_ptr(),
+                version_buffer.as_mut_ptr(),
+                64,
+            )
+        },
+        1
+    );
+    let version = unsafe { std::ffi::CStr::from_ptr(version_buffer.as_ptr()) }
+        .to_str()
+        .unwrap();
+    assert_eq!(version, "1.18.0");
     let close = table.config_close.expect("config_close");
-    unsafe { close(&mut config) };
+    assert_eq!(unsafe { close(&mut config) }, 1);
 }
 
 #[test]

@@ -124,61 +124,6 @@ impl XimeApi {
         }
     }
 
-    /// 的最小任务集。
-    pub fn run_task(&mut self, name: &str) -> bool {
-        let Some(dir) = self.data_dir.clone() else {
-            return false;
-        };
-        match name {
-            "prebuild" | "prebuild_all_schemas" => self.deploy(&dir).is_ok(),
-            "user_dict_sync" => true,
-            "user_dict_recovery" | "user_dict_upgrade" => {
-                self.recover_user_dicts(&dir);
-                true
-            }
-            "cleanup_trash" => {
-                let trash = dir.join("trash");
-                !trash.exists() || std::fs::remove_dir_all(trash).is_ok()
-            }
-            "clean_old_logs" => {
-                let log_dir = dir.join("log");
-                if !log_dir.exists() {
-                    return true;
-                }
-                let Ok(entries) = std::fs::read_dir(log_dir) else {
-                    return false;
-                };
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|ext| ext.to_str()) == Some("log") {
-                        let _ = std::fs::remove_file(path);
-                    }
-                }
-                true
-            }
-            "backup_config_files" => {
-                let backup = dir.join("backup_config");
-                if std::fs::create_dir_all(&backup).is_err() {
-                    return false;
-                }
-                let Ok(entries) = std::fs::read_dir(&dir) else {
-                    return false;
-                };
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|ext| ext.to_str()) == Some("yaml") {
-                        let Some(file_name) = path.file_name() else {
-                            continue;
-                        };
-                        let _ = std::fs::copy(&path, backup.join(file_name));
-                    }
-                }
-                true
-            }
-            other => levers::Deployer::new(&dir).run_task(other),
-        }
-    }
-
     pub fn read_user_dict_text(&mut self, name: &str) -> String {
         self.user_dict(name).export_text()
     }

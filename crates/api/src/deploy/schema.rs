@@ -63,6 +63,7 @@ impl XimeApi {
             list.sort();
             list
         });
+        let page_size_override = self.schema_page_sizes.get(schema_id).copied();
         self.session(session_id).is_some_and(|session| {
             session.disconnect_lua_notifiers();
             session.engine.context_mut().clear_unhandled_key_notifier();
@@ -87,7 +88,10 @@ impl XimeApi {
             if let Some(predictor) = &mut session.predictor {
                 predictor.clear();
             }
-            if let Some(config) = loaded {
+            if let Some(mut config) = loaded {
+                if let Some(size) = page_size_override.filter(|size| *size > 0) {
+                    config.set_int("menu/page_size", size as i64);
+                }
                 let filters = config.get_list("engine/filters");
                 session.t9_filter = filters.is_some_and(|list| {
                     list.iter().any(|item| {
@@ -241,15 +245,14 @@ impl XimeApi {
                     .config()
                     .get_map("ascii_composer/switch_key")
                     .is_some();
-                if let Some(size) = session
+                let size = session
                     .engine
                     .schema()
                     .config()
                     .get_int("menu/page_size")
                     .filter(|size| *size > 0)
-                {
-                    session.set_page_size(size as usize);
-                }
+                    .unwrap_or(5) as usize;
+                session.set_page_size(size);
                 if let Some(dir) = &data_dir {
                     if let Some(dictionary) = session
                         .engine

@@ -158,21 +158,55 @@ impl XimeApi {
             // `Engine::OnOptionUpdate`：选项必须写入 Context，条件组件、
             // Lua `ctx:get_option` 与 ascii_mode 依赖它；选项变化清掉未确认
             // 段后由引擎收尾重组。
-            session.engine.context_mut().set_option(name, value);
-            session.engine.sync_composition();
-            session.drain_lua_writes();
-            if name == "prediction" {
-                session.refresh_prediction();
-            }
+            session.set_session_option(name, value);
         }
     }
 
     pub fn get_option(&self, name: &str) -> bool {
         // 有活动 session 时反映其 Context；无 session 时回退到全局默认。
         if let Some(session) = self.sessions.values().next() {
-            return session.engine.context().get_option(name);
+            return session.active_context().get_option(name);
         }
         self.options.get(name).copied().unwrap_or(false)
+    }
+
+    /// 绑定指定会话的选项读写（C API 语义）。
+    pub fn set_session_option(&mut self, session_id: u64, name: &str, value: bool) -> bool {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return false;
+        };
+        session.last_active.set(std::time::Instant::now());
+        session.set_session_option(name, value);
+        true
+    }
+
+    pub fn session_option(&mut self, session_id: u64, name: &str) -> Option<bool> {
+        let session = self.sessions.get(&session_id)?;
+        Some(session.active_context().get_option(name))
+    }
+
+    /// 清理 5 分钟未活动的会话。
+    pub fn cleanup_stale_sessions(&mut self) -> usize {
+        let now = std::time::Instant::now();
+        let before = self.sessions.len();
+        let removed: Vec<u64> = self
+            .sessions
+            .iter()
+            .filter(|(_, session)| now.duration_since(session.last_active.get()).as_secs() > 5 * 60)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in removed {
+            self.destroy_session(id);
+        }
+        before - self.sessions.len()
+    }
+
+    /// 清理全部会话。
+    pub fn cleanup_all_sessions(&mut self) {
+        let ids: Vec<u64> = self.sessions.keys().copied().collect();
+        for id in ids {
+            self.destroy_session(id);
+        }
     }
 
     /// 属性写入指定会话的 `Context`，

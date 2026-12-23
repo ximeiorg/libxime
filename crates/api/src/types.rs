@@ -37,3 +37,16 @@ pub enum ConfigValue {
     String(String),
     Bool(bool),
 }
+
+/// 当前会话候选页快照（C ABI `RimeContext` 的数据源）。
+#[derive(Clone, Debug, Default)]
+pub struct XimeMenuSnapshot {
+    pub page_size: usize,
+    pub page_no: usize,
+    pub is_last_page: bool,
+    pub highlighted: usize,
+    pub has_menu: bool,
+    pub candidates: Vec<(String, String)>,
+    pub select_keys: Option<String>,
+    pub select_labels: Option<Vec<String>>,
+}

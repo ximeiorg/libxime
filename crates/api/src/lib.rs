@@ -22,6 +22,7 @@ mod config_patch;
 mod deploy;
 mod dict_admin;
 mod facade;
+pub(crate) mod maintenance;
 mod rerank;
 pub(crate) mod session;
 mod settings;
@@ -34,8 +35,10 @@ pub mod c_api_levers;
 pub mod c_api_table;
 
 pub use deploy::{COMPILE_FORMAT, COMPILE_FORMAT_FILE, compile_format_matches};
-pub use facade::DistributionIdentity;
 pub use facade::XimeApi;
+pub use facade::{DistributionIdentity, TraitsConfig};
 pub use rerank::rerank_contextual;
 pub use session::Session;
-pub use types::{CommitRecord, ConfigValue, HistoryTranslatorConfig, XimeContext, XimeStatus};
+pub use types::{
+    CommitRecord, ConfigValue, HistoryTranslatorConfig, XimeContext, XimeMenuSnapshot, XimeStatus,
+};

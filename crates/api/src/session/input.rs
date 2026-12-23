@@ -736,6 +736,7 @@ impl Session {
             // 后处理器（`ShapeProcessor`）直接 sink 全角文本：消费按键（不再发
             // unhandled_key），输出追加到本键 commit 末尾。
             self.pending_commit_suffix.push_str(&appended_commit);
+            self.append_commit_buffer(&appended_commit);
             // 若处理器留下待结算的整串提交（DirectCommit），C++ 先在处理器内
             // 提交并记提交历史、之后才记未处理键 `thru`，这里延到提交之后。
             if !self.engine.context().has_pending_commit_composition() {
@@ -748,6 +749,7 @@ impl Session {
             .take_pending_punctuator_digit_separator();
         let punctuator_key = self.engine.context_mut().take_pending_punctuator_key();
         if let Some(text) = self.engine.context_mut().take_pending_sink_text() {
+            self.append_commit_buffer(&text);
             self.last_committed = Some(text);
             self.last_commit_type = Some("raw".to_string());
             self.engine.context_mut().clear();
@@ -788,6 +790,7 @@ impl Session {
         if self.engine.context_mut().take_pending_script_commit() {
             let script =
                 engine::composition::script_text(self.engine.context().composition(), true);
+            self.append_commit_buffer(&script);
             self.last_committed = Some(script);
             self.last_commit_type = Some("raw".to_string());
             self.engine.context_mut().clear();
@@ -1012,6 +1015,7 @@ impl Session {
             // C++ 的 commit 缓冲在一次按键内累积：递归再提交时把文本追加到
             // 已提交文本之后（如 `ni` 提「你」+ `h` 提「哈」→「你哈」）。
             let display_text = self.format_commit_text(&selected_text);
+            self.append_commit_buffer(&display_text);
             match self.last_committed.as_mut() {
                 Some(committed) => committed.push_str(&display_text),
                 None => self.last_committed = Some(display_text),

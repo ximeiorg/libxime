@@ -15,6 +15,9 @@ pub struct Session {
     pub(super) schema_id: String,
     pub(super) schema_name: String,
     pub(super) last_committed: Option<String>,
+    /// 累积提交缓冲（参考 `Session::commit_text_`）：`get_commit` 读取后清空。
+    pub(super) commit_buffer: String,
+    pub(super) last_active: std::cell::Cell<std::time::Instant>,
     /// 后处理器直接 sink 的追加提交文本（C++ `ShapeProcessor` → `session.OnCommit`），
     /// 随 `get_commit` 读走并拼在 `last_committed` 之后。
     pub(super) pending_commit_suffix: String,
@@ -379,5 +382,222 @@ impl Session {
             schema_id: self.schema_id.clone(),
             schema_name: self.schema_name.clone(),
         }
+    }
+
+    /// 当前预编辑串、光标与选区的字节位置。
+    pub fn preedit_info(&self) -> engine::composition::Preedit {
+        self.active_context().get_preedit()
+    }
+
+    /// 当前组合的提交预览（`Context::GetCommitText`）。
+    pub fn commit_text_preview(&self) -> String {
+        self.active_context().get_commit_text()
+    }
+
+    /// 当前候选预览（选中前/选中/选中后）。
+    pub fn candidate_preview(&self) -> engine::composition::CandidatePreview {
+        self.active_context().get_candidate_preview()
+    }
+
+    pub fn has_menu(&self) -> bool {
+        if self.switcher.active {
+            return !self.switcher.context.composition().is_empty();
+        }
+        if let Some(segment) = self.engine.context().composition().back()
+            && let Some(cell) = segment.menu.as_ref()
+        {
+            return !cell.borrow().empty();
+        }
+        self.engine
+            .context()
+            .menu()
+            .is_some_and(|menu| !menu.empty())
+    }
+
+    /// 当前候选页快照（`RimeGetContext` 口径：读末段段菜单或 context 镜像）。
+    pub fn menu_snapshot(&mut self) -> XimeMenuSnapshot {
+        let mut snapshot = XimeMenuSnapshot::default();
+        if self.switcher.active {
+            let page_size = self.switcher.settings.page_size.max(1);
+            let selected = self
+                .switcher
+                .context
+                .composition()
+                .back()
+                .map(|segment| segment.selected_index)
+                .unwrap_or_else(|| self.switcher.context.highlighted_index());
+            let page_no = selected / page_size;
+            let page = self
+                .switcher
+                .context
+                .composition()
+                .back()
+                .and_then(|segment| segment.menu.as_ref())
+                .map(|cell| cell.borrow_mut().create_page(page_size, page_no))
+                .unwrap_or_else(|| {
+                    self.switcher
+                        .context
+                        .menu_mut()
+                        .and_then(|menu| menu.create_page(page_size, page_no))
+                });
+            snapshot.page_size = page_size;
+            snapshot.page_no = page_no;
+            snapshot.highlighted = selected % page_size;
+            snapshot.has_menu = self.has_menu();
+            if let Some(page) = page {
+                snapshot.is_last_page = page.is_last_page;
+                snapshot.candidates = page
+                    .candidates
+                    .iter()
+                    .map(|c| (c.text().to_string(), c.comment()))
+                    .collect();
+            } else {
+                snapshot.is_last_page = true;
+            }
+            return snapshot;
+        }
+        let page_size = self.page_size.max(1);
+        let segment_menu = self.engine.context().composition().back().map(|segment| {
+            (
+                segment.selected_index,
+                segment.menu.as_ref().map(|cell| !cell.borrow().empty()),
+            )
+        });
+        if let Some((selected, Some(true))) = segment_menu {
+            let page_no = selected / page_size;
+            let page = self
+                .engine
+                .context()
+                .composition()
+                .back()
+                .and_then(|segment| segment.menu.as_ref())
+                .and_then(|cell| cell.borrow_mut().create_page(page_size, page_no));
+            snapshot.page_size = page_size;
+            snapshot.page_no = page_no;
+            snapshot.highlighted = selected % page_size;
+            snapshot.has_menu = true;
+            if let Some(page) = page {
+                snapshot.is_last_page = page.is_last_page;
+                snapshot.candidates = page
+                    .candidates
+                    .iter()
+                    .map(|c| (c.text().to_string(), c.comment()))
+                    .collect();
+            } else {
+                snapshot.is_last_page = true;
+            }
+        } else if self.engine.context().menu().is_some() {
+            let page_no = self.page_no;
+            let selected = self.engine.context().highlighted_index();
+            let page = self
+                .engine
+                .context_mut()
+                .menu_mut()
+                .and_then(|menu| menu.create_page(page_size, page_no));
+            snapshot.page_size = page_size;
+            snapshot.page_no = page_no;
+            snapshot.highlighted = selected % page_size;
+            snapshot.has_menu = true;
+            if let Some(page) = page {
+                snapshot.is_last_page = page.is_last_page;
+                snapshot.candidates = page
+                    .candidates
+                    .iter()
+                    .map(|c| (c.text().to_string(), c.comment()))
+                    .collect();
+            } else {
+                snapshot.is_last_page = true;
+            }
+        } else {
+            snapshot.page_size = page_size;
+            snapshot.page_no = self.page_no;
+            snapshot.is_last_page = true;
+            snapshot.has_menu = false;
+        }
+        if snapshot.has_menu {
+            let config = self.engine.schema().config();
+            snapshot.select_keys = config
+                .get_string("menu/alternative_select_keys")
+                .filter(|keys| !keys.is_empty());
+            snapshot.select_labels =
+                config
+                    .get_list("menu/alternative_select_labels")
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|item| {
+                                item.as_value().map(config::ConfigValue::to_string_value)
+                            })
+                            .collect::<Vec<_>>()
+                    });
+        }
+        snapshot
+    }
+
+    /// 整条候选菜单（`RimeCandidateListIterator` 口径，跨页）。
+    pub fn all_menu_candidates(&mut self) -> Option<Vec<(String, String)>> {
+        if self.switcher.active {
+            let items: Vec<(String, String)> = {
+                let Some(cell) = self
+                    .switcher
+                    .context
+                    .composition()
+                    .back()
+                    .and_then(|segment| segment.menu.as_ref())
+                else {
+                    return self
+                        .switcher
+                        .context
+                        .menu_mut()?
+                        .all_candidates()
+                        .iter()
+                        .map(|c| (c.text().to_string(), c.comment()))
+                        .collect::<Vec<_>>()
+                        .into();
+                };
+                let mut menu = cell.borrow_mut();
+                menu.all_candidates()
+                    .iter()
+                    .map(|c| (c.text().to_string(), c.comment()))
+                    .collect()
+            };
+            if !items.is_empty() {
+                return Some(items);
+            }
+            let items: Vec<(String, String)> = self
+                .switcher
+                .context
+                .menu_mut()?
+                .all_candidates()
+                .iter()
+                .map(|c| (c.text().to_string(), c.comment()))
+                .collect();
+            return (!items.is_empty()).then_some(items);
+        }
+        if let Some(cell) = self
+            .engine
+            .context()
+            .composition()
+            .back()
+            .and_then(|segment| segment.menu.as_ref())
+        {
+            let mut menu = cell.borrow_mut();
+            let items: Vec<(String, String)> = menu
+                .all_candidates()
+                .iter()
+                .map(|c| (c.text().to_string(), c.comment()))
+                .collect();
+            if !items.is_empty() {
+                return Some(items);
+            }
+        }
+        let items: Vec<(String, String)> = self
+            .engine
+            .context_mut()
+            .menu_mut()?
+            .all_candidates()
+            .iter()
+            .map(|c| (c.text().to_string(), c.comment()))
+            .collect();
+        (!items.is_empty()).then_some(items)
     }
 }

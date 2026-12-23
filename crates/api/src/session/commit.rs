@@ -65,6 +65,27 @@ fn element_syllables(entry: &dict::user_dictionary::DictEntry) -> i32 {
 }
 
 impl Session {
+    /// 追加一次上屏到累积缓冲（`Session::OnCommit` 的 `commit_text_ += text`）。
+    pub(crate) fn append_commit_buffer(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.commit_buffer.push_str(text);
+        }
+    }
+
+    pub(crate) fn take_commit_buffer(&mut self) -> Option<String> {
+        let text = std::mem::take(&mut self.commit_buffer);
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// 单会话设置选项（写 Context、重组并通知）。
+    pub(crate) fn set_session_option(&mut self, name: &str, value: bool) {
+        self.active_context_mut().set_option(name, value);
+        self.engine.sync_composition();
+        self.drain_lua_writes();
+        if name == "prediction" {
+            self.refresh_prediction();
+        }
+    }
     /// C++ `Engine::FormatText`：`full_shape` 开启时上屏文本做全角形态转换
     /// （提交历史仍保留原始文本；转换幂等）。
     pub(super) fn format_commit_text(&self, text: &str) -> String {
@@ -644,6 +665,7 @@ impl Session {
             self.learn_queue.clear();
         }
         self.last_committed = Some(committed.clone());
+        self.append_commit_buffer(&committed);
         self.last_commit_type = Some(
             snapshot
                 .iter()
@@ -958,7 +980,9 @@ impl Session {
     ) {
         self.learn_selected_entry(text, candidate_code, candidate_type, components);
         self.run_lua_select();
-        self.last_committed = Some(self.format_commit_text(text));
+        let formatted = self.format_commit_text(text);
+        self.append_commit_buffer(&formatted);
+        self.last_committed = Some(formatted);
         self.last_commit_type = Some(candidate_type.to_string());
         self.commit_serial = self.commit_serial.wrapping_add(1);
         self.push_commit_history_sync(text, candidate_type, sync_context);
@@ -986,7 +1010,9 @@ impl Session {
         self.engine.set_input("");
         // 上屏即清空组合与候选，否则旧菜单会留到下一次输入里。
         self.engine.context_mut().clear_menu();
-        self.last_committed = Some(self.format_commit_text(text));
+        let formatted = self.format_commit_text(text);
+        self.append_commit_buffer(&formatted);
+        self.last_committed = Some(formatted);
         self.commit_serial = self.commit_serial.wrapping_add(1);
         self.last_commit_type = Some("raw".to_string());
         self.push_commit_history(text, "raw");
@@ -1001,7 +1027,9 @@ impl Session {
         self.engine.set_input("");
         // 上屏即清空组合与候选，否则旧菜单会留到下一次输入里。
         self.engine.context_mut().clear_menu();
-        self.last_committed = Some(self.format_commit_text(text));
+        let formatted = self.format_commit_text(text);
+        self.append_commit_buffer(&formatted);
+        self.last_committed = Some(formatted);
         self.commit_serial = self.commit_serial.wrapping_add(1);
         self.last_commit_type = Some(commit_type.to_string());
         self.push_commit_history(text, commit_type);
@@ -1024,7 +1052,9 @@ impl Session {
         self.engine.context_mut().notify_commit();
         self.engine.set_input("");
         self.engine.context_mut().clear_menu();
-        self.last_committed = Some(self.format_commit_text(&text));
+        let formatted = self.format_commit_text(&text);
+        self.append_commit_buffer(&formatted);
+        self.last_committed = Some(formatted);
         self.commit_serial = self.commit_serial.wrapping_add(1);
         self.last_commit_type = Some("raw".to_string());
         self.push_commit_history(&text, "raw");
