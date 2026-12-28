@@ -24,7 +24,9 @@ fn main() {
     // 自检：重开并验证搭配/rear 条目可命中（默认 penalty 配置）。
     let grammar = Octagram::new(
         GrammarConfig::default(),
-        Some(GramDb::open(&path).expect("reopen zh.gram")),
+        Some(std::sync::Arc::new(
+            GramDb::open(&path).expect("reopen zh.gram"),
+        )),
     );
     println!("wrote {}", path.display());
     println!("你好+世 = {}", grammar.query("你好", "世", false));

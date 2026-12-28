@@ -30,7 +30,7 @@
 | W3 Lua 兼容层 | ✅ 完成 | W3.0–W3.9 全部完成：luna-core 4.0.3 + libc 本地时区、KeyEvent/KeySequence/真实对象/Config arena/Dictionary/UserDb/TableDb/Reverse/OpenCC/Regex、候选 wire/真惰性调用协议/组件生命周期、通知器直连真实 Context + 双向写回、万象兼容清单与 Component/sample 桥接（D-128–D-140） |
 | W4 词典/算法/存储 | ✅ 完成 | W4.1–W4.9 完成：编译器 import_tables/权重%/preset/encoder 范围/reverse+DictSettings/原子 staging；ScriptEncoder+TableEncoder 短语与排除；真正 TryExtend 缓存；Darts 纠错+EditDistanceCorrector+Prism v4；Prism/Table 内存模型 no-leak/Arc 页；LookupAll/单优先队列；用户库 WriteBatch/dirty 确认/3 秒事务/encoded/只读禁用；LevelDB 元数据/user_id/plain uniform 备份恢复合并；C++ 产物交叉测试 |
 | W5 API/JNI/配置/部署 | ✅ 完成 | W5.1–W5.9 完成：会话隔离、提交队列、Context API/KeySequence、异步维护线程与部署任务、配置 ABI/签名、Levers patch/单选组/用户词库导出导入备份恢复、JNI 能力替换与 ABI 决策（D-143） |
-| W6 Octagram | ⚠️ 部分 | 编码策略已决策（保留上游行为）；BeamSearch 接入 Poet、生命周期、互读待补 |
+| W6 Octagram | ✅ 完成 | W6.1–W6.6 完成：参考编码复刻（含漏移位碰撞）、C++/Rust `.gram` 双向互读与编码向量对照、真实 gram Poet 评分、切方案清理/降级、mmap+弱引用共享、`build_grammar` CLI 与金文件 |
 | W7 T9 | ⚠️ 部分 | Buffer/右选/撤销/过滤/学习核心在；主处理器全状态、组件注册、schema 补丁、引擎级差分待补 |
 
 ## 本轮（W0 收尾）
@@ -1041,3 +1041,21 @@
 - [x] **W5.9 ABI 决策**：保留 `Xime*` 命名与镜像布局版本化 C API（不直接替换 `rime_get_api/rime_api.h`），由 C harness 与 API 回归保证符号语义/调用结果一致（D-143）。
 - [x] **验证**：`cargo test --workspace --offline --no-fail-fast` 全过（1277 passed / 0 failed / 32 ignored）；synthetic golden **382 cases / 0 差异 / 0 登记 / 0 过期**；`c api smoke ok`；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 通过。未提交 git。
 - 边界：JNI 宿主 JVM 冒烟因环境无 `javac` 未在本机执行；`Android cross build` 未在本机执行；C 函数表与上游同名但按项目约定使用 `Xime*` 命名，不提供二进制 drop-in `rime_*` 符号。
+
+
+### 本轮（W6.1–W6.5：Octagram 编码/二进制互操作/生命周期/资源共享，2026-12-28）
+
+- [x] **W6.1 编码策略落地**：`plugin-octagram::encoding::encode` 按 D-003 复刻参考 fork 实际行为（CJK 主区 `[0x4000,0xA000)` 两字节分支不变；第二循环漏 `u <<= 7`，假名/西里尔/Hangul/emoji/扩展区/标点重复输出同一 7 位组并产生参考同款碰撞）；oracle 新增 `probe-encode` / `probe-gram-lookup`（本机忽略目录 `tools/oracle`），Rust 与参考编码向量逐字节一致（`cpp_encoding_vectors_match_reference`）。
+- [x] **W6.2 二进制互操作**：新增 `crates/plugin-octagram/tests/octagram_cpp_cross_test.rs`（oracle/build_grammar 存在时运行）：C++ `build_grammar` 生成的 `.gram` → Rust `GramDb` 查询结果与 C++ `GramDb::Lookup` 完全一致；Rust `GramDbBuilder` 产物（7 组多语种搭配 + 1024 条 CJK 填充 = 1031 条词条）→ C++ 读取查询一致；覆盖 CJK、扩展区、假名、西里尔、Hangul、emoji、标点。`GramDb::open` 去掉 `try_into().unwrap()`，`GramDbBuilder::build/build_text` 改返回 `io::Result`（去掉 `expect`）；`tools/oracle/build.sh` 本地增加 `build_grammar` 目标。
+- [x] **W6.3 真实 Poet 语法评分**：交叉测试用 C++ 生成的真实 `.gram` 直接驱动 Rust `Octagram::query` 评分；既有 Poet BeamSearch/preceding/多句/增量 cache 测试保持通过；合成 golden 382 cases 仍 0 差异。
+- [x] **W6.4 生命周期**：切方案先清空 `session.grammar` 与 `SharedResources::clear_grammar`，再按新方案配置构造 `Octagram`（始终存在实例；无 `grammar/language`、文件缺失/损坏时 db=None，返回默认 non_collocation_penalty -12，对齐参考始终注册的 grammar 组件）；新增 `grammar_lifecycle_clears_and_falls_back` 覆盖无 grammar 方案切换、切回、坏文件降级。附带：grammar 缺省惩罚统一为 -12，D-134 记录的 Sentence `entry.weight` 残差原因消除。
+- [x] **W6.5 资源共享**：`GramDb` 持有只读 `MappedFile`（不再整文件 `to_vec` 复制），Darts 单位表仍解析为自有数组；`GramDb::open_shared` 按（路径、大小、mtime）弱引用缓存，跨会话共享、最后一个引用释放后回收（文件变化不命中旧缓存）；`Octagram` 持有 `Arc<GramDb>`，session schema 加载改用共享入口。新增 `shared_open_reuses_until_released`。
+- [x] **验证**：`cargo test --workspace` 全过（140 个测试目标 0 failed）；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通过；合成 golden **382 cases / 0 差异 / 0 登记 / 0 过期**；`plugin-octagram` 6 单测 + 2 C++ 交叉测试通过。
+- 边界/后续：W6.6 可选 `build_grammar` CLI 未做；Darts 仍拷贝 units 数组（非零拷贝映射）；本地 C++ 探针位于 gitignore 的 `tools/oracle`，CI 无 oracle 时交叉测试跳过。未提交 git（分支 `w6-octagram`）。
+
+### 本轮（W6.6：`build_grammar` CLI 与金文件，2026-12-28）
+
+- [x] **W6.6 工具**：新增 `crates/plugin-octagram/src/bin/build_grammar.rs`：位置参数为语言（缺省 `zh-hant`），默认输出当前目录 `<language>.gram`；支持 `-i/--input <FILE>`、`-o/--output <FILE>`（含 `--input=`/`--output=` 写法）与 `-h/--help`；输入空白分隔 `key value` 对，校验权重为有限正数；退出码 0 成功、1 读取/解析/构建/写入错误、2 参数错误。编码与排序沿用 `GramDbBuilder::build_text`（`encoding::encode` + 按编码字节排序），未修改库 API。
+- [x] **金文件与契约测试**：新增 `crates/plugin-octagram/tests/build_grammar_cli_test.rs`，配套 `tests/data/build_grammar_input.txt` 与 `tests/data/build_grammar.golden`；覆盖 stdin 输出、`-i/-o` 文件输出、缺省语言 `zh-hant`、金文件字节一致、四组中文/假名搭配查询值与空输入可打开；错误路径覆盖缺权重、非法/非正/非有限权重、缺失文件、未知选项、缺参数与多余位置参数，并确认失败时不写出产物文件。
+- [x] **验证**：`cargo test --workspace --quiet` 全过（142 个测试目标 0 failed）；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通过；`plugin-octagram` 新增 2 个 CLI 测试通过。
+- 边界：重复 key 沿用 `DartsBuilder` 去重（稳定排序后首条生效），参考 C++ 实现在重复 key 下分值未定义（实测为 0），本 CLI 仅定义自身确定行为；`.gram` 字节布局与 C++ `MappedFile` 产物不逐字节一致，互操作以查询语义为准（由 W6.2 交叉测试覆盖）。未提交 git（分支 `w6-octagram`）。

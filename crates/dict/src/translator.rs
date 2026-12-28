@@ -52,6 +52,10 @@ impl SharedResources {
         *self.grammar.lock().unwrap_or_else(|e| e.into_inner()) = Some(grammar);
     }
 
+    pub fn clear_grammar(&self) {
+        *self.grammar.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     pub fn user_dict(&self) -> Option<UserDictionary> {
         self.user_dict
             .lock()

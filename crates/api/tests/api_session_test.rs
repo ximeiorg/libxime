@@ -2106,6 +2106,53 @@ fn schema_loads_grammar_database() {
 }
 
 #[test]
+fn grammar_lifecycle_clears_and_falls_back() {
+    let dir = std::env::temp_dir().join(format!("xime-grammar-lifecycle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime_a.schema.yaml"),
+        "schema:\n  schema_id: xime_a\ngrammar:\n  language: zh\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("xime_b.schema.yaml"),
+        "schema:\n  schema_id: xime_b\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    write_gram_db(&dir, "你好", "世界");
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+
+    assert!(api.switch_schema(id, "xime_a"));
+    let high = api.grammar_query(id, "你好", "世界", false).unwrap();
+    assert!(high > -12.0, "high={high}");
+
+    // 切到无 grammar 配置的方案：旧模型不得沿用，按空库默认惩罚。
+    assert!(api.switch_schema(id, "xime_b"));
+    let plain = api.grammar_query(id, "你好", "世界", false).unwrap();
+    assert!((plain + 12.0).abs() < 1e-9, "plain={plain}");
+
+    // 切回有模型的方案恢复命中。
+    assert!(api.switch_schema(id, "xime_a"));
+    assert!(api.grammar_query(id, "你好", "世界", false).unwrap() > -12.0);
+
+    // 模型损坏后从别的方案切回：打开失败降级为默认惩罚，不保留旧句柄。
+    std::fs::write(dir.join("zh.gram"), b"broken gram").unwrap();
+    assert!(api.switch_schema(id, "xime_b"));
+    assert!(api.switch_schema(id, "xime_a"));
+    let broken = api.grammar_query(id, "你好", "世界", false).unwrap();
+    assert!((broken + 12.0).abs() < 1e-9, "broken={broken}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn backspace_clears_prediction_candidates() {
     let dir = std::env::temp_dir().join(format!("xime-predict-clear-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
