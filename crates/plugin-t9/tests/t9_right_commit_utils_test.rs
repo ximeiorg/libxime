@@ -1,7 +1,8 @@
 use plugin_t9::buffer::SyllableOption;
 use plugin_t9::right_commit_utils::{
-    compute_consumed_digits_from_pinyin, is_all_selected_consumed,
-    is_full_commit_by_jianpin_alignment, parse_syllables, should_full_commit_in_selection,
+    ConsumedResultStatus, compute_consumed_digits_from_pinyin, count_digits_in_prefix,
+    is_all_selected_consumed, is_full_commit_by_jianpin_alignment, parse_syllables,
+    should_full_commit_in_selection,
 };
 
 #[test]
@@ -213,4 +214,58 @@ fn no_matching_syllable_prevents_full_commit() {
 #[test]
 fn null_candidate_pinyin_prevents_full_commit() {
     assert!(!should_full_commit_in_selection(4, 4, "", None, "b"));
+}
+
+#[test]
+fn parse_syllables_matches_reference_delimiters() {
+    assert_eq!(
+        parse_syllables("ji\thua\nle\rpi"),
+        vec!["ji", "hua", "le", "pi"]
+    );
+    // 全角空格不是参考实现的分隔符，包含 ASCII 字母时作为同一个音节保留。
+    assert_eq!(parse_syllables("ji\u{3000}hua"), vec!["ji\u{3000}hua"]);
+    assert_eq!(parse_syllables("ji'hua"), vec!["ji", "hua"]);
+}
+
+#[test]
+fn consumed_fallback_uses_first_syllable_options() {
+    let result = compute_consumed_digits_from_pinyin("96636", None);
+    assert_eq!(result.consumed_digits, 2);
+    assert_eq!(result.status, ConsumedResultStatus::PartialMatch);
+    let invalid = compute_consumed_digits_from_pinyin("1", None);
+    assert_eq!(invalid.consumed_digits, 0);
+    assert_eq!(invalid.status, ConsumedResultStatus::NoMatch);
+    let empty = compute_consumed_digits_from_pinyin("", Some("ji"));
+    assert_eq!(empty.consumed_digits, 0);
+    assert_eq!(empty.status, ConsumedResultStatus::NoMatch);
+}
+
+#[test]
+fn consumed_status_distinguishes_full_partial_and_no_match() {
+    let full = compute_consumed_digits_from_pinyin("54482", Some("ji hua"));
+    assert_eq!(full.consumed_digits, 5);
+    assert_eq!(full.status, ConsumedResultStatus::FullMatch);
+    let partial = compute_consumed_digits_from_pinyin("9435", Some("zhe li"));
+    assert_eq!(partial.consumed_digits, 4);
+    assert_eq!(partial.status, ConsumedResultStatus::PartialMatch);
+    let no_match = compute_consumed_digits_from_pinyin("123", Some("ji hua"));
+    assert_eq!(no_match.consumed_digits, 0);
+    assert_eq!(no_match.status, ConsumedResultStatus::NoMatch);
+}
+
+#[test]
+fn consumed_normalizes_toned_candidate_pinyin() {
+    let result = compute_consumed_digits_from_pinyin("54482", Some("lì huà"));
+    assert_eq!(result.consumed_digits, 5);
+    assert_eq!(result.status, ConsumedResultStatus::FullMatch);
+}
+
+#[test]
+fn count_digits_in_prefix_ignores_separators_and_clamps_end() {
+    assert_eq!(count_digits_in_prefix("54'426", 6), 5);
+    assert_eq!(count_digits_in_prefix("54'426", 3), 2);
+    assert_eq!(count_digits_in_prefix("54426", 2), 2);
+    assert_eq!(count_digits_in_prefix("54426", 99), 5);
+    assert_eq!(count_digits_in_prefix("54あ6", 4), 2);
+    assert_eq!(count_digits_in_prefix("", 3), 0);
 }

@@ -33,6 +33,8 @@ local_docs/         设计与验收文档
 
 ## 构建与测试
 
+Rust 工具链由仓库根目录 `rust-toolchain.toml` 固定为 `1.101.0`（含 clippy/rustfmt），CI 使用同一版本。
+
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings

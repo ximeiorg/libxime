@@ -1,6 +1,4 @@
-//! T9 段模型回退（起步）。
-//!
-//! 当前覆盖数字/左选/右选/派生 buffer 与基础 Backspace；完整场景栈仍在移植。
+//! T9 段模型回退（两阶段状态机），对齐参考 `t9_undo_model.cc`。
 
 use crate::buffer::{SyllableOption, T9Buffer};
 
@@ -119,6 +117,7 @@ pub struct T9UndoModel {
     undone_commit_count: i32,
     last_backspace_undid_commit: bool,
     delete_mode: bool,
+    delete_min_pos: i32,
 }
 
 impl T9UndoModel {
@@ -145,12 +144,12 @@ impl T9UndoModel {
     pub fn digit_pressed(&mut self, digit: char) {
         self.tail_digits.push(digit);
         self.total_digits_entered += 1;
-        self.delete_mode = false;
+        self.reset_delete_phase();
     }
 
     pub fn left_choice(&mut self, option: SyllableOption) {
-        self.delete_mode = false;
-        let count = (option.digit_length.max(0) as usize).min(self.tail_digits.len());
+        let n = option.digit_length.max(0) as usize;
+        let count = n.min(self.tail_digits.len());
         let digits = self.tail_digits.drain(..count).collect::<String>();
         self.segments.push(T9Segment {
             option,
@@ -160,6 +159,7 @@ impl T9UndoModel {
             has_rc: false,
         });
         self.ops.push(T9SegmentOp::lc(self.segments.len() - 1));
+        self.reset_delete_phase();
     }
 
     pub fn right_commit(&mut self, segment_index: usize) {
@@ -168,14 +168,17 @@ impl T9UndoModel {
 
     pub fn right_commit_multi(&mut self, indices: &[i32]) {
         for &index in indices {
-            if let Some(segment) = self.segments.get_mut(index as usize) {
-                segment.phase = SegmentPhase::Committed;
-                segment.has_rc = true;
+            if index < 0 || index as usize >= self.segments.len() {
+                continue;
             }
+            let segment = &mut self.segments[index as usize];
+            segment.phase = SegmentPhase::Committed;
+            segment.has_rc = true;
         }
         let mut op = T9SegmentOp::rc(indices.to_vec());
         op.rc_digit_seq_len = self.to_buffer().digit_sequence.len() as i32;
         self.ops.push(op);
+        self.reset_delete_phase();
     }
 
     pub fn consume_tail(&mut self, n: i32, linked_rc: bool) {
@@ -185,82 +188,90 @@ impl T9UndoModel {
         let mut op = T9SegmentOp::tail(n, self.tail_digits.clone());
         op.linked_rc = linked_rc;
         self.tail_digits.drain(..n as usize);
+        op.rc_digit_seq_len = self.to_buffer().digit_sequence.len() as i32;
         self.ops.push(op);
+        self.reset_delete_phase();
     }
 
     pub fn separator_pressed(&mut self, pos: i32) {
         self.separator_positions.push(pos);
         self.ops.push(T9SegmentOp::separator(pos));
+        self.reset_delete_phase();
     }
 
     fn find_segment_index(&self, option: &SyllableOption, skip: usize) -> Option<usize> {
-        self.segments
-            .iter()
-            .enumerate()
-            .filter(|(_, segment)| {
-                segment.option.pinyin == option.pinyin
-                    && segment.option.digit_length == option.digit_length
-            })
-            .filter(|(_, segment)| segment.phase == SegmentPhase::Selected)
-            .map(|(index, _)| index)
-            .nth(skip)
+        let mut count = 0usize;
+        for (index, segment) in self.segments.iter().enumerate() {
+            if segment.phase == SegmentPhase::Selected
+                && segment.option.pinyin == option.pinyin
+                && segment.option.digit_length == option.digit_length
+            {
+                if count == skip {
+                    return Some(index);
+                }
+                count += 1;
+            }
+        }
+        None
     }
 
     pub fn sync_right_commit(&mut self, prev_buf: &T9Buffer, new_buf: &T9Buffer) {
         let mut matched = vec![false; new_buf.selections.len()];
         let mut indices = Vec::new();
+        let mut removed_seq: std::collections::HashMap<(String, i32), usize> =
+            std::collections::HashMap::new();
         for selection in &prev_buf.selections {
-            let mut found = false;
-            for (index, candidate) in new_buf.selections.iter().enumerate() {
-                if !matched[index]
+            let mut present = false;
+            for (j, candidate) in new_buf.selections.iter().enumerate() {
+                if !matched[j]
                     && candidate.pinyin == selection.pinyin
                     && candidate.digit_length == selection.digit_length
                 {
-                    matched[index] = true;
-                    found = true;
+                    matched[j] = true;
+                    present = true;
                     break;
                 }
             }
-            if !found {
-                let skip = indices
-                    .iter()
-                    .filter(|&&index: &&i32| {
-                        self.segments.get(index as usize).is_some_and(|segment| {
-                            segment.option.pinyin == selection.pinyin
-                                && segment.option.digit_length == selection.digit_length
-                        })
-                    })
-                    .count();
+            if !present {
+                let key = (selection.pinyin.clone(), selection.digit_length);
+                let skip = *removed_seq.get(&key).unwrap_or(&0);
+                *removed_seq.entry(key).or_insert(0) += 1;
                 if let Some(index) = self.find_segment_index(selection, skip) {
                     indices.push(index as i32);
                 }
             }
         }
-        let old_unassigned = prev_buf.unassigned().len();
-        let new_unassigned = new_buf.unassigned().len();
+        let old_un = prev_buf.unassigned().len();
+        let new_un = new_buf.unassigned().len();
+        let tail_consumed = old_un.saturating_sub(new_un);
+        let released_total = new_un.saturating_sub(old_un);
         if !indices.is_empty() {
             self.right_commit_multi(&indices);
         }
-        let released = new_unassigned.saturating_sub(old_unassigned);
-        if released > 0 && !indices.is_empty() {
-            // 简化：从最后一个提交段截短，数字回到 tail。
-            let index = *indices.last().expect("last");
-            if let Some(segment) = self.segments.get_mut(index as usize) {
-                let cut = released.min(segment.digits.len());
-                let released_digits = segment.digits.split_off(segment.digits.len() - cut);
-                self.tail_digits = format!("{released_digits}{}", self.tail_digits);
-                if let Some(op) = self.ops.last_mut() {
-                    op.released_seg = index;
-                    op.released_count = released as i32;
+        if released_total > 0 && !indices.is_empty() {
+            let mut released = released_total;
+            for &idx in indices.iter().rev() {
+                if released == 0 {
+                    break;
                 }
+                let Some(segment) = self.segments.get_mut(idx as usize) else {
+                    continue;
+                };
+                let cut = released.min(segment.digits.len());
+                if cut == 0 {
+                    continue;
+                }
+                released -= cut;
+                let rel = segment.digits.split_off(segment.digits.len() - cut);
+                self.tail_digits = format!("{rel}{}", self.tail_digits);
+            }
+            if let Some(op) = self.ops.last_mut() {
+                op.released_seg = *indices.last().unwrap_or(&-1);
+                op.released_count = released_total as i32;
             }
         }
-        let consumed = old_unassigned.saturating_sub(new_unassigned);
-        if consumed > 0 {
-            self.consume_tail(consumed as i32, !indices.is_empty());
-            if let Some(op) = self.ops.last_mut() {
-                op.linked_rc = !indices.is_empty();
-            }
+        if tail_consumed > 0 {
+            self.consume_tail(tail_consumed as i32, !indices.is_empty());
         }
     }
 
@@ -274,7 +285,16 @@ impl T9UndoModel {
     }
 
     pub fn clear(&mut self) {
-        *self = Self::default();
+        self.segments.clear();
+        self.tail_digits.clear();
+        self.total_digits_entered = 0;
+        self.ops.clear();
+        self.separator_positions.clear();
+        self.delete_mode = false;
+        self.delete_min_pos = -1;
+        self.last_backspace_undid_commit = false;
+        self.commit_captures.clear();
+        self.undone_commit_count = 0;
     }
 
     pub fn push_commit_capture(&mut self, text: &str, code: Vec<i32>) {
@@ -308,10 +328,10 @@ impl T9UndoModel {
     }
 
     pub fn has_selectable_digits(&self) -> bool {
-        !self.tail_digits.is_empty()
-            || self.segments.iter().any(|segment| {
-                segment.phase == SegmentPhase::Unassigned && !segment.digits.is_empty()
-            })
+        self.segments
+            .iter()
+            .any(|segment| segment.phase == SegmentPhase::Unassigned && !segment.digits.is_empty())
+            || !self.tail_digits.is_empty()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -321,36 +341,65 @@ impl T9UndoModel {
     }
 
     pub fn to_buffer(&self) -> T9Buffer {
-        let mut digits = String::new();
+        let mut digit_seq = String::new();
+        for segment in &self.segments {
+            digit_seq.push_str(&segment.digits);
+        }
+        digit_seq.push_str(&self.tail_digits);
         let mut consumed = 0i32;
         let mut selections = Vec::new();
         for segment in &self.segments {
-            digits.push_str(&segment.digits);
-            match segment.phase {
-                SegmentPhase::Selected => {
-                    consumed += segment.digits.len() as i32;
-                    selections.push(segment.option.clone());
-                }
-                SegmentPhase::Committed => {
-                    consumed += segment.digits.len() as i32;
-                }
-                SegmentPhase::Unassigned => {}
+            if segment.digits.is_empty() {
+                continue;
+            }
+            if segment.phase == SegmentPhase::Unassigned {
+                break;
+            }
+            consumed += segment.digits.len() as i32;
+            if segment.phase == SegmentPhase::Selected {
+                selections.push(segment.option.clone());
             }
         }
-        digits.push_str(&self.tail_digits);
+        let mut separator_positions = self.separator_positions.clone();
+        let len = digit_seq.len() as i32;
+        for position in &mut separator_positions {
+            if *position > len {
+                *position = len;
+            }
+        }
         T9Buffer {
-            digit_sequence: digits,
+            digit_sequence: digit_seq,
             selections,
             consumed_count: consumed,
             total_digits_entered: self.total_digits_entered,
-            separator_positions: self.separator_positions.clone(),
+            separator_positions,
         }
     }
 
-    fn is_first_non_empty_segment(&self, index: usize) -> bool {
-        self.segments[..index]
+    fn is_first_non_empty_segment(&self, idx: usize) -> bool {
+        self.segments[..idx]
             .iter()
             .all(|segment| segment.digits.is_empty())
+    }
+
+    fn last_unassigned_digit_full_pos(&self) -> i32 {
+        for (index, segment) in self.segments.iter().enumerate().rev() {
+            if segment.phase == SegmentPhase::Unassigned && !segment.digits.is_empty() {
+                let dpos = self.segment_digit_start(index) + segment.digits.len() as i32 - 1;
+                return self.full_pos(dpos);
+            }
+        }
+        if !self.tail_digits.is_empty() {
+            return self.full_pos(self.total_digit_length() - 1);
+        }
+        -1
+    }
+
+    fn last_separator_full_pos(&self) -> i32 {
+        match self.separator_positions.last() {
+            Some(&pos) => self.full_pos_separator(pos),
+            None => -1,
+        }
     }
 
     fn needs_defer(&self, op: &T9SegmentOp) -> bool {
@@ -374,93 +423,112 @@ impl T9UndoModel {
     fn undo_op(&mut self, op: &T9SegmentOp) -> bool {
         match op.kind {
             OpKind::Lc => {
-                if let Some(segment) = self.segments.get_mut(op.segment_index as usize) {
-                    if segment.phase == SegmentPhase::Unassigned && !segment.has_lc {
-                        return false;
-                    }
-                    segment.phase = SegmentPhase::Unassigned;
-                    segment.has_lc = false;
-                    return true;
+                if op.segment_index < 0 || op.segment_index as usize >= self.segments.len() {
+                    return false;
                 }
-                false
+                let segment = &mut self.segments[op.segment_index as usize];
+                segment.phase = SegmentPhase::Unassigned;
+                segment.has_lc = false;
+                true
             }
             OpKind::Rc => {
-                let mut recovered = 0usize;
                 if op.released_count > 0
                     && op.released_seg >= 0
                     && (op.released_seg as usize) < self.segments.len()
                 {
+                    let released_seg = op.released_seg as usize;
                     for _ in 0..op.released_count {
                         let digit = if !self.tail_digits.is_empty() {
                             Some(self.tail_digits.remove(0))
                         } else {
-                            self.segments
-                                .iter_mut()
-                                .skip(op.released_seg as usize + 1)
-                                .find(|segment| !segment.digits.is_empty())
-                                .map(|segment| segment.digits.remove(0))
+                            let mut found = None;
+                            for s in released_seg + 1..self.segments.len() {
+                                if !self.segments[s].digits.is_empty() {
+                                    found = Some(self.segments[s].digits.remove(0));
+                                    break;
+                                }
+                            }
+                            found
                         };
                         let Some(digit) = digit else {
                             break;
                         };
-                        self.segments[op.released_seg as usize].digits.push(digit);
-                        recovered += 1;
+                        self.segments[released_seg].digits.push(digit);
                     }
                 }
                 let release_incomplete = op.released_count > 0
                     && op.released_seg >= 0
                     && (op.released_seg as usize) < self.segments.len()
-                    && self.segments[op.released_seg as usize].digits.len()
-                        != self.segments[op.released_seg as usize]
-                            .option
-                            .digit_length
-                            .max(0) as usize;
-                let _ = recovered;
-                if release_incomplete
-                    && let Some(position) = self.ops.iter().rposition(|candidate| {
-                        candidate.kind == OpKind::Lc && candidate.segment_index == op.released_seg
-                    })
-                {
-                    self.ops.remove(position);
-                }
+                    && self.segments[op.released_seg as usize].digits.len() as i32
+                        != self.segments[op.released_seg as usize].option.digit_length;
                 let mut merge_first = op.commit_indices.len() == 1
                     && self.tail_digits.is_empty()
+                    && op.commit_indices[0] >= 0
+                    && (op.commit_indices[0] as usize) < self.segments.len()
                     && self.is_first_non_empty_segment(op.commit_indices[0] as usize)
                     && self.segments[op.commit_indices[0] as usize]
                         .option
                         .digit_length
                         >= 2;
                 if merge_first {
-                    for (index, segment) in self.segments.iter().enumerate() {
-                        if index as i32 != op.commit_indices[0] && segment.is_active() {
+                    for (i, segment) in self.segments.iter().enumerate() {
+                        if i as i32 != op.commit_indices[0] && segment.is_active() {
                             merge_first = false;
                             break;
                         }
                     }
                 }
-                for &index in &op.commit_indices {
-                    if let Some(segment) = self.segments.get_mut(index as usize) {
-                        if (release_incomplete && index == op.released_seg) || merge_first {
-                            segment.phase = SegmentPhase::Unassigned;
-                            segment.has_lc = false;
-                            segment.has_rc = false;
-                        } else {
-                            segment.phase = SegmentPhase::Selected;
-                            segment.has_rc = false;
-                        }
+                for &raw_index in &op.commit_indices {
+                    if raw_index < 0 || raw_index as usize >= self.segments.len() {
+                        continue;
                     }
+                    let index = raw_index as usize;
+                    let merge_lc =
+                        merge_first || (release_incomplete && raw_index == op.released_seg);
+                    let has_lc = self.segments[index].has_lc;
+                    if merge_lc && has_lc {
+                        if let Some(position) = self.ops.iter().rposition(|candidate| {
+                            candidate.kind == OpKind::Lc && candidate.segment_index == raw_index
+                        }) {
+                            self.ops.remove(position);
+                        }
+                        self.segments[index].phase = SegmentPhase::Unassigned;
+                        self.segments[index].has_lc = false;
+                    } else if has_lc || self.segments[index].phase == SegmentPhase::Committed {
+                        self.segments[index].phase = SegmentPhase::Selected;
+                    }
+                    self.segments[index].has_rc = false;
                 }
                 self.undone_commit_count += 1;
                 true
             }
             OpKind::TailConsume => {
-                let count = (op.tail_consumed.max(0) as usize).min(op.prev_tail.len());
-                self.tail_digits = format!("{}{}", &op.prev_tail[..count], self.tail_digits);
+                let consumed_len = (op.tail_consumed.max(0) as usize).min(op.prev_tail.len());
+                let consumed = &op.prev_tail[..consumed_len];
+                let remaining = &op.prev_tail[consumed_len..];
+                let mut seg_digits = String::new();
+                for segment in &mut self.segments {
+                    if segment.phase == SegmentPhase::Unassigned && !segment.digits.is_empty() {
+                        seg_digits.push_str(&segment.digits);
+                        segment.digits.clear();
+                    }
+                }
+                let restored =
+                    if remaining.len() >= seg_digits.len() && remaining.ends_with(&seg_digits) {
+                        format!("{consumed}{seg_digits}")
+                    } else {
+                        format!("{seg_digits}{consumed}")
+                    };
+                self.tail_digits = format!("{restored}{}", self.tail_digits);
                 self.undone_commit_count += 1;
                 true
             }
             OpKind::Separator => {
-                if let Some(position) = self.separator_positions.iter().position(|p| *p == op.pos) {
+                if let Some(position) = self
+                    .separator_positions
+                    .iter()
+                    .rposition(|position| *position == op.pos)
+                {
                     self.separator_positions.remove(position);
                     return true;
                 }
@@ -469,44 +537,151 @@ impl T9UndoModel {
         }
     }
 
-    fn delete_last_active_element(&mut self) -> bool {
-        if self.tail_digits.pop().is_some() {
-            return true;
-        }
-        if !self.has_selected_segment() && self.separator_positions.pop().is_some() {
-            return true;
-        }
+    fn delete_last_active_digit(&mut self) -> bool {
         for segment in self.segments.iter_mut().rev() {
-            if segment.phase == SegmentPhase::Unassigned && segment.digits.pop().is_some() {
+            if !segment.digits.is_empty() && segment.phase == SegmentPhase::Unassigned {
+                segment.digits.pop();
                 return true;
             }
+        }
+        if !self.tail_digits.is_empty() {
+            self.tail_digits.pop();
+            return true;
         }
         false
     }
 
-    fn is_abbrev_mode(&self) -> bool {
-        !self.separator_positions.is_empty()
-            || (!self.segments.is_empty()
-                && self
-                    .segments
-                    .iter()
-                    .all(|segment| segment.option.digit_length <= 1))
+    fn delete_last_separator(&mut self) -> bool {
+        let Some(sp) = self.separator_positions.pop() else {
+            return false;
+        };
+        if let Some(position) = self
+            .ops
+            .iter()
+            .rposition(|op| op.kind == OpKind::Separator && op.pos == sp)
+        {
+            self.ops.remove(position);
+        }
+        true
     }
 
-    fn has_unassigned_digits(&self) -> bool {
-        !self.tail_digits.is_empty()
-            || self.segments.iter().any(|segment| {
-                segment.phase == SegmentPhase::Unassigned && !segment.digits.is_empty()
-            })
+    fn delete_last_active_element(&mut self) -> bool {
+        let mut best_full = self.delete_min_pos;
+        let mut best_type = -1i32;
+        let mut best_seg = -1i32;
+        for (index, segment) in self.segments.iter().enumerate().rev() {
+            if segment.phase == SegmentPhase::Unassigned && !segment.digits.is_empty() {
+                let dpos = self.segment_digit_start(index) + segment.digits.len() as i32 - 1;
+                let fp = self.full_pos(dpos);
+                if fp >= best_full {
+                    best_full = fp;
+                    best_type = 0;
+                    best_seg = index as i32;
+                }
+                break;
+            }
+        }
+        if !self.tail_digits.is_empty() {
+            let dpos = self.total_digit_length() - 1;
+            let fp = self.full_pos(dpos);
+            if fp >= best_full {
+                best_full = fp;
+                best_type = 2;
+            }
+        }
+        if let Some(&sp) = self.separator_positions.last() {
+            let fp = self.full_pos_separator(sp);
+            if fp >= best_full {
+                best_type = 1;
+            }
+        }
+        match best_type {
+            0 => {
+                if let Some(segment) = self.segments.get_mut(best_seg as usize) {
+                    segment.digits.pop();
+                    return true;
+                }
+                false
+            }
+            1 => self.delete_last_separator(),
+            2 => {
+                self.tail_digits.pop();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn reset_delete_phase(&mut self) {
+        self.delete_mode = false;
+        self.delete_min_pos = -1;
+        self.last_backspace_undid_commit = false;
+    }
+
+    fn set_delete_min_pos_for_op(&mut self, op: &T9SegmentOp) {
+        let mut min_idx = -1i32;
+        if op.kind == OpKind::Lc {
+            min_idx = op.segment_index;
+        } else if op.kind == OpKind::Rc {
+            for &idx in &op.commit_indices {
+                if min_idx < 0 || idx < min_idx {
+                    min_idx = idx;
+                }
+            }
+        }
+        if min_idx >= 0 {
+            self.delete_min_pos = self.full_pos(self.segment_digit_start(min_idx as usize));
+        }
+    }
+
+    fn segment_digit_start(&self, idx: usize) -> i32 {
+        self.segments
+            .iter()
+            .take(idx)
+            .map(|segment| segment.digits.len() as i32)
+            .sum()
+    }
+
+    fn total_digit_length(&self) -> i32 {
+        self.segments
+            .iter()
+            .map(|segment| segment.digits.len() as i32)
+            .sum::<i32>()
+            + self.tail_digits.len() as i32
+    }
+
+    fn full_pos(&self, digit_pos: i32) -> i32 {
+        let count = self
+            .separator_positions
+            .iter()
+            .filter(|&&sp| sp <= digit_pos)
+            .count() as i32;
+        digit_pos + count
+    }
+
+    fn full_pos_separator(&self, sep_pos: i32) -> i32 {
+        let count = self
+            .separator_positions
+            .iter()
+            .filter(|&&sp| sp < sep_pos)
+            .count() as i32;
+        sep_pos + count
+    }
+
+    fn is_abbrev_mode(&self) -> bool {
+        if !self.separator_positions.is_empty() {
+            return true;
+        }
+        self.segments
+            .iter()
+            .all(|segment| segment.option.digit_length <= 1)
     }
 
     fn try_undo_linked_commit(&mut self) -> bool {
         if self.ops.len() < 2 {
             return false;
         }
-        let Some(top) = self.ops.last().cloned() else {
-            return false;
-        };
+        let top = self.ops[self.ops.len() - 1].clone();
         if top.kind != OpKind::TailConsume || !top.linked_rc {
             return false;
         }
@@ -514,70 +689,115 @@ impl T9UndoModel {
         if below.kind != OpKind::Rc {
             return false;
         }
-        self.ops.pop();
-        let mut residual = String::new();
-        for segment in self.segments.iter_mut() {
-            if segment.phase == SegmentPhase::Unassigned && !segment.digits.is_empty() {
-                residual.push_str(&segment.digits);
-                segment.digits.clear();
-            }
+        if self.last_backspace_undid_commit && self.last_unassigned_digit_full_pos() >= 0 {
+            return false;
         }
-        self.tail_digits.push_str(&residual);
-        self.undo_op(&top);
         self.ops.pop();
-        self.undo_op(&below);
+        self.ops.pop();
         self.last_backspace_undid_commit = true;
-        self.delete_mode = true;
+        self.undo_op(&top);
+        self.undo_op(&below);
         true
     }
 
+    fn abbrev_backspace(&mut self) -> bool {
+        let stack_has_commit = self
+            .ops
+            .last()
+            .is_some_and(|op| matches!(op.kind, OpKind::Rc | OpKind::TailConsume));
+        if stack_has_commit && self.last_backspace_undid_commit {
+            let digit_fp = self.last_unassigned_digit_full_pos();
+            let sep_fp = self.last_separator_full_pos();
+            if digit_fp >= 0 && digit_fp >= sep_fp {
+                return self.delete_last_active_digit();
+            }
+        }
+        if stack_has_commit {
+            let op = self.ops[self.ops.len() - 1].clone();
+            if op.kind == OpKind::Rc && self.needs_defer(&op) {
+                for index in (0..self.ops.len() - 1).rev() {
+                    let candidate = self.ops[index].clone();
+                    if !(candidate.kind == OpKind::Rc && self.needs_defer(&candidate)) {
+                        self.ops.remove(index);
+                        return self.undo_op(&candidate);
+                    }
+                }
+                return false;
+            }
+            self.ops.pop();
+            self.last_backspace_undid_commit = true;
+            return self.undo_op(&op);
+        }
+        let digit_fp = self.last_unassigned_digit_full_pos();
+        let sep_fp = self.last_separator_full_pos();
+        if digit_fp >= 0 && digit_fp >= sep_fp {
+            return self.delete_last_active_digit();
+        }
+        if sep_fp >= 0 {
+            for index in (0..self.segments.len()).rev() {
+                let segment = &self.segments[index];
+                if segment.phase == SegmentPhase::Selected
+                    && !segment.digits.is_empty()
+                    && let Some(position) = self
+                        .ops
+                        .iter()
+                        .rposition(|op| op.kind == OpKind::Lc && op.segment_index == index as i32)
+                {
+                    let op = self.ops.remove(position);
+                    return self.undo_op(&op);
+                }
+            }
+            return self.delete_last_separator();
+        }
+        if let Some(op) = self.ops.last().cloned()
+            && op.kind == OpKind::Lc
+        {
+            self.ops.pop();
+            return self.undo_op(&op);
+        }
+        false
+    }
+
     pub fn backspace(&mut self) -> bool {
-        let commit_with_separator = !self.separator_positions.is_empty()
-            && self
-                .ops
-                .last()
-                .is_some_and(|op| matches!(op.kind, OpKind::Rc | OpKind::TailConsume));
-        if self.delete_mode && !commit_with_separator {
+        if self.try_undo_linked_commit() {
+            return true;
+        }
+        if self.is_abbrev_mode() {
+            return self.abbrev_backspace();
+        }
+        if self.delete_mode {
             if self.delete_last_active_element() {
                 return true;
             }
             self.delete_mode = false;
         }
-        if self.try_undo_linked_commit() {
-            return true;
-        }
-        if self.is_abbrev_mode()
-            && self
+        if self.ops.is_empty()
+            || self
                 .ops
                 .last()
-                .is_none_or(|op| !matches!(op.kind, OpKind::Rc | OpKind::TailConsume))
-            && self.has_unassigned_digits()
+                .is_some_and(|op| op.kind == OpKind::Separator)
         {
             return self.delete_last_active_element();
         }
-        if self.ops.is_empty() {
-            return self.delete_last_active_element();
-        }
-        if let Some(op) = self.ops.last().cloned()
-            && op.kind == OpKind::Rc
-            && self.needs_defer(&op)
-        {
+        let op = self.ops[self.ops.len() - 1].clone();
+        if op.kind == OpKind::Rc && self.needs_defer(&op) {
             for index in (0..self.ops.len() - 1).rev() {
                 let candidate = self.ops[index].clone();
                 if !(candidate.kind == OpKind::Rc && self.needs_defer(&candidate)) {
                     self.ops.remove(index);
-                    self.last_backspace_undid_commit = true;
                     self.delete_mode = true;
+                    self.set_delete_min_pos_for_op(&candidate);
                     return self.undo_op(&candidate);
                 }
             }
             return false;
         }
-        let op = self.ops.pop().expect("op");
+        self.ops.pop();
         if matches!(op.kind, OpKind::Rc | OpKind::TailConsume) {
             self.last_backspace_undid_commit = true;
         }
         self.delete_mode = true;
+        self.set_delete_min_pos_for_op(&op);
         self.undo_op(&op)
     }
 }

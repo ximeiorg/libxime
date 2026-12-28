@@ -4625,6 +4625,9 @@ engine:
     assert_eq!(api.get_context(id).unwrap().composition, "54");
     assert!(api.process_key(id, u32::from(b'1'), 0));
     assert_eq!(api.get_context(id).unwrap().composition, "54'");
+    // 末尾分隔符作为位置元素先删，数字保留。
+    assert!(api.process_key(id, 0xff08, 0));
+    assert_eq!(api.get_context(id).unwrap().composition, "54");
     assert!(api.process_key(id, 0xff08, 0));
     assert_eq!(api.get_context(id).unwrap().composition, "5");
     let _ = std::fs::remove_dir_all(dir);
@@ -6846,5 +6849,268 @@ return M
     assert!(api.get_option("from_lua"));
     assert_eq!(api.get_property(id, "lua_prop").as_deref(), Some("pv"));
     assert_eq!(api.get_context(id).unwrap().committed_text, "yes");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn t9_query_rime_candidate_uses_candidate_end_and_derived_spelling() {
+    let dir = std::env::temp_dir().join(format!("xime-t9-rime-query-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        r#"
+schema:
+  schema_id: xime
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - abc_segmentor
+  translators:
+    - script_translator
+  filters:
+    - t9_filter
+    - uniquifier
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba9876543210
+  initials: zyxwvutsrqponmlkjihgfedcba9876543210
+  delimiter: " '"
+  algebra:
+    - abbrev/^([a-z]).+$/$1/
+    - abbrev/^([zcs]h).+$/$1/
+    - derive/[abc]/2/
+    - derive/[def]/3/
+    - derive/[hgi]/4/
+    - derive/[jkl]/5/
+    - derive/[omn]/6/
+    - derive/[pqrs]/7/
+    - derive/[tuv]/8/
+    - derive/[wxyz]/9/
+translator:
+  dictionary: test
+  spelling_hints: 100
+  always_show_comments: true
+menu:
+  page_size: 5
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: by_weight\n...\n你好\tni hao\t100\n你号\tni hao\t90\n",
+    )
+    .unwrap();
+    let probe = api::XimeApi::new();
+    assert!(
+        probe
+            .deploy_schema(dir.join("xime.schema.yaml"), &dir)
+            .unwrap()
+    );
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+
+    api.set_input(id, "64426");
+    let context = api.get_context(id).unwrap();
+    let index = context
+        .candidates
+        .iter()
+        .position(|text| text == "你好")
+        .expect("应有候选 你好");
+    let comment = context.candidate_comments[index].clone();
+    let info = api
+        .t9_query_rime_candidate(id, &comment, "你好")
+        .expect("应匹配真实候选");
+    assert_eq!(info.consumed_digits, 5, "comment={comment:?}");
+    assert_eq!(info.text, "你好");
+    assert!(!info.is_t9_user);
+    let toned = api
+        .t9_query_rime_candidate(id, "nì hào", "你好")
+        .expect("声调归一化后应匹配");
+    assert_eq!(toned.consumed_digits, 5);
+    assert!(api.t9_query_rime_candidate(id, &comment, "你号").is_some());
+
+    api.set_input(id, "64'426");
+    let context = api.get_context(id).unwrap();
+    let index = context
+        .candidates
+        .iter()
+        .position(|text| text == "你好")
+        .expect("分隔输入也应有候选 你好");
+    let comment = context.candidate_comments[index].clone();
+    let info = api
+        .t9_query_rime_candidate(id, &comment, "你好")
+        .expect("应匹配分隔输入下的候选");
+    assert_eq!(info.consumed_digits, 5, "comment={comment:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn t9_date_translator_idx_controls_insert_position() {
+    for (idx, history_first) in [(1usize, false), (2usize, true)] {
+        let dir =
+            std::env::temp_dir().join(format!("xime-t9-date-idx-{idx}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("xime.schema.yaml"),
+            format!(
+                r#"
+schema:
+  schema_id: xime
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - abc_segmentor
+  translators:
+    - t9_date_translator
+    - history_translator
+history:
+  input: rq
+  size: 3
+t9:
+  date_translator:
+    idx: {idx}
+"#
+            ),
+        )
+        .unwrap();
+        let mut api = api::XimeApi::new();
+        api.set_data_dir(&dir);
+        let id = api.create_session();
+        assert!(api.switch_schema(id, "xime"));
+        api.commit_text(id, "历史候选");
+        assert!(api.process_key(id, u32::from(b'r'), 0));
+        assert!(api.process_key(id, u32::from(b'q'), 0));
+        let context = api.get_context(id).unwrap();
+        assert!(context.candidates.len() >= 2, "{:?}", context.candidates);
+        if history_first {
+            assert_eq!(context.candidates[0], "历史候选");
+            assert!(
+                context.candidates[1]
+                    .as_bytes()
+                    .iter()
+                    .filter(|byte| **byte == b'-')
+                    .count()
+                    == 2
+            );
+        } else {
+            assert_ne!(context.candidates[0], "历史候选");
+            assert_eq!(
+                context.candidates.last().map(String::as_str),
+                Some("历史候选")
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn t9_memorize_prefers_rime_userdb_and_forgets() {
+    let dir = std::env::temp_dir().join(format!("xime-t9-userdb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        r#"
+schema:
+  schema_id: xime
+engine:
+  processors:
+    - speller
+    - selector
+    - express_editor
+  segmentors:
+    - abc_segmentor
+  translators:
+    - script_translator
+  filters:
+    - t9_filter
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba9876543210
+  initials: zyxwvutsrqponmlkjihgfedcba9876543210
+  delimiter: " '"
+  algebra:
+    - derive/[abc]/2/
+    - derive/[def]/3/
+    - derive/[hgi]/4/
+    - derive/[jkl]/5/
+    - derive/[omn]/6/
+    - derive/[pqrs]/7/
+    - derive/[tuv]/8/
+    - derive/[wxyz]/9/
+translator:
+  dictionary: test
+  spelling_hints: 100
+  always_show_comments: true
+menu:
+  page_size: 5
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: by_weight\n...\n你好\tni hao\t100\n",
+    )
+    .unwrap();
+    let probe = api::XimeApi::new();
+    assert!(
+        probe
+            .deploy_schema(dir.join("xime.schema.yaml"), &dir)
+            .unwrap()
+    );
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    api.set_input(id, "64426");
+    let context = api.get_context(id).unwrap();
+    let index = context
+        .candidates
+        .iter()
+        .position(|text| text == "你好")
+        .expect("应有候选 你好");
+    let comment = context.candidate_comments[index].clone();
+    let info = api
+        .t9_query_rime_candidate(id, &comment, "你好")
+        .expect("候选查询");
+    assert!(info.code.as_deref().is_some_and(|code| !code.is_empty()));
+    assert!(api.t9_memorize(id, "你号", "ni hao"));
+    // 无音节可解析的拼音交由数字词库回退。
+    assert!(!api.t9_memorize(id, "符号", "xyzq"));
+    assert!(api.flush_user_dict(id));
+    // 重新加载同一用户数据，学到的词可被下一轮召回。
+    let mut restarted = api::XimeApi::new();
+    restarted.set_data_dir(&dir);
+    let new_id = restarted.create_session();
+    assert!(restarted.switch_schema(new_id, "xime"));
+    restarted.set_input(new_id, "64426");
+    assert!(
+        restarted
+            .get_context(new_id)
+            .unwrap()
+            .candidates
+            .iter()
+            .any(|text| text == "你号"),
+        "重启后应召回已学习用户词"
+    );
+    assert!(restarted.t9_forget(new_id, "你号", "ni hao"));
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -62,43 +62,61 @@ pub fn resolve_left_panel_mode(has_script_translator: bool, explicit_mode: &str)
 
 pub fn get_left_panel_state(ctx: &T9PanelStateContext<'_>, out: &mut LeftPanelStateData) {
     let machine = ctx.state_machine;
+    out.left_locked = ctx.left_column_locked;
     out.state = match machine.state() {
         crate::state_machine::T9State::Idle => LeftPanelState::Idle,
         crate::state_machine::T9State::Input => LeftPanelState::Input,
         crate::state_machine::T9State::Selection => LeftPanelState::Selection,
     };
-    out.left_locked = ctx.left_column_locked;
-    if let Some(option) = machine.selected_option() {
-        out.selected_pinyin = option.pinyin.clone();
-        out.selected_digit_length = option.digit_length;
-    }
-    out.selection_candidate_digits = machine
+    let option = machine.selected_option();
+    let selection_candidate_digits = machine
         .selection_candidate_digits()
         .unwrap_or_default()
         .to_string();
-
+    out.selection_candidate_digits = selection_candidate_digits.clone();
+    let unassigned = ctx.input_buffer.unassigned().to_string();
+    // unassigned 非空时左侧面板显示当前输入段候选，不报告 selectedOption。
+    if unassigned.is_empty() {
+        if let Some(option) = option {
+            out.selected_pinyin = option.pinyin.clone();
+            out.selected_digit_length = option.digit_length;
+        } else {
+            out.selected_pinyin.clear();
+            out.selected_digit_length = 0;
+        }
+    } else {
+        out.selected_pinyin.clear();
+        out.selected_digit_length = 0;
+    }
     if machine.is_idle() {
         out.panel_digits.clear();
         return;
     }
-    let buffer = ctx.input_buffer;
-    out.panel_digits = if ctx.left_column_locked {
-        if buffer.selections.is_empty() {
-            if let Some(digits) = ctx.separator_consumed_digits {
-                digits.to_string()
-            } else {
-                buffer.unassigned().to_string()
-            }
-        } else if !buffer.unassigned().is_empty() {
-            buffer.unassigned().to_string()
+    if ctx.left_column_locked
+        && let Some(separator_digits) = ctx.separator_consumed_digits
+    {
+        out.panel_digits = if ctx.input_buffer.selections.is_empty() {
+            separator_digits.to_string()
         } else {
-            ctx.separator_consumed_digits
-                .unwrap_or_default()
-                .to_string()
+            unassigned.clone()
+        };
+        if out.panel_digits.is_empty() {
+            out.panel_digits = selection_candidate_digits;
+        }
+        if out.panel_digits.is_empty() {
+            out.panel_digits = separator_digits.to_string();
         }
     } else {
-        buffer.unassigned().to_string()
-    };
+        out.panel_digits = unassigned;
+        if out.panel_digits.is_empty() {
+            out.panel_digits = selection_candidate_digits;
+        }
+        if out.panel_digits.is_empty()
+            && let Some(separator_digits) = ctx.separator_consumed_digits
+        {
+            out.panel_digits = separator_digits.to_string();
+        }
+    }
 }
 
 pub fn get_left_panel_state_string(ctx: &T9PanelStateContext<'_>) -> String {
@@ -125,23 +143,11 @@ pub fn get_remaining_digits(buffer: &T9Buffer) -> String {
 }
 
 pub fn get_first_syllable_options(digits: &str, max_results: usize, out: &mut Vec<String>) {
-    // 仅提供首键字母回退，完整拼音表由 t9_pinyin_map 提供。
-    if digits.is_empty() {
-        return;
-    }
-    let letters = match digits.as_bytes()[0] {
-        b'2' => "abc",
-        b'3' => "def",
-        b'4' => "ghi",
-        b'5' => "jkl",
-        b'6' => "mno",
-        b'7' => "pqrs",
-        b'8' => "tuv",
-        b'9' => "wxyz",
-        _ => "",
-    };
-    for letter in letters.chars().take(max_results) {
-        out.push(format!("{letter}|1"));
+    let options = crate::pinyin_map::first_syllable_options(digits, max_results);
+    out.clear();
+    out.reserve(options.len());
+    for option in options {
+        out.push(format!("{}|{}", option.pinyin, option.digit_length));
     }
 }
 

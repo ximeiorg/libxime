@@ -17,63 +17,46 @@ pub struct ConsumedResult {
 }
 
 pub fn parse_syllables(comment: &str) -> Vec<String> {
-    comment
-        .split(|c: char| c.is_whitespace() || c == '\'')
-        .filter(|token| token.chars().any(|c| c.is_ascii_alphabetic()))
-        .map(|token| token.to_string())
-        .collect()
+    let bytes = comment.as_bytes();
+    let is_delimiter = |byte: u8| matches!(byte, b' ' | b'\t' | b'\'' | b'\n' | b'\r');
+    let mut syllables = Vec::new();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        while pos < bytes.len() && is_delimiter(bytes[pos]) {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let start = pos;
+        while pos < bytes.len() && !is_delimiter(bytes[pos]) {
+            pos += 1;
+        }
+        let token = &comment[start..pos];
+        if token.bytes().any(|byte| byte.is_ascii_alphabetic()) {
+            syllables.push(token.to_string());
+        }
+    }
+    syllables
 }
 
 pub fn pinyin_to_digit_code(pinyin: &str) -> Option<String> {
-    if pinyin.is_empty() {
-        return None;
-    }
-    let mut result = String::new();
-    for ch in pinyin.chars() {
-        let digit = match ch.to_ascii_lowercase() {
-            'a' | 'b' | 'c' => '2',
-            'd' | 'e' | 'f' => '3',
-            'g' | 'h' | 'i' => '4',
-            'j' | 'k' | 'l' => '5',
-            'm' | 'n' | 'o' => '6',
-            'p' | 'q' | 'r' | 's' => '7',
-            't' | 'u' | 'v' => '8',
-            'w' | 'x' | 'y' | 'z' => '9',
-            _ => return None,
-        };
-        result.push(digit);
-    }
-    Some(result)
+    crate::pinyin_map::pinyin_to_digit_code(pinyin)
 }
 
-fn first_syllable_length(segment: &str) -> usize {
-    // 与 T9PinyinMap::FirstSyllableOptions 的常见最长匹配对齐：
-    // 双字母声母/常见韵母优先，其次单字母声母。
-    const TWO_LETTER: &[&str] = &[
-        "zh", "ch", "sh", "ba", "bo", "bi", "bu", "ca", "ce", "ci", "cu", "da", "de", "di", "du",
-        "fa", "fo", "fu", "ga", "ge", "gu", "ha", "he", "hu", "ji", "ju", "ka", "ke", "ku", "la",
-        "le", "li", "lu", "ma", "me", "mi", "mu", "na", "ne", "ni", "nu", "pa", "pi", "pu", "qi",
-        "qu", "re", "ri", "ru", "sa", "se", "si", "su", "ta", "te", "ti", "tu", "wa", "wo", "wu",
-        "xi", "xu", "ya", "ye", "yi", "yu", "za", "ze", "zi", "zu",
-    ];
-    if segment.len() >= 2 {
-        let prefix = &segment[..2];
-        for pinyin in TWO_LETTER {
-            if pinyin_to_digit_code(pinyin).as_deref() == Some(prefix) {
-                return 2;
-            }
-        }
-    }
-    1
+/// 统计 `input[..end)` 中的 ASCII 数字位数（RIME 候选 `end()` 换算消费）。
+pub fn count_digits_in_prefix(input: &str, end: usize) -> i32 {
+    let limit = end.min(input.len());
+    input.as_bytes()[..limit]
+        .iter()
+        .filter(|byte| byte.is_ascii_digit())
+        .count() as i32
 }
 
 pub fn compute_consumed_digits_from_pinyin(
     segment: &str,
     candidate_pinyin: Option<&str>,
 ) -> ConsumedResult {
-    if segment.is_empty() {
-        return ConsumedResult::default();
-    }
     if let Some(candidate) = candidate_pinyin.filter(|value| !value.is_empty()) {
         let syllables = parse_syllables(candidate);
         if !syllables.is_empty() {
@@ -84,14 +67,18 @@ pub fn compute_consumed_digits_from_pinyin(
                 let Some(code) = pinyin_to_digit_code(syllable) else {
                     break;
                 };
-                if remaining.len() >= code.len() && remaining.starts_with(&code) {
-                    consumed += code.len();
-                    remaining = &remaining[code.len()..];
+                let remaining_bytes = remaining.as_bytes();
+                let code_bytes = code.as_bytes();
+                if remaining_bytes.len() >= code_bytes.len()
+                    && remaining_bytes.starts_with(code_bytes)
+                {
+                    consumed += code_bytes.len();
+                    remaining = &remaining[code_bytes.len()..];
                 } else {
-                    let max_len = code.len().min(remaining.len());
-                    let mut match_len = 0;
+                    let max_len = code_bytes.len().min(remaining_bytes.len());
+                    let mut match_len = 0usize;
                     for length in 1..=max_len {
-                        if remaining[..length] == code[..length] {
+                        if remaining_bytes[..length] == code_bytes[..length] {
                             match_len = length;
                         }
                     }
@@ -125,10 +112,14 @@ pub fn compute_consumed_digits_from_pinyin(
             };
         }
     }
-    ConsumedResult {
-        consumed_digits: first_syllable_length(segment),
-        status: ConsumedResultStatus::PartialMatch,
+    let options = crate::pinyin_map::first_syllable_options(segment, 1);
+    if let Some(option) = options.first() {
+        return ConsumedResult {
+            consumed_digits: option.digit_length.max(0) as usize,
+            status: ConsumedResultStatus::PartialMatch,
+        };
     }
+    ConsumedResult::default()
 }
 
 pub fn is_full_commit_by_jianpin_alignment(

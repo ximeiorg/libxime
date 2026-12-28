@@ -6,7 +6,28 @@
 use chrono::{DateTime, Datelike, Local};
 use config::Config;
 
-use crate::pinyin_map::pinyin_to_digit_code;
+/// 日期触发词自己的数字码：跳过空格/分隔符，其余字符按字母映射（非字母原样保留）。
+fn pinyin_to_digit_code(pinyin: &str) -> String {
+    let mut code = String::with_capacity(pinyin.len());
+    for ch in pinyin.chars() {
+        if ch == ' ' || ch == '\'' {
+            continue;
+        }
+        let digit = match ch.to_ascii_lowercase() {
+            'a'..='c' => '2',
+            'd'..='f' => '3',
+            'g'..='i' => '4',
+            'j'..='l' => '5',
+            'm'..='o' => '6',
+            'p'..='s' => '7',
+            't'..='v' => '8',
+            'w'..='z' => '9',
+            _ => ch,
+        };
+        code.push(digit);
+    }
+    code
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DateKind {
@@ -73,7 +94,7 @@ impl DateTranslatorConfig {
             }
             result.triggers.push(Trigger {
                 kind,
-                digit_code: pinyin_to_digit_code(&keyword),
+                digit_code: Some(pinyin_to_digit_code(&keyword)),
                 keyword,
             });
         }
@@ -91,53 +112,60 @@ pub struct DateCandidate {
 #[derive(Clone, Debug)]
 struct ChineseTrigger {
     text: &'static str,
-    digits: &'static str,
-    initials: &'static str,
-    initials_with_separator: &'static str,
+    preedit: &'static str,
+    digit_code: &'static str,
+    short_code: &'static str,
+    short_code_delim: &'static str,
     offset_days: i64,
 }
 
 const CHINESE_TRIGGERS: [ChineseTrigger; 6] = [
     ChineseTrigger {
         text: "今天",
-        digits: "518",
-        initials: "jt",
-        initials_with_separator: "5'8",
+        preedit: "j t",
+        digit_code: "5468426",
+        short_code: "518",
+        short_code_delim: "5'8",
         offset_days: 0,
     },
     ChineseTrigger {
         text: "今日",
-        digits: "517",
-        initials: "jr",
-        initials_with_separator: "5'7",
+        preedit: "j r",
+        digit_code: "54674",
+        short_code: "517",
+        short_code_delim: "5'7",
         offset_days: 0,
     },
     ChineseTrigger {
         text: "昨天",
-        digits: "918",
-        initials: "zt",
-        initials_with_separator: "9'8",
+        preedit: "z t",
+        digit_code: "9868426",
+        short_code: "918",
+        short_code_delim: "9'8",
         offset_days: -1,
     },
     ChineseTrigger {
         text: "昨日",
-        digits: "917",
-        initials: "zr",
-        initials_with_separator: "9'7",
+        preedit: "z r",
+        digit_code: "98674",
+        short_code: "917",
+        short_code_delim: "9'7",
         offset_days: -1,
     },
     ChineseTrigger {
         text: "明天",
-        digits: "618",
-        initials: "mt",
-        initials_with_separator: "6'8",
+        preedit: "m t",
+        digit_code: "64648426",
+        short_code: "618",
+        short_code_delim: "6'8",
         offset_days: 1,
     },
     ChineseTrigger {
         text: "明日",
-        digits: "617",
-        initials: "mr",
-        initials_with_separator: "6'7",
+        preedit: "m r",
+        digit_code: "646474",
+        short_code: "617",
+        short_code_delim: "6'7",
         offset_days: 1,
     },
 ];
@@ -269,16 +297,16 @@ pub fn query(
         return Some(generate(DateKind::Lunar, "nl", now));
     }
     for trigger in &CHINESE_TRIGGERS {
-        if input == trigger.digits
-            || input == trigger.initials
-            || input == trigger.initials_with_separator
+        if input == trigger.digit_code
+            || input == trigger.short_code
+            || input == trigger.short_code_delim
         {
             let target = now + chrono::Duration::days(trigger.offset_days);
             let text = format!("{}({})", trigger.text, format_compact_date(target));
             return Some(vec![DateCandidate {
                 text,
                 kind: "date_hint",
-                preedit: trigger.digits.to_string(),
+                preedit: trigger.preedit.to_string(),
             }]);
         }
     }

@@ -351,25 +351,36 @@
 
 #### 基础模型与输入
 
-- [ ] W7.1 `PinyinMap`：补全 413 音节（含缺失 9 个）、完整声调归一、从长到短的 FirstSyllableOptions、缓存与错误边界；长度/顺序差分。
-- [ ] W7.2 消费计算：从真实 RIME 候选 `end()`/code/派生拼写、声调与分隔符计算数字消费；支持用户词整段消费；与 `T9RightCommitUtils` 对齐。
-- [ ] W7.3 状态机/Buffer/Processor：完整按键、锁定、左选替换、分隔符、待发送动作、zombie RC/外部清空、从 undo/段阶段重建状态；移除不必要全局克隆与串行化。
+- [x] W7.1 `PinyinMap`：补全 413 音节（含缺失 9 个）、完整声调归一、从长到短的 FirstSyllableOptions、缓存与错误边界；长度/顺序差分。
+  - [x] 2026-12-28（D-146）：`pinyin_map` 音节表与参考逐项同序补全至 413（新增 `chua/den/dia/fiao/kei/lo/nun/rua/tei`）；`first_syllable_options` 按 `min(6, 数字长度)` 从长到短查精确码前缀、同码按音节表顺序去重、随后首键字母回退，支持 `max_results=0` 等边界；`greedy_split` 复用 `first_syllable_options(剩余,1)`；`normalize_pinyin_comment` 改为参考的精确码点声调表；`pinyin_to_digit_code` 先归一化（保留空格、丢弃标点/其他字符，归一化后为空或含空格返回 None），成功结果进入进程内缓存；`right_commit_utils::pinyin_to_digit_code` 委托同一实现。oracle 新增 `probe-pinyin-map`；新增 2041 条金文件 `tests/data/pinyin_map_golden.tsv` 与可选 C++ 实时差分（穷举 1..4 位数字、长串、非法输入、`max_results` 边界与声调/标点/Unicode）。
+- [x] W7.2 消费计算：从真实 RIME 候选 `end()`/code/派生拼写、声调与分隔符计算数字消费；支持用户词整段消费；与 `T9RightCommitUtils` 对齐。
+  - [x] 2026-12-28（D-148）：`right_commit_utils` 逐项对齐参考（`parse_syllables` 仅 5 个 ASCII 分隔符且保留含 ASCII 字母 token；消费逐音节字节比较、多音节首音节失败返回 NoMatch、回退改为 `FirstSyllableOptions(segment,1)` 并去除非参考 `first_syllable_length`）；新增 `count_digits_in_prefix(rime_input,end)` 复刻候选 `end()` 换算。oracle 新增 `probe-right-commit-utils`，金文件 `tests/data/right_commit_utils_golden.tsv`（857 例）覆盖 ParseSyllables/消费/简拼对齐/全选消费/SELECTION 提交，另加可选 C++ 实时差分与声调/分隔符直接断言。API 新增 `XimeApi::t9_query_rime_candidate`：按归一化 comment + text 双条件匹配当前菜单真实候选，返回 `end()` 换算数字消费、候选 `code`、文本与 `is_t9_user`；`processor::right_commit` 接收 `rime_consumed_digits` 优先值，JNI `nativeT9SelectCandidate` 接入查询；真实 RIME 派生数字输入测试覆盖 `64426`、`64'426`、声调候选与同注释不同文本。用户词 `is_t9_user` 标记已进入查询结果，整段消费策略分支随 W7.4/W7.9 用户词召回落地。
+- [x] W7.3 状态机/Buffer/Processor：完整按键、锁定、左选替换、分隔符、待发送动作、zombie RC/外部清空、从 undo/段阶段重建状态；移除不必要全局克隆与串行化。
+  - [x] 2026-12-28（D-152）：`T9Processor` 改为持有 `Arc<Mutex<SharedT9>>`（活跃共享指针，JNI 静态入口直接复用，不再每键克隆/回写）；补齐 `1`/`'` 分隔符空输入语义、锁定左栏（`separator_consumed_digits` 与首分隔符）、左选/替换选择（`HandleLeftSelectChoice`/`HandleSelectionReplacementChoice`）、`left_panel_mode` 自动/显式判定、zombie RC 待发送动作与 `FlushRimeInput`、外部清空状态同步、回退后从 undo 派生状态机、回退撤销右选计数；`StateMachine` 在 Idle/Input 清空 `confirmed_pinyin_before_selection` 与消费历史空串边界；关闭 API 测试期望按参考改为先删末尾分隔符。
   - [x] 2026-12-19：`t9-nav-left` 的 5 条登记（nav-left 状态机差异）实为 `Navigator` 普通 Left 光标导航差异（C++ stacked 键位下 Left 直达 Navigator），随 W2.5 对齐消解，连同 W7.6 2 条、W7.9 1 条清零（见 D-120）
 
 #### 右选、撤销与过滤
 
-- [ ] W7.4 拆分并移植三种右选策略：apostrophe、letter-buffer、digit-segment 的全部分支、回退、部分/全提交收尾、清 undo/分隔符及异常防御。
-- [ ] W7.5 UndoModel：`delete_min_pos`、全拼/简拼阶段、TailConsume、删除位置比较、联动撤销防连击、删除操作栈同步；替换生产路径 `expect`。
-- [ ] W7.6 T9Filter：默认值与 script translator 判定、全数字前置条件、真实 Phrase 单音节单汉字/非 completion 校验、惰性 100 项窗口、`'t9` 包装/genuine/码缓存。
+- [x] W7.4 拆分并移植三种右选策略：apostrophe、letter-buffer、digit-segment 的全部分支、回退、部分/全提交收尾、清 undo/分隔符及异常防御。
+  - [x] 2026-12-28（D-153）：新增 `apostrophe_strategy.rs`、`letter_buffer_strategy.rs`，补齐 `DigitSegmentStrategy::handle`；`T9RightCommitHandler` 重写为参考协调器（路线分类、消费计算、`RemoveConsumedSelections`、`RestorePrevState`、策略分发、undo 同步/全提交清空、`is_t9_user_word` 整段消费），`RightCommitContext` 携带 `undo_model`；`T9Processor` JNI 传入 `is_t9_user`；75 项右选处理器测试与 49 项撤销模型测试全过。
+- [x] W7.5 UndoModel：`delete_min_pos`、全拼/简拼阶段、TailConsume、删除位置比较、联动撤销防连击、删除操作栈同步；替换生产路径 `expect`。
+  - [x] 2026-12-28（D-154）：`undo_model.rs` 按参考完整重写：`delete_min_pos`/`delete_mode`/`last_backspace_undid_commit`、`AbbrevBackspace`、`TryUndoLinkedCommit` 防连击、`LastUnassignedDigitFullPos`/`LastSeparatorFullPos`/`FullPos`、`DeleteLastActiveElement`、`UndoOp` 释放回收/merge_first/LC 栈移除/TailConsume 顺序恢复、`ResetDeletePhase`、`ToBuffer` 越界分隔符钳制与空段跳过；移除生产 `expect`。
+- [x] W7.6 T9Filter：默认值与 script translator 判定、全数字前置条件、真实 Phrase 单音节单汉字/非 completion 校验、惰性 100 项窗口、`'t9` 包装/genuine/码缓存。
+  - [x] 2026-12-28（D-155）：新增 `is_promotable_single`（真实候选为 `PhraseCandidate`、`code` 单音节、文本单个汉字且 Unicode≥0x3400、非 completion、start=0），提权窗口与显式配置路径共用；`T9PreeditCandidate` 保持 `'t9` 类型后缀与 genuine 解包；`convert_candidate` 缓存 Phrase 真实码，API 候选查询在 `code()` 缺失时回退缓存；`T9EngineFilter` 全数字门控与默认每页上限保持。
   - [x] 本轮：默认 `promote_after=5`（有 script_translator）+ 数字门控 + 窗口首项/头部末项重叠提权，重复单字由 uniquifier 合并成 `uniquified`（消解合成账本 W7.3 51 条 cand4 差异）；共用 `promote_single_chars_window` 供影子管线与引擎 filter；新增 API 回归 `t9_default_promotion_marks_duplicate_single_as_uniquified`。剩余 W7.3 5 条为 nav-left/delete 状态机差异。
-- [ ] W7.7 面板状态：unassigned 非空清零、selection digits/separator 多级回退、候选选中与 JNI 视图一致。
+- [x] W7.7 面板状态：unassigned 非空清零、selection digits/separator 多级回退、候选选中与 JNI 视图一致。
+  - [x] 2026-12-28（D-149）：`get_left_panel_state` 对齐参考——`unassigned` 非空时清空 `selected_pinyin` / `selected_digit_length`；`panel_digits` 按 `unassigned → selection_candidate_digits → separator_consumed_digits` 多级回退；`get_first_syllable_options` 接入 `pinyin_map` 完整列表并输出 `pinyin|len` 项；`t9_panel_state_test` 增加 4 项断言。
 
 #### 翻译、学习与接线
 
-- [ ] W7.8 DateTranslator：完整 keyword/全拼数字码/简拼/声调分隔/中文触发/农历别名；真实 Translator 合并排序；去掉错误 `jt` 或改为参考规则。
-- [ ] W7.9 用户词闭环：候选捕获编码→Memory 优先 RIME userdb、不可解析才落 T9 数字库；Forget 回滚；数字库 lookup 真正参与召回/调频；正确事务、声调/规则编码/Prism 兜底。
-- [ ] W7.10 组件注册：`t9_processor/t9_filter/t9_date_translator` 真实注册，按参考生成并维护 schema 补丁；JNI `nativeEnsureT9SchemaPatches` 不再假成功。
+- [x] W7.8 DateTranslator：完整 keyword/全拼数字码/简拼/声调分隔/中文触发/农历别名；真实 Translator 合并排序；去掉错误 `jt` 或改为参考规则。
+  - [x] 2026-12-28（D-150）：中文触发词表对齐参考字段（preedit `j t`、digit_code `5468426`、short_code `518`、short_code_delim `5'8` 等）；本地 `pinyin_to_digit_code` 去除空格与 `'` 后按字母映射；API `T9DateTranslation` 携带 `idx` 并按参考 `Compare` 规则决定候选插入位置；`t9_date_translator_test` 4 项与 API `t9_date_translator_idx_controls_insert_position` 通过。
+- [x] W7.9 用户词闭环：候选捕获编码→Memory 优先 RIME userdb、不可解析才落 T9 数字库；Forget 回滚；数字库 lookup 真正参与召回/调频；正确事务、声调/规则编码/Prism 兜底。
+  - [x] 2026-12-28（D-156）：API 新增 `Session::t9_memorize`/`t9_forget` 与门面封装：右选查询缓存 (text, code) 捕获栈；记忆优先按 Syllabifier+Prism 解析音节到词典原生音节码（带声调/规则派生兜底）写 RIME userdb 并持久化，不可解析返回 false 由 JNI 回退数字词库；Forget 先校验捕获 (text、音节数) 用捕获码回滚，再回退解析；JNI `nativeT9SelectCandidate` 不再无条件写数字库、透传 `is_t9_user`，`nativeT9Memorize/Forget` 先走 userdb 再回退。参考当前版本已移除 `t9_user_translator` 数字库召回，召回统一由 RIME userdb 承担；`T9DigitUserDict::lookup` 接口保留供外部查询。
+- [x] W7.10 组件注册：`t9_processor/t9_filter/t9_date_translator` 真实注册，按参考生成并维护 schema 补丁；JNI `nativeEnsureT9SchemaPatches` 不再假成功。
+  - [x] 2026-12-28（D-151）：`crates/jni/src/lib.rs` 核对 `ensure_t9_schema_patches` 与参考 `DoEnsureT9SchemaPatches` 的 schema 解析、T9 判定、托管块迁移、packs 修复与 `EnsureT9PackDictFile`/`T9PackTableBinMissing` 返回值语义；补齐 schema 文件存在但内容为空时的扩展名探查差异；抽出可测的 `ensure_t9_schema_patches_in(schema, user_dir, shared_dir)` 并新增 6 项测试（非 T9 跳过、组件注入幂等、schema_id 字段与 preedit filter 判定、畸形 packs 修复与 dict/table 判定、旧补丁迁移、导入词库块修复落盘）。
 - [ ] W7.11 将 C++ T9 全部场景迁移为参考差分（不仅镜像单测），补跨轮状态机序列与用户词持久化测试。
+  - [x] 2026-12-28（D-157）：新增跨轮状态机序列测试 `t9_cross_round_state_sequence_stays_consistent`（输入→分词→退格→左选→面板态→撤销）、T9 用户词 userdb 持久化/重启召回/回滚测试 `t9_memorize_prefers_rime_userdb_and_forgets`，既有右选 75 项与撤销 49 项场景测试、pinyin_map/right_commit_utils 金文件与 C++ 实时差分保持通过；合成 golden 382 cases 0 差异。剩余：真实 `t9_real` 套件需 `T9_DATA_DIR`（t9_pinyin.dict.yaml），本机仅有本地方案副本与旧 golden 不一致，未作为权威差分运行。
 
 **验收：** 左选/右选/替换、输入/选择/撤销全组合序列与参考一致；数字用户词学习可被下一轮召回并跨重启持久化；所有 T9 schema 自动补丁可用；JNI 面板和操作不再空转。
 

@@ -1,6 +1,75 @@
-use crate::buffer::T9Buffer;
+use crate::buffer::{SyllableOption, T9Buffer};
+use crate::right_commit_handler::{RightCommitContext, T9RightCommitHandler};
 use crate::right_commit_utils::compute_consumed_digits_from_pinyin;
+use crate::state_machine::T9State;
+use crate::string_utils::drop_prefix;
 use crate::syllable_alignment::SyllableAlignment;
+
+pub struct DigitSegmentStrategy;
+
+impl DigitSegmentStrategy {
+    pub fn handle(
+        owner: &T9RightCommitHandler,
+        ctx: &mut RightCommitContext,
+        remaining_digits: &str,
+        prev_opt: Option<&SyllableOption>,
+        prev_digits: Option<&str>,
+        prev_confirmed: &str,
+    ) -> bool {
+        let buf = ctx.input_buffer.clone();
+        let segment = buf.unassigned().to_string();
+        let mut consumed_count = segment.len() as i32 - remaining_digits.len() as i32;
+        if consumed_count < 0 {
+            consumed_count = 0;
+        }
+        let mut locked_digits = 0i32;
+        if prev_opt.is_some() && !buf.selections.is_empty() {
+            locked_digits = prev_digits.map_or(segment.len() as i32, |digits| digits.len() as i32);
+        }
+        let max_consumable = segment.len() as i32 - locked_digits;
+        if max_consumable <= 0 {
+            if consumed_count > 0 {
+                owner.clear_and_enter_idle(ctx);
+                return true;
+            }
+            ctx.left_column_locked = false;
+            let history = ctx.state_machine.selection_history().to_vec();
+            ctx.state_machine.restore_from(
+                if prev_opt.is_some() {
+                    T9State::Selection
+                } else {
+                    T9State::Input
+                },
+                prev_opt.cloned(),
+                prev_digits.map(ToString::to_string),
+                "",
+                history,
+            );
+            return false;
+        }
+        if consumed_count > max_consumable {
+            consumed_count = max_consumable;
+        }
+        let remaining = drop_prefix(&segment, consumed_count);
+        if remaining.is_empty() {
+            ctx.input_buffer = T9Buffer::default();
+        } else {
+            ctx.input_buffer = T9Buffer {
+                digit_sequence: buf.digit_sequence.clone(),
+                selections: Vec::new(),
+                consumed_count: buf.consumed_count + consumed_count,
+                total_digits_entered: buf.total_digits_entered,
+                separator_positions: Vec::new(),
+            };
+        }
+        ctx.left_column_locked = false;
+        if ctx.input_buffer.is_empty() {
+            ctx.transition_to_idle();
+            return true;
+        }
+        owner.restore_prev_state(ctx, prev_opt, prev_digits, prev_confirmed)
+    }
+}
 
 /// 计算 DigitSegment 路径应消费的数字位数。
 pub fn compute_consumed_count(

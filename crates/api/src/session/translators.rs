@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use engine::candidate::SimpleCandidate;
+use engine::candidate::{CandidatePtr, SimpleCandidate};
 use engine::context::Context;
 use engine::segmentation::Segmentation;
 use engine::translation::{FifoTranslation, Translation};
@@ -157,6 +157,53 @@ impl T9DateTranslator {
     }
 }
 
+/// 按 `t9/date_translator/idx` 控制插入位置（参考 `T9DateTranslation::Compare`）。
+struct T9DateTranslation {
+    inner: FifoTranslation,
+    idx: usize,
+}
+
+impl T9DateTranslation {
+    fn new(idx: usize) -> Self {
+        Self {
+            inner: FifoTranslation::new(),
+            idx,
+        }
+    }
+
+    fn append(&mut self, candidate: CandidatePtr) {
+        self.inner.append(candidate);
+    }
+}
+
+impl Translation for T9DateTranslation {
+    fn next(&mut self) -> bool {
+        self.inner.next()
+    }
+
+    fn peek(&mut self) -> Option<CandidatePtr> {
+        self.inner.peek()
+    }
+
+    fn exhausted(&self) -> bool {
+        self.inner.exhausted()
+    }
+
+    fn set_exhausted(&mut self, exhausted: bool) {
+        self.inner.set_exhausted(exhausted);
+    }
+
+    fn compare(&mut self, _other: Option<&mut dyn Translation>, previous: &[CandidatePtr]) -> i32 {
+        if self.exhausted() {
+            return 1;
+        }
+        if previous.len() < self.idx.saturating_sub(1) {
+            return 1;
+        }
+        -1
+    }
+}
+
 impl Translator for T9DateTranslator {
     fn translate(
         &mut self,
@@ -164,14 +211,14 @@ impl Translator for T9DateTranslator {
         _segmentation: &Segmentation,
     ) -> Option<Box<dyn Translation>> {
         let candidates = plugin_t9::date_translator::query_now(&self.config, input)?;
-        let mut translation = FifoTranslation::new();
+        let mut translation = T9DateTranslation::new(self.config.idx);
         for candidate in candidates {
             translation.append(std::sync::Arc::new(
                 SimpleCandidate::new(candidate.kind, 0, input.len(), candidate.text)
                     .with_preedit(candidate.preedit),
             ));
         }
-        if translation.size() == 0 {
+        if translation.inner.size() == 0 {
             None
         } else {
             Some(Box::new(translation))

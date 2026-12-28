@@ -144,3 +144,62 @@ fn panel_state_string_uses_state_names() {
     let text = plugin_t9::panel_state::get_left_panel_state_string(&context);
     assert!(text.starts_with("IDLE;"), "{text}");
 }
+
+#[test]
+fn unassigned_nonempty_clears_selected_option_view() {
+    let buffer = T9Buffer::new("543");
+    let mut machine = T9StateMachine::new();
+    machine.enter_selection(SyllableOption::new("ji", 2), "54", "");
+    let context = make_context(&buffer, &machine, false, None);
+    let mut data = LeftPanelStateData::default();
+    get_left_panel_state(&context, &mut data);
+    assert_eq!(data.state, LeftPanelState::Selection);
+    assert!(data.selected_pinyin.is_empty());
+    assert_eq!(data.selected_digit_length, 0);
+    assert_eq!(data.selection_candidate_digits, "54");
+    assert_eq!(data.panel_digits, "543");
+}
+
+#[test]
+fn empty_unassigned_falls_back_to_selection_candidate_digits() {
+    let buffer = T9Buffer::default();
+    let mut machine = T9StateMachine::new();
+    machine.enter_selection(SyllableOption::new("ji", 2), "54", "");
+    let context = make_context(&buffer, &machine, false, None);
+    let mut data = LeftPanelStateData::default();
+    get_left_panel_state(&context, &mut data);
+    assert_eq!(data.selected_pinyin, "ji");
+    assert_eq!(data.selected_digit_length, 2);
+    assert_eq!(data.panel_digits, "54");
+}
+
+#[test]
+fn idle_state_clears_stale_panel_digits() {
+    let buffer = T9Buffer::default();
+    let machine = T9StateMachine::new();
+    let context = make_context(&buffer, &machine, false, None);
+    let mut data = LeftPanelStateData {
+        panel_digits: "stale".to_string(),
+        ..LeftPanelStateData::default()
+    };
+    get_left_panel_state(&context, &mut data);
+    assert!(data.panel_digits.is_empty());
+}
+
+#[test]
+fn first_syllable_options_returns_full_pinyin_map() {
+    let mut out = vec!["stale".to_string()];
+    plugin_t9::panel_state::get_first_syllable_options("54", 12, &mut out);
+    assert_eq!(
+        out,
+        vec![
+            "ji|2".to_string(),
+            "li|2".to_string(),
+            "j|1".to_string(),
+            "k|1".to_string(),
+            "l|1".to_string()
+        ]
+    );
+    plugin_t9::panel_state::get_first_syllable_options("", 12, &mut out);
+    assert!(out.is_empty());
+}

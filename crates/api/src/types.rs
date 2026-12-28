@@ -12,6 +12,15 @@ pub struct XimeContext {
     pub highlighted_candidate: usize,
 }
 
+/// T9 右边候选匹配到的真实 RIME 候选信息。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct T9RimeCandidate {
+    pub consumed_digits: i32,
+    pub code: Option<String>,
+    pub text: String,
+    pub is_t9_user: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryTranslatorConfig {
     pub input: String,

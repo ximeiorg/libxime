@@ -152,3 +152,91 @@ fn candidates_54_returns_pinyin_strings() {
     assert!(values.iter().any(|value| value == "ji"));
     assert!(values.iter().any(|value| value == "li"));
 }
+
+fn option(pinyin: &str, digit_length: i32) -> SyllableOption {
+    SyllableOption::new(pinyin, digit_length)
+}
+
+#[test]
+fn first_syllable_options_covers_all_413_syllables() {
+    let missing = [
+        ("chua", "2482"),
+        ("den", "336"),
+        ("dia", "342"),
+        ("fiao", "3426"),
+        ("kei", "534"),
+        ("lo", "56"),
+        ("nun", "686"),
+        ("rua", "782"),
+        ("tei", "834"),
+    ];
+    for (pinyin, digits) in missing {
+        let options = first_syllable_options(digits, 100);
+        assert!(
+            options
+                .iter()
+                .any(|option| option.pinyin == pinyin
+                    && option.digit_length == digits.len() as i32),
+            "缺少音节 {pinyin} ({digits})，得到 {:?}",
+            pinyins_of(&options)
+        );
+    }
+}
+
+#[test]
+fn first_syllable_options_matches_reference_order_and_lengths() {
+    assert_eq!(
+        first_syllable_options("54", 12),
+        vec![
+            option("ji", 2),
+            option("li", 2),
+            option("j", 1),
+            option("k", 1),
+            option("l", 1),
+        ]
+    );
+    assert_eq!(
+        first_syllable_options("482", 12),
+        vec![
+            option("gua", 3),
+            option("hua", 3),
+            option("gu", 2),
+            option("hu", 2),
+            option("g", 1),
+            option("h", 1),
+            option("i", 1),
+        ]
+    );
+    assert_eq!(
+        first_syllable_options("2", 12),
+        vec![option("a", 1), option("b", 1), option("c", 1)]
+    );
+}
+
+#[test]
+fn first_syllable_options_max_results_boundaries() {
+    assert_eq!(first_syllable_options("54", 0), vec![option("ji", 2)]);
+    assert!(first_syllable_options("5", 0).is_empty());
+    assert!(first_syllable_options("2", 0) == vec![option("a", 1)]);
+    assert_eq!(first_syllable_options("54", 1), vec![option("ji", 2)]);
+    assert_eq!(
+        first_syllable_options("54", 2),
+        vec![option("ji", 2), option("li", 2)]
+    );
+}
+
+#[test]
+fn pinyin_to_digit_code_normalizes_tones_and_ignores_punctuation() {
+    assert_eq!(pinyin_to_digit_code("lì").as_deref(), Some("54"));
+    assert_eq!(pinyin_to_digit_code("LÌ").as_deref(), Some("54"));
+    assert_eq!(pinyin_to_digit_code("j@i").as_deref(), Some("54"));
+    assert_eq!(pinyin_to_digit_code("zh'ang").as_deref(), Some("94264"));
+    assert_eq!(pinyin_to_digit_code("ü").as_deref(), Some("8"));
+    assert_eq!(pinyin_to_digit_code("ń").as_deref(), Some("6"));
+    assert_eq!(pinyin_to_digit_code("ḿ").as_deref(), Some("6"));
+    assert_eq!(pinyin_to_digit_code("Ü").as_deref(), Some("8"));
+    assert_eq!(pinyin_to_digit_code("jì huà"), None);
+    assert_eq!(pinyin_to_digit_code(""), None);
+    assert_eq!(pinyin_to_digit_code("@#$"), None);
+    assert_eq!(pinyin_to_digit_code("İ"), None);
+}

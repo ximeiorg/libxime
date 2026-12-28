@@ -458,7 +458,7 @@ impl Session {
                     // 靠它避免首项重复）。
                     let flags: Vec<bool> = collected
                         .iter()
-                        .map(|candidate| candidate.text().chars().count() == 1)
+                        .map(plugin_t9::filter_component::is_promotable_single)
                         .collect();
                     let order = plugin_t9::filter::build_single_char_promotion_order(
                         &flags,
