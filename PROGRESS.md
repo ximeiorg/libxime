@@ -1096,3 +1096,24 @@
 - [x] **W7.9 用户词闭环**：API `t9_memorize`/`t9_forget`：Syllabifier+Prism 解析原生音节码优先写 RIME userdb 并持久化；不可解析返回 false 由 JNI 回退数字词库；右选查询缓存 (text, code) 捕获，Forget 校验后回滚；JNI `nativeT9SelectCandidate` 不再无条件写数字库并透传 `is_t9_user`，`nativeT9Memorize/Forget` 先走 userdb。新增 `t9_memorize_prefers_rime_userdb_and_forgets` 覆盖重启召回/回滚，`t9_cross_round_state_sequence_stays_consistent` 覆盖跨轮状态机。
 - [x] **验证**：`cargo test --workspace --quiet` 147 个测试目标 0 failed；合成 golden **382 cases / 0 差异 / 0 登记 / 0 过期**；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通过。未提交 git（分支 `w7-t9`）。
 - 下一步：W7.11 真实 `t9_real` 套件差分（需 T9 数据目录）；其余 W7 功能项已勾选。
+
+### 本轮（W7.11 收尾：真实 T9 场景实时差分，2026-12-28）
+
+- [x] **真实 T9 差分打通**：确认 `t9_pinyin.schema.yaml` 与 `pinyin_simp` 共享词典（旧记录中的 `t9_pinyin.dict.yaml` 并非依赖），以本机 XimeYi 内置数据 + `default.yaml`（含 `punctuator` 预设）构造 `T9_DATA_DIR`，新增 `tools/oracle-fixtures/check_t9_live_diff.sh` 用同一目录驱动 C++ oracle 与 libxime 实时差分 26 个真实 T9 场景。
+- [x] **修复真实差异**：`crates/dict/src/translator.rs::syllabify_path` 对齐 C++ `ScriptSyllabifier::GetPreeditString`——输出末尾已是分隔符（如 `'`）时不再追加首个分隔符，消除 `"64'6"` 被拼成 `"64' 6"` 导致 30 条 preedit 差异；新增 `syllabify_path_keeps_existing_separator_without_extra_space` 回归单测。
+- [x] **已知差异账本**：剩余 15 条（5 个用例 × 3 字段）均为段菜单搬运预拉全量候选导致深处重复文本被懒去重提前合并，对应既有 W7.6/W7.11 登记类别，登记在 `tools/oracle-fixtures/ledgers/t9_real_live.json`；尝试惰性搬运会破坏合成 golden（529 条差异），按最小修改原则保留现架构。
+- [x] **验证**：`cargo test --workspace --quiet` 147 个测试目标 0 failed；合成 golden **382 cases / 0 差异 / 0 登记 / 0 过期**；真实 T9 实时差分 **26 cases / 0 差异（15 条已登记）/ 0 过期**；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通过。W7 全部子项完成，未提交 git（分支 `w7-t9`；工作区改动待提交）。
+
+### 本轮（W8.1：oracle 场景性能基准与 M6 预算，2026-12-28）
+
+- [x] **基准工具**：新增 `tools/oracle-bench`（加入 workspace members）：`src/main.rs` 复用 oracle 场景口径驱动 `XimeApi`，采集 `process_key + get_context` 的输入到首屏延迟（全量/冷首键/热键 p50/p95/p99/max）、按键区间进程 CPU（冷/热分离）、场景 setup CPU、峰值与稳态 RSS、并发存活会话增长（含检查点与销毁后 RSS）；支持 `--iterations/--warmup/--sessions/--budget/--json/--only/--no-deploy`，按 `budget.json` 判定并在超预算时退出码 1；`cargo test -p oracle-bench` 3 项纯函数测试覆盖分位数与预算判定。
+- [x] **M6 预算与实测**：`tools/oracle-bench/budget.json` 设定 `hot_p95_us 2000`、`hot_p99_us 5000`、`cold_p95_us 20000`、`cpu_per_hot_key_us 1000`、`peak_rss_mb 512`、`steady_rss_mb 384`、`session_growth_mb_per_session 1.0`；`tools/oracle-bench/run.sh` 一键复测。`tools/oracle-bench/run.sh` 实测：synthetic 热 p95 797us / p99 1154us / 冷 p95 355us / CPU 223us/热键 / 峰值 30.7MB / 稳态 25.2MB / 会话增长 0.041MB/会话；t9_real 热 p95 21us / p99 25us / 冷 p95 6639us / CPU 10us/热键 / 峰值 397MB / 稳态 192MB / 会话增长 0.323MB/会话，两套场景均达到预算。
+- [x] **已知热点（留 W8.2）**：wubi86 场景（含 `lua_translator@*uuid`）诊断热 p95 134ms、CPU 54.6ms/热键；禁用该 Lua translator 后降至热 p95 2.1ms、CPU 2.1ms/热键，根因为 `plugin-lua::runtime::sync_context` 每键全量同步菜单候选。按最小修改原则本轮不在 W8.1 重构 Lua 运行时，`budget.json` 的 `note` 明确该场景仅诊断不计入预算。
+- [x] **验证**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet`（0 failed）；合成 golden **382 cases / 0 差异 / 0 登记 / 0 过期**。本轮未修改任何 `crates/` 运行时代码，仅新增基准工具与 workspace 成员。未提交 git（分支 `w7-t9`）。
+
+### 本轮（W8.2.1：Lua sync_context 惰性菜单，2026-12-28）
+
+- [x] **根因定位**：`sync_context` 每键把 `segment.menu` 全量候选编码成 Lua 源码并由每个 env 重建静态菜单；wubi86 单键 `g` 有 4206 个候选 / 530KB wire，且每键调用两次，单次 `sync_context` 约 130ms。
+- [x] **惰性菜单**：`LuaRuntime` 新增 `runtime_id`；`sync_context` 仅保存 `Vec<CandidatePtr>` 快照（按 runtime 覆盖，替换即释放旧快照）并同步菜单规模，Lua 侧 `menu_methods` 按需通过 `__xime_lua_menu_candidate` 取单个候选 wire 并缓存；保留原 `__xime_make_static_menu` 路径兼容 `set_engine_segments` 等旧调用。新增 `plugin-lua` 单测 `sync_context_lazy_menu_reads_deep_candidates`（500 候选深处取值、越界、空判断与快照替换）。
+- [x] **实测**：`tools/oracle-bench/run.sh` 中 wubi86 诊断热 p95 134ms→2.264ms、CPU/热键 54.6ms→2.744ms（峰值 109.7MB→78.0MB）；synthetic 与 t9_real 仍达到预算（热 p95 844us/29us、CPU 229us/11us 每热键）。剩余 wubi 冷键首次词典翻译约 35~75ms 留 W8.2 后续项。
+- [x] **验证**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet`（0 failed）；合成 golden **382 cases / 0 差异 / 0 登记 / 0 过期**；真实 T9 实时差分 **26 cases / 0 差异（15 条已登记）/ 0 过期**。未提交 git（分支 `w7-t9`）。

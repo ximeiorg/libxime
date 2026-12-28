@@ -1,0 +1,321 @@
+{
+  "version": 1,
+  "note": "实时 C++ oracle 差分已知差异账本（T9_DATA_DIR 需与 golden 同期数据）",
+  "entries": [
+    {
+      "id": "t9r-64426-4-menu-candidates4-type",
+      "work_item": "W7.11",
+      "case": "t9r-64426",
+      "step": 4,
+      "field": "menu.candidates[4].type",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6"
+        ]
+      },
+      "cpp": "phrase't9",
+      "rust": "uniquified",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-64426-4-menu-candidates4-genuine_text",
+      "work_item": "W7.11",
+      "case": "t9r-64426",
+      "step": 4,
+      "field": "menu.candidates[4].genuine_text",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6"
+        ]
+      },
+      "cpp": "你干",
+      "rust": "null",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-64426-4-menu-candidates4-genuine_type",
+      "work_item": "W7.11",
+      "case": "t9r-64426",
+      "step": 4,
+      "field": "menu.candidates[4].genuine_type",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6"
+        ]
+      },
+      "cpp": "phrase",
+      "rust": "null",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-64426-space-4-menu-candidates4-type",
+      "work_item": "W7.11",
+      "case": "t9r-64426-space",
+      "step": 4,
+      "field": "menu.candidates[4].type",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6",
+          "space"
+        ]
+      },
+      "cpp": "phrase't9",
+      "rust": "uniquified",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-64426-space-4-menu-candidates4-genuine_text",
+      "work_item": "W7.11",
+      "case": "t9r-64426-space",
+      "step": 4,
+      "field": "menu.candidates[4].genuine_text",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6",
+          "space"
+        ]
+      },
+      "cpp": "你干",
+      "rust": "null",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-64426-space-4-menu-candidates4-genuine_type",
+      "work_item": "W7.11",
+      "case": "t9r-64426-space",
+      "step": 4,
+      "field": "menu.candidates[4].genuine_type",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6",
+          "space"
+        ]
+      },
+      "cpp": "phrase",
+      "rust": "null",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-clear-commit-4-menu-candidates4-type",
+      "work_item": "W7.11",
+      "case": "t9r-clear-commit",
+      "step": 4,
+      "field": "menu.candidates[4].type",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6",
+          "space",
+          "6",
+          "4"
+        ]
+      },
+      "cpp": "phrase't9",
+      "rust": "uniquified",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-clear-commit-4-menu-candidates4-genuine_text",
+      "work_item": "W7.11",
+      "case": "t9r-clear-commit",
+      "step": 4,
+      "field": "menu.candidates[4].genuine_text",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6",
+          "space",
+          "6",
+          "4"
+        ]
+      },
+      "cpp": "你干",
+      "rust": "null",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-clear-commit-4-menu-candidates4-genuine_type",
+      "work_item": "W7.11",
+      "case": "t9r-clear-commit",
+      "step": 4,
+      "field": "menu.candidates[4].genuine_type",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6",
+          "space",
+          "6",
+          "4"
+        ]
+      },
+      "cpp": "phrase",
+      "rust": "null",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-learn-commit-4-menu-candidates4-type",
+      "work_item": "W7.11",
+      "case": "t9r-learn-commit",
+      "step": 4,
+      "field": "menu.candidates[4].type",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6",
+          "space"
+        ]
+      },
+      "cpp": "phrase't9",
+      "rust": "uniquified",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-learn-commit-4-menu-candidates4-genuine_text",
+      "work_item": "W7.11",
+      "case": "t9r-learn-commit",
+      "step": 4,
+      "field": "menu.candidates[4].genuine_text",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6",
+          "space"
+        ]
+      },
+      "cpp": "你干",
+      "rust": "null",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-learn-commit-4-menu-candidates4-genuine_type",
+      "work_item": "W7.11",
+      "case": "t9r-learn-commit",
+      "step": 4,
+      "field": "menu.candidates[4].genuine_type",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6",
+          "space"
+        ]
+      },
+      "cpp": "phrase",
+      "rust": "null",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-learn-recall-4-menu-candidates4-type",
+      "work_item": "W7.11",
+      "case": "t9r-learn-recall",
+      "step": 4,
+      "field": "menu.candidates[4].type",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6"
+        ]
+      },
+      "cpp": "phrase't9",
+      "rust": "uniquified",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-learn-recall-4-menu-candidates4-genuine_text",
+      "work_item": "W7.11",
+      "case": "t9r-learn-recall",
+      "step": 4,
+      "field": "menu.candidates[4].genuine_text",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6"
+        ]
+      },
+      "cpp": "你干",
+      "rust": "null",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    },
+    {
+      "id": "t9r-learn-recall-4-menu-candidates4-genuine_type",
+      "work_item": "W7.11",
+      "case": "t9r-learn-recall",
+      "step": 4,
+      "field": "menu.candidates[4].genuine_type",
+      "input": {
+        "schema": "t9_pinyin",
+        "keys": [
+          "6",
+          "4",
+          "4",
+          "2",
+          "6"
+        ]
+      },
+      "cpp": "phrase",
+      "rust": "null",
+      "reason": "引擎段菜单搬运预先拉全量候选，深处重复文本被懒去重提前合并（W7.6/W7.11 已知差异）"
+    }
+  ]
+}

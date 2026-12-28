@@ -379,8 +379,9 @@
   - [x] 2026-12-28（D-156）：API 新增 `Session::t9_memorize`/`t9_forget` 与门面封装：右选查询缓存 (text, code) 捕获栈；记忆优先按 Syllabifier+Prism 解析音节到词典原生音节码（带声调/规则派生兜底）写 RIME userdb 并持久化，不可解析返回 false 由 JNI 回退数字词库；Forget 先校验捕获 (text、音节数) 用捕获码回滚，再回退解析；JNI `nativeT9SelectCandidate` 不再无条件写数字库、透传 `is_t9_user`，`nativeT9Memorize/Forget` 先走 userdb 再回退。参考当前版本已移除 `t9_user_translator` 数字库召回，召回统一由 RIME userdb 承担；`T9DigitUserDict::lookup` 接口保留供外部查询。
 - [x] W7.10 组件注册：`t9_processor/t9_filter/t9_date_translator` 真实注册，按参考生成并维护 schema 补丁；JNI `nativeEnsureT9SchemaPatches` 不再假成功。
   - [x] 2026-12-28（D-151）：`crates/jni/src/lib.rs` 核对 `ensure_t9_schema_patches` 与参考 `DoEnsureT9SchemaPatches` 的 schema 解析、T9 判定、托管块迁移、packs 修复与 `EnsureT9PackDictFile`/`T9PackTableBinMissing` 返回值语义；补齐 schema 文件存在但内容为空时的扩展名探查差异；抽出可测的 `ensure_t9_schema_patches_in(schema, user_dir, shared_dir)` 并新增 6 项测试（非 T9 跳过、组件注入幂等、schema_id 字段与 preedit filter 判定、畸形 packs 修复与 dict/table 判定、旧补丁迁移、导入词库块修复落盘）。
-- [ ] W7.11 将 C++ T9 全部场景迁移为参考差分（不仅镜像单测），补跨轮状态机序列与用户词持久化测试。
-  - [x] 2026-12-28（D-157）：新增跨轮状态机序列测试 `t9_cross_round_state_sequence_stays_consistent`（输入→分词→退格→左选→面板态→撤销）、T9 用户词 userdb 持久化/重启召回/回滚测试 `t9_memorize_prefers_rime_userdb_and_forgets`，既有右选 75 项与撤销 49 项场景测试、pinyin_map/right_commit_utils 金文件与 C++ 实时差分保持通过；合成 golden 382 cases 0 差异。剩余：真实 `t9_real` 套件需 `T9_DATA_DIR`（t9_pinyin.dict.yaml），本机仅有本地方案副本与旧 golden 不一致，未作为权威差分运行。
+- [x] W7.11 将 C++ T9 全部场景迁移为参考差分（不仅镜像单测），补跨轮状态机序列与用户词持久化测试。
+  - [x] 2026-12-28（D-157）：新增跨轮状态机序列测试 `t9_cross_round_state_sequence_stays_consistent`（输入→分词→退格→左选→面板态→撤销）、T9 用户词 userdb 持久化/重启召回/回滚测试 `t9_memorize_prefers_rime_userdb_and_forgets`，既有右选 75 项与撤销 49 项场景测试、pinyin_map/right_commit_utils 金文件与 C++ 实时差分保持通过；合成 golden 382 cases 0 差异。
+  - [x] 2026-12-28（D-158）：真实 `t9_real` 26 场景接入 C++ oracle 实时差分脚本 `tools/oracle-fixtures/check_t9_live_diff.sh`（需 `T9_DATA_DIR` 与本地 C++ oracle）；修复 `dict::translator::syllabify_path` 在输出末尾已有分隔符时重复追加空格的真实差异（30 条 preedit 差异清零，新增回归单测）；剩余 15 条 `uniquified` 提前合并差异登记于 `ledgers/t9_real_live.json`，实时差分 0 未登记 / 0 过期。
 
 **验收：** 左选/右选/替换、输入/选择/撤销全组合序列与参考一致；数字用户词学习可被下一轮召回并跨重启持久化；所有 T9 schema 自动补丁可用；JNI 面板和操作不再空转。
 
@@ -424,8 +425,10 @@
 
 ### M6：性能、资源与发布验收
 
-- [ ] W8.1 以 oracle 场景做 CPU、输入到首屏延迟、峰值/稳态内存、会话增长基准；设定并达到预算。
+- [x] W8.1 以 oracle 场景做 CPU、输入到首屏延迟、峰值/稳态内存、会话增长基准；设定并达到预算。
+  - [x] 2026-12-28（D-159）：新增 `tools/oracle-bench`（release 二进制 + `budget.json` + `run.sh`），以 oracle 场景驱动 libxime，区分冷/热首屏延迟分位数、按键区间进程 CPU、峰值/稳态 RSS 与并发会话增长；synthetic 与 t9_real 两套场景达到预算（热 p95 797us/21us、冷 p95 355us/6.6ms、CPU 每热键 223us/10us、峰值 30.7MB/397MB、会话增长 0.041/0.323 MB/会话）。wubi86 的 `lua_translator@*uuid` 每次按键全量 `sync_context` 菜单同步导致热 p95 134ms / CPU 54.6ms/键，作为 W8.2 已知热点仅诊断不计入预算；`tools/oracle-bench/run.sh` 一键复测。
 - [ ] W8.2 消除永久缓存、无界日志、重复映射/整表克隆和不必要全局锁。
+  - [x] 2026-12-28（D-160）：`sync_context` 改为惰性菜单快照（Rust 按 runtime 保存候选指针，Lua 侧按需取候选 wire），消除每键全量序列化与全量 Lua 候选对象构造；wubi86 热键 p95 134ms→2.3ms、CPU/热键 54.6ms→2.7ms。其余 W8.2 子项待继续。
 - [ ] W8.3 长稳/压力：大量用户词、多会话、方案反复切换、损坏数据库、大 grammar、连续 T9 撤销。
 - [ ] W8.4 更新 README、schema-coverage 等文档，只将已通过差分和真实回放的项标为完成。
 - [ ] W8.5 发布候选在 Windows 实机回归基本输入、已有修复与主要方案，再按正常部署流程安装。

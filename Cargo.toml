@@ -19,5 +19,6 @@ members = [
     "crates/jni",
     "crates/*",
     "tools/oracle-diff",
+    "tools/oracle-bench",
 ]
 resolver = "2"
