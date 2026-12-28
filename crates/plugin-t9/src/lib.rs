@@ -39,6 +39,9 @@ pub use pinyin_map::{
 pub mod right_commit_handler;
 pub use right_commit_handler::{RightCommitContext, RouteType, T9RightCommitHandler};
 
+pub mod apostrophe_strategy;
+pub mod letter_buffer_strategy;
+
 pub mod undo_model;
 pub use undo_model::{SegmentPhase, T9Segment, T9UndoModel};
 

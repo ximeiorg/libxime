@@ -154,6 +154,28 @@ impl XimeApi {
         })
     }
 
+    /// T9 右边候选消费查询：匹配当前菜单真实候选并按 `end()` 换算数字消费位数。
+    pub fn t9_query_rime_candidate(
+        &mut self,
+        session_id: u64,
+        candidate_pinyin: &str,
+        candidate_text: &str,
+    ) -> Option<T9RimeCandidate> {
+        self.session(session_id)
+            .and_then(|session| session.t9_query_rime_candidate(candidate_pinyin, candidate_text))
+    }
+
+    /// T9 用户词记忆/回滚：返回 false 表示不可解析，调用方回退数字词库。
+    pub fn t9_memorize(&mut self, session_id: u64, text: &str, pinyin: &str) -> bool {
+        self.session(session_id)
+            .is_some_and(|session| session.t9_memorize(text, pinyin))
+    }
+
+    pub fn t9_forget(&mut self, session_id: u64, text: &str, pinyin: &str) -> bool {
+        self.session(session_id)
+            .is_some_and(|session| session.t9_forget(text, pinyin))
+    }
+
     /// `RimeGetSchemaList` 口径：读取 default 配置的 `schema_list`。
     pub fn schema_list_entries(&mut self) -> Vec<(String, String)> {
         let config = self.load_default_config();
@@ -269,6 +291,7 @@ impl XimeApi {
             t9_date: None,
             t9_filter: false,
             t9_display_original_preedit: false,
+            t9_commit_captures: Vec::new(),
             reverse_lookup_filter: None,
             charset_filter: false,
             single_char_filter: false,

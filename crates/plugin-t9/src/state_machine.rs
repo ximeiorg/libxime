@@ -115,6 +115,7 @@ impl T9StateMachine {
         self.state = T9State::Idle;
         self.selected_option = None;
         self.selection_candidate_digits = None;
+        self.confirmed_pinyin_before_selection.clear();
         self.selection_history.clear();
     }
 
@@ -122,6 +123,7 @@ impl T9StateMachine {
         self.state = T9State::Input;
         self.selected_option = None;
         self.selection_candidate_digits = None;
+        self.confirmed_pinyin_before_selection.clear();
     }
 
     pub fn clear_selection_history(&mut self) {
@@ -134,7 +136,9 @@ impl T9StateMachine {
 
     pub fn remove_consumed_history_entries(&mut self, consumed_pinyin: &str) {
         let mut remaining = consumed_pinyin;
-        while let Some(first) = self.selection_history.first() {
+        while !remaining.is_empty()
+            && let Some(first) = self.selection_history.first()
+        {
             if remaining.starts_with(&first.pinyin) {
                 remaining = &remaining[first.pinyin.len()..];
                 self.selection_history.remove(0);

@@ -35,14 +35,14 @@ pub struct T9DigitUserDictCore {
 
 fn letter_to_digit(letter: char) -> Option<char> {
     match letter.to_ascii_lowercase() {
-        'a' | 'b' | 'c' => Some('2'),
-        'd' | 'e' | 'f' => Some('3'),
-        'g' | 'h' | 'i' => Some('4'),
-        'j' | 'k' | 'l' => Some('5'),
-        'm' | 'n' | 'o' => Some('6'),
-        'p' | 'q' | 'r' | 's' => Some('7'),
-        't' | 'u' | 'v' => Some('8'),
-        'w' | 'x' | 'y' | 'z' => Some('9'),
+        'a'..='c' => Some('2'),
+        'd'..='f' => Some('3'),
+        'g'..='i' => Some('4'),
+        'j'..='l' => Some('5'),
+        'm'..='o' => Some('6'),
+        'p'..='s' => Some('7'),
+        't'..='v' => Some('8'),
+        'w'..='z' => Some('9'),
         _ => None,
     }
 }

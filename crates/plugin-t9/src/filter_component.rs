@@ -65,6 +65,38 @@ impl Candidate for T9PreeditCandidate {
     }
 }
 
+/// 候选是否为可提权的首音节单字（对齐参考 `IsPromotableSingle`）：
+/// 真实候选为单音节 Phrase、文本为单个汉字（CJK 扩展 A 及以后）、非 completion。
+pub fn is_promotable_single(candidate: &CandidatePtr) -> bool {
+    let Some(genuine) = engine::candidate::get_genuine_candidate(Some(candidate)) else {
+        return false;
+    };
+    if genuine.start() != 0 {
+        return false;
+    }
+    if genuine.candidate_type() == "completion" {
+        return false;
+    }
+    if genuine
+        .as_any()
+        .downcast_ref::<engine::candidate::PhraseCandidate>()
+        .is_none()
+    {
+        return false;
+    }
+    let Some(code) = genuine.code() else {
+        return false;
+    };
+    if code.split_whitespace().count() != 1 {
+        return false;
+    }
+    let mut chars = genuine.text().chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some(ch), None) if (ch as u32) >= 0x3400
+    )
+}
+
 /// 首音节单字提权（三相）：
 /// 头部流式供给 `promote_after` 个候选后，从最后一个头部候选起物化后缀窗口
 /// （上限 100），窗口内单字提升到窗口头部（至多 `promote_max` 个，0 = 不限），
@@ -85,11 +117,7 @@ pub fn promote_single_chars_window(
     // 单字 Phrase；后缀里 start>0 的词条不参与，避免误造重复候选。
     let flags: Vec<bool> = candidates[window_start..window_end]
         .iter()
-        .map(|candidate| {
-            candidate.start() == 0
-                && candidate.text().chars().count() == 1
-                && candidate.genuine_type() != "completion"
-        })
+        .map(is_promotable_single)
         .collect();
     let order = crate::filter::build_single_char_promotion_order(&flags, 0, promote_max);
     let mut out: Vec<CandidatePtr> = candidates[..promote_after].to_vec();
@@ -172,6 +200,7 @@ impl engine::filter::Filter for T9EngineFilter {
 }
 
 pub fn convert_candidate(candidate: CandidatePtr, display_original: bool) -> CandidatePtr {
+    cache_phrase_code(&candidate);
     if display_original {
         return candidate;
     }
@@ -185,6 +214,26 @@ pub fn convert_candidate(candidate: CandidatePtr, display_original: bool) -> Can
     } else {
         Arc::new(T9PreeditCandidate::new(candidate, converted))
     }
+}
+
+fn cache_phrase_code(candidate: &CandidatePtr) {
+    let Some(genuine) = engine::candidate::get_genuine_candidate(Some(candidate)) else {
+        return;
+    };
+    if genuine
+        .as_any()
+        .downcast_ref::<engine::candidate::PhraseCandidate>()
+        .is_none()
+    {
+        return;
+    }
+    let Some(code) = genuine.code() else {
+        return;
+    };
+    if code.is_empty() {
+        return;
+    }
+    crate::processor::cache_phrase_code(genuine.text(), &genuine.comment(), code);
 }
 
 #[cfg(test)]
@@ -212,5 +261,35 @@ mod tests {
     fn display_original_keeps_digit_preedit() {
         let converted = convert_candidate(candidate(), true);
         assert_eq!(converted.preedit(), "54");
+    }
+
+    fn phrase_candidate(text: &str, code: &str, candidate_type: &str) -> CandidatePtr {
+        Arc::new(
+            engine::candidate::PhraseCandidate::new(
+                candidate_type,
+                0,
+                2,
+                engine::candidate::PhraseEntry {
+                    text: text.to_string(),
+                    ..Default::default()
+                },
+            )
+            .with_code_string(code),
+        )
+    }
+
+    #[test]
+    fn promotable_single_requires_single_syllable_han_phrase() {
+        assert!(is_promotable_single(&phrase_candidate(
+            "你", "ni", "phrase"
+        )));
+        let multi_syllable = phrase_candidate("你好", "ni hao", "phrase");
+        assert!(!is_promotable_single(&multi_syllable));
+        let completion = phrase_candidate("你", "ni", "completion");
+        assert!(!is_promotable_single(&completion));
+        let latin = phrase_candidate("a", "a", "phrase");
+        assert!(!is_promotable_single(&latin));
+        let simple: CandidatePtr = Arc::new(SimpleCandidate::new("phrase", 0, 2, "你"));
+        assert!(!is_promotable_single(&simple));
     }
 }

@@ -40,5 +40,6 @@ pub use facade::{DistributionIdentity, TraitsConfig};
 pub use rerank::rerank_contextual;
 pub use session::Session;
 pub use types::{
-    CommitRecord, ConfigValue, HistoryTranslatorConfig, XimeContext, XimeMenuSnapshot, XimeStatus,
+    CommitRecord, ConfigValue, HistoryTranslatorConfig, T9RimeCandidate, XimeContext,
+    XimeMenuSnapshot, XimeStatus,
 };

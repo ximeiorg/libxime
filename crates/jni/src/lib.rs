@@ -18,11 +18,6 @@ fn t9_dict() -> &'static Mutex<plugin_t9::digit_userdict::T9DigitUserDict> {
     DICT.get_or_init(|| Mutex::new(plugin_t9::digit_userdict::T9DigitUserDict::new("")))
 }
 
-fn undone_right_commit_count() -> &'static std::sync::atomic::AtomicI32 {
-    static COUNT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-    &COUNT
-}
-
 fn save_t9_dict() {
     t9_dict().lock().expect("t9 dict").compact();
 }
@@ -300,26 +295,33 @@ fn t9_pack_table_bin_missing(user_dir: &str, pack_name: &str) -> bool {
 }
 
 fn ensure_t9_schema_patches(schema_id: &str) -> bool {
+    let user_dir = user_data_dir()
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    let shared_dir = shared_data_dir()
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    ensure_t9_schema_patches_in(schema_id, &user_dir, &shared_dir)
+}
+
+fn ensure_t9_schema_patches_in(schema_id: &str, user_dir: &str, shared_dir: &str) -> bool {
     use plugin_t9::patch_utils::{
         PacksState, evaluate_packs_state, has_preedit_lua_filter, normalize_imported_dicts_block,
         read_managed_block, replace_managed_block, sanitize_pack_name,
     };
-    let user_dir = user_data_dir().lock().expect("user dir").clone();
-    let shared_dir = shared_data_dir().lock().expect("shared dir").clone();
     let mut schema_content = String::new();
-    for ext in [".schema.yaml", ".yaml"] {
-        for dir in [&user_dir, &shared_dir] {
+    'ext: for ext in [".schema.yaml", ".yaml"] {
+        for dir in [user_dir, shared_dir] {
             if dir.is_empty() {
                 continue;
             }
             let path = std::path::Path::new(dir).join(format!("{schema_id}{ext}"));
             if let Ok(text) = std::fs::read_to_string(&path) {
                 schema_content = text;
-                break;
+                break 'ext;
             }
-        }
-        if !schema_content.is_empty() {
-            break;
         }
     }
     let mut is_t9 = schema_id.to_ascii_lowercase().contains("t9");
@@ -337,7 +339,7 @@ fn ensure_t9_schema_patches(schema_id: &str) -> bool {
     if !is_t9 || schema_content.is_empty() || user_dir.is_empty() {
         return false;
     }
-    let custom_path = std::path::Path::new(&user_dir).join(format!("{schema_id}.custom.yaml"));
+    let custom_path = std::path::Path::new(user_dir).join(format!("{schema_id}.custom.yaml"));
     let mut existing = std::fs::read_to_string(&custom_path).unwrap_or_default();
     let repaired = normalize_imported_dicts_block(&existing);
     if repaired != existing {
@@ -403,9 +405,9 @@ fn ensure_t9_schema_patches(schema_id: &str) -> bool {
         }
     }
     if need_packs_patch {
-        ensure_t9_pack_dict_file(&user_dir, &actual_pack_name);
+        ensure_t9_pack_dict_file(user_dir, &actual_pack_name);
     }
-    t9_pack_table_bin_missing(&user_dir, &actual_pack_name)
+    t9_pack_table_bin_missing(user_dir, &actual_pack_name)
 }
 
 #[unsafe(no_mangle)]
@@ -1565,21 +1567,24 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9SelectC
         return JNI_FALSE;
     };
     let text: String = text.into();
-    let digits = t9_digits(&pinyin);
-    let _ = t9_dict()
-        .lock()
-        .expect("t9 dict")
-        .memorize(&digits, &text, &pinyin);
-    save_t9_dict();
     if let Some(id) = current_session_id() {
-        let remaining = plugin_t9::processor::right_commit(&pinyin, text.chars().count())
-            .and_then(|(_, remaining)| remaining);
+        let (rime_consumed, is_t9_user) = api()
+            .lock()
+            .expect("api")
+            .t9_query_rime_candidate(id, &pinyin, &text)
+            .map_or((-1, false), |info| (info.consumed_digits, info.is_t9_user));
+        let remaining = plugin_t9::processor::right_commit_with_user(
+            &pinyin,
+            text.chars().count(),
+            rime_consumed,
+            is_t9_user,
+        )
+        .and_then(|(_, remaining)| remaining);
         let _ = api().lock().expect("api").commit_text(id, &text);
         if let Some(remaining) = remaining {
             let _ = api().lock().expect("api").set_input(id, &remaining);
         }
     }
-    undone_right_commit_count().fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     JNI_TRUE
 }
 
@@ -1595,12 +1600,16 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9Memoriz
     };
     let text: String = text.into();
     let pinyin: String = pinyin.into();
-    let digits = t9_digits(&pinyin);
-    let _ = t9_dict()
-        .lock()
-        .expect("t9 dict")
-        .memorize(&digits, &text, &pinyin);
-    save_t9_dict();
+    let handled = current_session_id()
+        .is_some_and(|id| api().lock().expect("api").t9_memorize(id, &text, &pinyin));
+    if !handled {
+        let digits = t9_digits(&pinyin);
+        let _ = t9_dict()
+            .lock()
+            .expect("t9 dict")
+            .memorize(&digits, &text, &pinyin);
+        save_t9_dict();
+    }
     JNI_TRUE
 }
 
@@ -1616,9 +1625,13 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9Forget(
     };
     let text: String = text.into();
     let pinyin: String = pinyin.into();
-    let digits = t9_digits(&pinyin);
-    let _ = t9_dict().lock().expect("t9 dict").forget(&digits, &text);
-    save_t9_dict();
+    let handled = current_session_id()
+        .is_some_and(|id| api().lock().expect("api").t9_forget(id, &text, &pinyin));
+    if !handled {
+        let digits = t9_digits(&pinyin);
+        let _ = t9_dict().lock().expect("t9 dict").forget(&digits, &text);
+        save_t9_dict();
+    }
     JNI_TRUE
 }
 
@@ -1681,7 +1694,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9GetAndC
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jint {
-    undone_right_commit_count().swap(0, std::sync::atomic::Ordering::SeqCst)
+    plugin_t9::processor::get_and_consume_undone_right_commit_count()
 }
 
 #[unsafe(no_mangle)]
@@ -1980,7 +1993,22 @@ pub extern "system" fn Java_com_kingzcheung_xime_correction_CorrectionNative_nat
 
 #[cfg(test)]
 mod tests {
-    use super::build_taps;
+    use super::{build_taps, ensure_t9_schema_patches_in};
+    use std::path::{Path, PathBuf};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("xime-jni-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn write(path: &Path, content: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent");
+        }
+        std::fs::write(path, content).expect("write file");
+    }
 
     #[test]
     fn nan_taps_have_no_offset() {
@@ -2001,5 +2029,145 @@ mod tests {
         assert!(taps[0].has_offset);
         assert_eq!(taps[0].off_x, 1.0);
         assert_eq!(taps[0].off_y, 2.0);
+    }
+
+    #[test]
+    fn non_t9_schema_is_skipped() {
+        let shared = temp_dir("patch-non-t9");
+        let user = shared.join("user");
+        std::fs::create_dir_all(&user).expect("user dir");
+        write(&shared.join("pinyin.schema.yaml"), "schema_id: pinyin\n");
+        assert!(!ensure_t9_schema_patches_in(
+            "pinyin",
+            user.to_str().unwrap_or_default(),
+            shared.to_str().unwrap_or_default()
+        ));
+        assert!(!user.join("pinyin.custom.yaml").exists());
+        let _ = std::fs::remove_dir_all(&shared);
+    }
+
+    #[test]
+    fn t9_schema_injects_all_components_once() {
+        let shared = temp_dir("patch-inject");
+        let user = shared.join("user");
+        std::fs::create_dir_all(&user).expect("user dir");
+        write(
+            &shared.join("t9_pinyin.schema.yaml"),
+            "schema_id: t9_pinyin\nengine:\n  processors:\n    - uniquifier\n",
+        );
+        let user_s = user.to_str().unwrap_or_default();
+        let shared_s = shared.to_str().unwrap_or_default();
+        // 无个人词库行 → 无需部署
+        assert!(!ensure_t9_schema_patches_in("t9_pinyin", user_s, shared_s));
+        let custom = std::fs::read_to_string(user.join("t9_pinyin.custom.yaml")).expect("custom");
+        assert!(custom.contains("  # >>> xime:t9\n"));
+        assert!(custom.contains("  # <<< xime:t9\n"));
+        assert!(custom.contains("\"engine/processors/@before 0\": t9_processor"));
+        assert!(custom.contains("\"engine/filters/@before 0\": t9_filter"));
+        assert!(custom.contains("\"t9/isDisplayOriginalPreedit\": false"));
+        assert!(custom.contains("\"engine/translators/@after 0\": t9_date_translator"));
+        assert!(custom.contains("\"t9/enable_date_translator\": true"));
+        assert!(!custom.contains("translator/packs"));
+        // 再次调用结果一致
+        assert!(!ensure_t9_schema_patches_in("t9_pinyin", user_s, shared_s));
+        let again = std::fs::read_to_string(user.join("t9_pinyin.custom.yaml")).expect("custom");
+        assert_eq!(again, custom);
+        let _ = std::fs::remove_dir_all(&shared);
+    }
+
+    #[test]
+    fn schema_id_field_marks_t9_and_preedit_filter_sets_default_true() {
+        let shared = temp_dir("patch-preedit");
+        let user = shared.join("user");
+        std::fs::create_dir_all(&user).expect("user dir");
+        write(
+            &shared.join("wanxiang.schema.yaml"),
+            "schema_id: wanxiang_t9\nengine:\n  filters:\n    - lua_filter@*wanxiang.super_comment_preedit\n",
+        );
+        let user_s = user.to_str().unwrap_or_default();
+        let shared_s = shared.to_str().unwrap_or_default();
+        assert!(!ensure_t9_schema_patches_in("wanxiang", user_s, shared_s));
+        let custom = std::fs::read_to_string(user.join("wanxiang.custom.yaml")).expect("custom");
+        assert!(custom.contains("\"t9/isDisplayOriginalPreedit\": true"));
+        let _ = std::fs::remove_dir_all(&shared);
+    }
+
+    #[test]
+    fn malformed_packs_is_repaired_and_pack_dict_is_created() {
+        let shared = temp_dir("patch-packs");
+        let user = shared.join("user");
+        std::fs::create_dir_all(&user).expect("user dir");
+        write(
+            &shared.join("t9_pinyin.schema.yaml"),
+            "schema_id: t9_pinyin\n",
+        );
+        write(
+            &user.join("t9_pinyin.custom.yaml"),
+            "patch:\n  \"translator/packs\": [\"user_\"\"\"]\n",
+        );
+        let user_s = user.to_str().unwrap_or_default();
+        let shared_s = shared.to_str().unwrap_or_default();
+        // 表尚未编译 → 需要部署
+        assert!(ensure_t9_schema_patches_in("t9_pinyin", user_s, shared_s));
+        let custom = std::fs::read_to_string(user.join("t9_pinyin.custom.yaml")).expect("custom");
+        assert!(!custom.contains("user_\"\""));
+        assert!(custom.contains("\"translator/packs\": [\"user_t9_pinyin\"]"));
+        let pack = user.join("user_t9_pinyin.dict.yaml");
+        let pack_text = std::fs::read_to_string(&pack).expect("pack dict");
+        assert!(pack_text.starts_with("# Rime dict\n---\nname: user_t9_pinyin\n"));
+        // 编译后不再要求部署
+        write(&user.join("build/user_t9_pinyin.table.bin"), "bin");
+        assert!(!ensure_t9_schema_patches_in("t9_pinyin", user_s, shared_s));
+        assert_eq!(
+            std::fs::read_to_string(user.join("t9_pinyin.custom.yaml")).expect("custom"),
+            custom
+        );
+        let _ = std::fs::remove_dir_all(&shared);
+    }
+
+    #[test]
+    fn legacy_t9_lines_are_migrated_into_managed_block() {
+        let shared = temp_dir("patch-legacy");
+        let user = shared.join("user");
+        std::fs::create_dir_all(&user).expect("user dir");
+        write(
+            &shared.join("t9_pinyin.schema.yaml"),
+            "schema_id: t9_pinyin\n",
+        );
+        write(
+            &user.join("t9_pinyin.custom.yaml"),
+            "patch:\n  menu/page_size: 7\n  \"engine/processors/@before 0\": t9_processor\n  \"t9/isDisplayOriginalPreedit\": false\n",
+        );
+        let user_s = user.to_str().unwrap_or_default();
+        let shared_s = shared.to_str().unwrap_or_default();
+        assert!(!ensure_t9_schema_patches_in("t9_pinyin", user_s, shared_s));
+        let custom = std::fs::read_to_string(user.join("t9_pinyin.custom.yaml")).expect("custom");
+        assert!(custom.contains("menu/page_size: 7"));
+        assert!(custom.contains("\"t9/isDisplayOriginalPreedit\": false"));
+        assert_eq!(custom.matches("t9_processor").count(), 1);
+        assert!(custom.contains("# >>> xime:t9"));
+        let _ = std::fs::remove_dir_all(&shared);
+    }
+
+    #[test]
+    fn broken_imported_dicts_block_is_repaired_on_disk() {
+        let shared = temp_dir("patch-imported");
+        let user = shared.join("user");
+        std::fs::create_dir_all(&user).expect("user dir");
+        write(
+            &shared.join("t9_pinyin.schema.yaml"),
+            "schema_id: t9_pinyin\n",
+        );
+        write(
+            &user.join("t9_pinyin.custom.yaml"),
+            "patch:\n  # >>> xime-imported-dicts\n    - xime_import_ab12cd34\n  # <<< xime-imported-dicts\n",
+        );
+        let user_s = user.to_str().unwrap_or_default();
+        let shared_s = shared.to_str().unwrap_or_default();
+        assert!(!ensure_t9_schema_patches_in("t9_pinyin", user_s, shared_s));
+        let custom = std::fs::read_to_string(user.join("t9_pinyin.custom.yaml")).expect("custom");
+        assert!(custom.contains("  \"translator/packs/+\":\n"));
+        assert!(custom.contains("    - xime_import_ab12cd34\n"));
+        let _ = std::fs::remove_dir_all(&shared);
     }
 }

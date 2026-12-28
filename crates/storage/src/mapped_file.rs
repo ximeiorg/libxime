@@ -39,28 +39,6 @@ impl MappedFile {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    #[test]
-    fn opens_and_exposes_bytes() {
-        let mut path = std::env::temp_dir();
-        path.push("xime_mapped_file_test.bin");
-        let mut f = File::create(&path).unwrap();
-        f.write_all(b"hello").unwrap();
-        drop(f);
-
-        let mapped = MappedFile::open(&path).unwrap();
-        assert_eq!(mapped.as_slice(), b"hello");
-        assert_eq!(mapped.len(), 5);
-        assert!(!mapped.is_empty());
-
-        let _ = std::fs::remove_file(path);
-    }
-}
-
 /// 可增长、按指定对齐分配字节的缓冲区，模拟 `MappedFile::Allocate*` 的
 /// 对齐语义（不落盘）。
 #[derive(Debug, Default)]
@@ -98,5 +76,27 @@ impl ByteAllocator {
             self.data.resize(new_len, 0);
         }
         Some(offset)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn opens_and_exposes_bytes() {
+        let mut path = std::env::temp_dir();
+        path.push("xime_mapped_file_test.bin");
+        let mut f = File::create(&path).unwrap();
+        f.write_all(b"hello").unwrap();
+        drop(f);
+
+        let mapped = MappedFile::open(&path).unwrap();
+        assert_eq!(mapped.as_slice(), b"hello");
+        assert_eq!(mapped.len(), 5);
+        assert!(!mapped.is_empty());
+
+        let _ = std::fs::remove_file(path);
     }
 }

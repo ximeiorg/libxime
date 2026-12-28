@@ -76,6 +76,8 @@ pub struct Session {
     /// `engine/filters` 声明 `t9_filter` 时转换候选 preedit。
     pub(super) t9_filter: bool,
     pub(super) t9_display_original_preedit: bool,
+    /// T9 右选候选捕获的 (text, 编码) 栈，供 Forget 回滚。
+    pub(super) t9_commit_captures: Vec<(String, String)>,
     pub(super) reverse_lookup_filter: Option<gears::reverse_lookup::ReverseLookupFilter>,
     pub(super) charset_filter: bool,
     pub(super) single_char_filter: bool,
@@ -397,6 +399,164 @@ impl Session {
     /// 当前候选预览（选中前/选中/选中后）。
     pub fn candidate_preview(&self) -> engine::composition::CandidatePreview {
         self.active_context().get_candidate_preview()
+    }
+
+    /// 匹配当前菜单的真实候选，按候选 `end()` 前缀中的数字个数换算消费位数。
+    pub fn t9_query_rime_candidate(
+        &mut self,
+        candidate_pinyin: &str,
+        candidate_text: &str,
+    ) -> Option<T9RimeCandidate> {
+        if candidate_pinyin.is_empty() {
+            return None;
+        }
+        let expected_comment = plugin_t9::preedit::normalize_pinyin_comment(candidate_pinyin);
+        let match_text = !candidate_text.is_empty();
+        let found = {
+            let context = self.active_context();
+            let rime_input = context.input();
+            let mut found = None;
+            for segment in context.composition().segments() {
+                let Some(menu) = &segment.menu else {
+                    continue;
+                };
+                let Ok(menu) = menu.try_borrow() else {
+                    continue;
+                };
+                for index in 0..menu.candidate_count() {
+                    let Some(candidate) = menu.candidate_at(index) else {
+                        continue;
+                    };
+                    let Some(genuine) = engine::candidate::get_genuine_candidate(Some(&candidate))
+                    else {
+                        continue;
+                    };
+                    if plugin_t9::preedit::normalize_pinyin_comment(&genuine.comment())
+                        != expected_comment
+                    {
+                        continue;
+                    }
+                    if match_text && genuine.text() != candidate_text {
+                        continue;
+                    }
+                    let code = genuine.code().map(str::to_string).or_else(|| {
+                        plugin_t9::processor::find_phrase_code(genuine.text(), &expected_comment)
+                    });
+                    found = Some(T9RimeCandidate {
+                        consumed_digits: plugin_t9::right_commit_utils::count_digits_in_prefix(
+                            rime_input,
+                            genuine.end(),
+                        ),
+                        code,
+                        text: genuine.text().to_string(),
+                        is_t9_user: genuine.genuine_type() == "t9_user",
+                    });
+                    break;
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            found
+        };
+        if let Some(candidate) = &found
+            && let Some(code) = &candidate.code
+            && !code.is_empty()
+        {
+            self.t9_commit_captures
+                .push((candidate.text.clone(), code.clone()));
+        }
+        found
+    }
+
+    fn resolve_t9_syllable(&self, syllable: &str) -> Option<String> {
+        for dictionary in &self.dictionaries {
+            let prism = dictionary.prism();
+            let mut syllabifier = algo::Syllabifier::new(" '");
+            let mut graph = engine::syllable::SyllableGraph::default();
+            if syllabifier.build_syllable_graph(syllable, prism, &mut graph) == 0 {
+                continue;
+            }
+            if let Some(ids) = graph
+                .edges
+                .get(&0)
+                .and_then(|ends| ends.get(&syllable.len()))
+                && let Some((&id, _)) = ids.iter().next()
+            {
+                let decoded = dictionary.decode(&[id]);
+                if let Some(text) = decoded.first()
+                    && !text.is_empty()
+                {
+                    return Some(text.clone());
+                }
+            }
+        }
+        None
+    }
+
+    fn resolve_t9_code(&self, pinyin: &str) -> Option<String> {
+        let syllables = plugin_t9::right_commit_utils::parse_syllables(pinyin);
+        if syllables.is_empty() {
+            return None;
+        }
+        let mut labels = Vec::with_capacity(syllables.len());
+        for syllable in syllables {
+            labels.push(self.resolve_t9_syllable(&syllable)?);
+        }
+        Some(labels.join(" "))
+    }
+
+    fn write_t9_user_entry(&mut self, text: &str, code: &str, commits: i32) -> bool {
+        if text.is_empty() || code.is_empty() {
+            return false;
+        }
+        let Some(user_dict) = self.user_dict.as_mut() else {
+            return false;
+        };
+        if user_dict.readonly() || user_dict.disabled() {
+            return false;
+        }
+        let entry = dict::user_dictionary::DictEntry {
+            text: text.to_string(),
+            custom_code: code.to_string(),
+            ..dict::user_dictionary::DictEntry::default()
+        };
+        let updated = user_dict.update_entry(&entry, commits);
+        if updated {
+            self.persist_user_dict();
+        }
+        updated
+    }
+
+    /// T9 用户词记忆：可解析为音节码时优先写 RIME userdb（返回 true）；
+    /// 不可解析（无词典/非拼音）返回 false，由调用方落 T9 数字词库。
+    pub fn t9_memorize(&mut self, text: &str, pinyin: &str) -> bool {
+        self.t9_commit_captures.clear();
+        let Some(code) = self.resolve_t9_code(pinyin) else {
+            return false;
+        };
+        let _ = self.write_t9_user_entry(text, &code, 1);
+        true
+    }
+
+    /// T9 用户词回滚：优先消费右选捕获的真实编码，再回退拼音解析；
+    /// 返回 false 表示不可解析，由调用方回滚 T9 数字词库。
+    pub fn t9_forget(&mut self, text: &str, pinyin: &str) -> bool {
+        if let Some((captured_text, captured_code)) = self.t9_commit_captures.pop() {
+            let syllables = plugin_t9::right_commit_utils::parse_syllables(pinyin);
+            if captured_text == text
+                && !syllables.is_empty()
+                && captured_code.split_whitespace().count() == syllables.len()
+            {
+                let _ = self.write_t9_user_entry(text, &captured_code, -1);
+                return true;
+            }
+        }
+        let Some(code) = self.resolve_t9_code(pinyin) else {
+            return false;
+        };
+        let _ = self.write_t9_user_entry(text, &code, -1);
+        true
     }
 
     pub fn has_menu(&self) -> bool {

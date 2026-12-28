@@ -991,3 +991,121 @@
   4. 金文件：`crates/plugin-octagram/tests/data/build_grammar_input.txt` → `build_grammar.golden`，测试覆盖 stdin、文件输入、缺省语言、查询语义与错误路径。
 - 验证：`cargo test --workspace --quiet` 142 个测试目标 0 failed；fmt/clippy 通过；`build_grammar_cli_test` 2 项通过。
 - 边界：`.gram` 与 C++ `MappedFile` 产物不逐字节相同（元数据对齐/保留区不同），互操作以查询语义为准（W6.2 交叉测试）；未提交 git。
+
+## D-146 W7.1：PinyinMap 对齐参考实现（2026-12-28）
+
+- 背景：Rust `pinyin_map` 仅有 404 个音节且顺序与参考不同；`first_syllable_options` 按音节表遍历 + `starts_with` 导致长度/顺序/回退均与 C++ 不一致（如 `54` 漏掉单字母回退、包含长于输入的前缀音节）；`greedy_split` 自写最长前缀；`pinyin_to_digit_code` 不处理声调、不丢弃标点、无缓存，且 `right_commit_utils` 另有一份简化实现。
+- 决定：
+  1. `PINYIN_LIST` 与参考 `PinyinList()` 同序补齐为 413 项（缺 9 个：`chua/den/dia/fiao/kei/lo/nun/rua/tei`），用 `OnceLock<HashMap<String, Vec<&'static str>>>` 预建 `code→音节组`。
+  2. `first_syllable_options` 严格移植参考：`len` 从 `min(6, digits.len())` 递减到 1，用 `digits.get(..len)` 查精确码组（非字符边界跳过），组内按表序去重、`push` 后即检查 `max_results`（从而 `max_results=0` 时精确组返回 1 项、否则为空）；不足时再按首键数字字母表回退去重。`greedy_split` 每轮取 `first_syllable_options(remaining,1)[0]` 并按 `digit_length` 推进，步长非正/非字符边界安全停止。
+  3. `preedit::tone_to_ascii` 改为参考的精确 Unicode 码点表；`normalize_pinyin_comment` 保持仅保留 ASCII 字母（转小写）、空格、声调映射到 ASCII；`pinyin_to_digit_code` 先归一化，空串或含空格（无法映射）返回 `None`，成功结果缓存于 `OnceLock<Mutex<HashMap<String, String>>>`，失败不缓存。
+  4. `right_commit_utils::pinyin_to_digit_code` 改为委托 `pinyin_map` 实现（参考所有模块共用 `T9PinyinMap::Instance().PinyinToDigitCode`）。
+  5. 新增 oracle 批处理探针 `probe-pinyin-map` 与金文件 `tests/data/pinyin_map_golden.tsv`；交叉测试在 oracle 存在时穷举 1..4 位数字的 options/greedy 及边界，缺失则跳过。
+- 验证：`cargo test --workspace --quiet` 144 个测试目标 0 failed；fmt/clippy 通过；合成 golden 382 cases 0 差异；PinyinMap 金文件 2041 例与 9583 例 C++ 实时差分通过。
+- 边界：`panel_state::get_first_syllable_options` 接入完整列表留待 W7.7；`LettersForDigit` / `PinyinList` 未单独暴露公开函数；未提交 git（分支 `w7-t9`）。
+
+## D-147 统一 Rust 工具链到 1.101.0（2026-12-28）
+
+- 背景：本地 Rust 1.100.1、CI `stable` 1.101.0，导致新版 `clippy::manual_range_patterns` 等 lint 只在 CI 暴露（字符 OR 模式 24 处、`items_after_test_module` 1 处）。
+- 决定：
+  1. 仓库根新增 `rust-toolchain.toml`：`channel = "1.101.0"`、`components = ["clippy", "rustfmt"]`，本地 `cargo`/`rustc` 由 rustup 自动切换到固定版本。
+  2. CI 顶层新增 `RUST_TOOLCHAIN: "1.101.0"`，全部 job 由 `dtolnay/rust-toolchain@stable` 改为 `dtolnay/rust-toolchain@master` + `toolchain: ${{ env.RUST_TOOLCHAIN }}` + `components: rustfmt, clippy`；test job 增加步骤校验 `rust-toolchain.toml` 的 `channel` 与 `RUST_TOOLCHAIN` 一致，防止漂移。
+  3. 按 1.101.0 lint 修正代码：`pinyin_map.rs` / `digit_userdict_core.rs` 字符 OR 模式改为范围；`crates/storage/src/mapped_file.rs` 的 `mod tests` 移到文件末尾；`right_commit_utils` 旧重复映射已由 W7.1 删除。
+- 验证：固定工具链下 `rustc 1.101.0`、`cargo clippy --version = 0.1.101`；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet`（144 个测试目标 0 failed）全部通过；CI YAML 语法解析通过。
+- 边界：升级 Rust 版本时需同步修改 `rust-toolchain.toml` 与 CI `RUST_TOOLCHAIN`（CI 校验会拦截不一致）；本地需已安装对应版本或允许 rustup 自动下载。
+
+## D-148 W7.2：T9 消费计算对齐与真实 RIME 候选查询（2026-12-28）
+
+- 背景：Rust `right_commit_utils` 用 `char::is_whitespace`/Unicode 空白切词与 C++ 仅 5 个 ASCII 分隔符不一致；`compute_consumed_digits_from_pinyin` 末尾用自写双字母表近似贪婪回退（如 `96636` 返回错误位数）、状态与边界不齐；真实 RIME 候选的 `end()`/`code` 与派生拼写消费从未查询，JNI 只把 host comment 交给本地计算。
+- 决定：
+  1. `parse_syllables` 逐字节按 `' ' | '\t' | '\'' | '\n' | '\r'` 切分，token 含 ASCII 字母才保留；`compute_consumed_digits_from_pinyin` 用字节前缀比较，多音节首音节失败返回 `NoMatch/0`，末尾回退用 `pinyin_map::first_syllable_options(segment, 1)` 首项长度（无项返回默认 `NoMatch`）。
+  2. 新增 `count_digits_in_prefix` 复刻 `QueryRimeConsumedDigits` 的 `end()` 换算（`min(end, input.len())` 字节内统计 `'0'..='9'`）。
+  3. API 新增 `T9RimeCandidate` 与 `t9_query_rime_candidate`：遍历当前上下文各段已准备候选，用归一化 comment 与可选 text 双条件匹配 genuine 候选，返回 `end()` 换算消费位数、`code`、文本、`is_t9_user`；`processor::right_commit` 接收 `rime_consumed_digits` 参数并优先使用，JNI 调用查询后传入（查询不到保持本地计算）。
+  4. 金文件 + oracle 批处理探针 `probe-right-commit-utils` 与可选实时差分覆盖 857 例；API 回归用真实 T9 派生拼写 schema 验证无分隔/分隔/声调/同注释多文本。
+- 验证：plugin-t9 全测通过；api_session_test 181 passed / 1 ignored；合成 golden 382 cases 0 差异；fmt/clippy 通过。
+- 边界：`is_t9_user` 标记已捕获，用户词整段消费策略分支随 W7.4/W7.9 落地；候选 `code` 仅取 `Candidate::code()`，W7.6 补 t9_filter Phrase 码缓存回退；未提交 git（分支 `w7-t9`）。
+
+## D-149 W7.7：面板状态对齐参考（2026-12-28）
+
+- 背景：Rust `panel_state` 在 `unassigned` 非空时保留旧选中态，`panel_digits` 回退层级与参考不一致，`get_first_syllable_options` 仍用首键字母占位，JNI 面板可能显示与引擎状态不同的选项。
+- 决定：
+  1. `get_left_panel_state` 中 `unassigned` 非空时清空 `selected_pinyin` 与 `selected_digit_length`。
+  2. `panel_digits` 按参考顺序多级回退：`unassigned → selection_candidate_digits → separator_consumed_digits`。
+  3. `get_first_syllable_options` 委托 `pinyin_map` 完整音节列表，输出 `pinyin|len` 项，移除旧占位实现。
+- 验证：`t9_panel_state_test` 增加 4 项断言通过；全 workspace 测试 147 个测试目标 0 failed；合成 golden 382 cases 0 差异；fmt/clippy 通过。
+- 边界：JNI 视图层字段映射保持现有宿主结构；跨轮状态序列差分留在 W7.11；未提交 git（分支 `w7-t9`）。
+
+## D-150 W7.8：DateTranslator 触发词与插入位置对齐（2026-12-28）
+
+- 背景：中文触发词表与参考字段不一致（preedit/digit_code/short_code/delim 值错误），本地 `pinyin_to_digit_code` 将空格与 `'` 当作字符处理，日期候选在真实 Translator 合并排序时未按参考 `idx` 插入。
+- 决定：
+  1. 中文触发词表改为参考字段：preedit `"j t"`、digit_code `"5468426"`、short_code `"518"`、short_code_delim `"5'8"` 等。
+  2. 本地 `pinyin_to_digit_code` 去除空格与 `'` 后按 ASCII 字母映射，与 T9 数字码一致。
+  3. API 侧 `T9DateTranslator` 使用 `T9DateTranslation { inner: FifoTranslation, idx }`，`compare` 按 `previous.len() < idx - 1 → 1 else -1` 决定插入位置，跳过前置候选数。
+- 验证：`t9_date_translator_test` 4 项通过；API `t9_date_translator_idx_controls_insert_position` 与 `t9_date_translator_inserts_date_candidates` 通过；全 workspace 测试 0 failed；合成 golden 382 cases 0 差异；fmt/clippy 通过。
+- 边界：农历别名覆盖以参考触发词表为准，未额外扩展参考之外的别名；未提交 git（分支 `w7-t9`）。
+
+## D-151 W7.10：T9 schema 补丁核对与测试（2026-12-28）
+
+- 背景：JNI `ensure_t9_schema_patches` 与参考 `DoEnsureT9SchemaPatches` 逐行核对时需要确认托管块、packs 修复、pack 字典创建与 `need_deploy` 返回值完全一致，且此前无自动化测试覆盖写入行为。
+- 决定：
+  1. 对照参考修正 schema 文件查找语义：找到（即使内容为空）即停止探查后续扩展名/目录，与 C++ `ReadFileToString` 命中即 `break` 一致。
+  2. 抽出 `ensure_t9_schema_patches_in(schema_id, user_dir, shared_dir)`（JNI 入口负责读取全局目录并转发），便于隔离测试；wrapper 不再在锁获取上 expect。
+  3. `crates/jni/src/lib.rs` 新增 6 项测试：非 T9 跳过、T9 组件注入与幂等、`schema_id` 字段判定及 preedit filter 默认 true、畸形 packs 修复并创建 `user_<id>.dict.yaml` 与 `table.bin` 缺失返回 true/存在返回 false、旧补丁迁移入 `# >>> xime:t9` 块、损坏导入词库块修复落盘。
+- 验证：`cargo test -p xime-jni` 8 passed；全 workspace 147 个测试目标 0 failed；合成 golden 382 cases 0 差异；fmt/clippy 通过。
+- 边界：`t9_processor/t9_filter/t9_date_translator` 注册与 API 回归由 W7.10 前序及 `api_session_test` 覆盖；未提交 git（分支 `w7-t9`）。
+
+## D-152 W7.3：处理器共享状态与完整按键状态机（2026-12-28）
+
+- 背景：Rust `T9Processor` 每次按键把 buffer/machine/undo 在实例与全局 `Mutex<SharedT9>` 间克隆回写；缺少分隔符锁定、左选/替换、zombie RC 与待发送动作、undo 派生状态机及撤销计数。
+- 决定：
+  1. `T9Processor` 持有 `Arc<Mutex<SharedT9>>` 并在构造时登记为唯一活跃共享（Drop 时指针一致才清空），JNI 静态入口直接锁同一状态，不再每键克隆。
+  2. 实现参考按键流程：`1` 在空 buffer 时透传/连续消费、`'` 空输入消费；分隔符记录位置并锁定左栏首段数字；左选区分普通选择与 SELECTION 无未分配时的替换选择（清分隔符、更新 history/last_choice）；`left_panel_mode` 按 `engine/translators` 是否含 `script_translator` 与 `t9/left_panel_mode` 解析；`SendToRime` 生成待发送动作（SetInput/Clear/ZombieClear）并立即 flush 到当前 Context；回退后由 undo 重建状态机并按需解锁；撤销右选计数由 undo 提供并经 `get_and_consume_undone_right_commit_count` 读取。
+  3. `T9StateMachine::enter_idle/enter_input` 清空 `confirmed_pinyin_before_selection`，`remove_consumed_history_entries` 在 consumed 为空时停止。
+- 验证：`t9_processor_test` 7 项（含跨轮序列）通过；API T9 测试 7 项通过；合成 golden 382 cases 0 差异；fmt/clippy 通过。
+- 边界：`ReplaceFullPinyin` 由宿主经 `set_input` 路径处理，未新增独立接口；未提交 git（分支 `w7-t9`）。
+
+## D-153 W7.4：右选三策略完整移植（2026-12-28）
+
+- 背景：原 `right_commit_handler.rs` 为单文件近似实现，未拆分 apstrophe/letter-buffer/digit-segment 策略分支，与参考在 SELECTION/部分消费/回退等路径存在差异风险。
+- 决定：
+  1. 新增 `apostrophe_strategy.rs`（branch1 选中项为末音节、canCoverAll、部分消费锁定、last syllable match）与 `letter_buffer_strategy.rs`（SELECTION 前缀消费、选区提交、额外音节校验、consumed-all/partial、shengmu fallback、无注释防御）。
+  2. `DigitSegmentStrategy::handle` 按参考实现锁定数字与最大可消费量；`right_commit_handler.rs` 重写为协调器：路线分类、消费计算、策略分发、undo 同步/全提交清空、`is_t9_user_word` 全量消费；`RightCommitContext` 增加 `undo_model`。
+  3. 保留原有 `handle_right_commit` 签名以兼容测试，新增 `handle_right_commit_with_user`；processor 的 `right_commit_with_user` 透传用户词标记，JNI 从候选查询结果读取。
+- 验证：`t9_right_commit_handler_test` 75 项、`t9_undo_model_test` 49 项全过；合成 golden 382 cases 0 差异；fmt/clippy 通过。
+- 边界：策略中的 RIME 回调（`update_candidates`/`set_rime_input`）在 Rust 侧无需实现，保持状态结构更新；未提交 git（分支 `w7-t9`）。
+
+## D-154 W7.5：UndoModel 按参考完整重写（2026-12-28）
+
+- 背景：原实现缺少 `delete_min_pos`、阶段 B 位置删除、AbbrevBackspace 分支、联动撤销防连击、RC 释放回收/TailConsume 顺序等，部分逻辑为简化版。
+- 决定：逐项移植参考 `T9UndoModel`：新增 `delete_min_pos`；`Backspace` 先联动撤销后简拼/全拼分流；实现 `AbbrevBackspace`、`TryUndoLinkedCommit` 防连击、`LastUnassignedDigitFullPos`/`LastSeparatorFullPos`/`FullPos`/`FullPosSeparator`、`DeleteLastActiveElement`/`DeleteLastSeparator`、`UndoOp`（RC 释放回收、release_incomplete 合并、merge_first 条件、LC 栈移除、TailConsume 剩余数字顺序）、`ResetDeletePhase`、`SetDeleteMinPosForOp`、`ToBuffer` 空段跳过与越界分隔符钳制；移除 `expect`。
+- 验证：`t9_undo_model_test` 49 项全部通过；合成 golden 382 cases 0 差异；fmt/clippy 通过。
+- 边界：`cmd`/删除栈等参考历史命令模式已移除，无需迁移；未提交 git（分支 `w7-t9`）。
+
+## D-155 W7.6：T9Filter 真实 Phrase 校验与码缓存（2026-12-28）
+
+- 背景：提权判定仅凭单字符文本，未校验真实 Phrase 单音节码；lua 链重建候选后可能丢失 Phrase 码，影响右选调频捕获。
+- 决定：
+  1. 新增 `is_promotable_single`：解包 genuine 后要求 `start==0`、真实类型非 `completion`、底层为 `PhraseCandidate`、`code` 恰好 1 个音节、文本为单个 CJK 扩展 A 及以上汉字（≥U+3400）；窗口提权与显式配置提权共用。
+  2. `convert_candidate` 在转换前缓存 Phrase 真实 `(text, 原始 comment, code)` 到处理器 Phrase 码缓存；每次输入更新（flush）清空；API 候选查询 `code()` 缺失时按归一化 comment 查缓存兜底。
+  3. `'t9` 包装类型后缀与 `genuine()` 解包保持既有实现。
+- 验证：plugin-t9 单元测试新增 `promotable_single_requires_single_syllable_han_phrase`；API `t9_filter_promotes_single_char_candidates` 等通过；合成 golden 382 cases 0 差异；fmt/clippy 通过。
+- 边界：阴影路径调用 `convert_candidate` 时若无活跃 T9Processor，缓存写入为 no-op；未提交 git（分支 `w7-t9`）。
+
+## D-156 W7.9：T9 用户词 userdb 优先闭环（2026-12-28）
+
+- 背景：JNI 记忆/回滚无条件写 T9 数字词典，未走 RIME userdb；右选查询的编码捕获未用于回滚。
+- 决定：
+  1. Session 新增 `t9_commit_captures`：`t9_query_rime_candidate` 命中带非空编码的候选时压入 `(text, code)`；`t9_memorize` 先清空捕获，按 Syllabifier+Prism 解析音节到词典原生音节串（覆盖带声调/规则派生），写 `UserDictionary` 并持久化；无法解析返回 false。
+  2. `t9_forget` 优先弹出捕获，校验 text 与音节数一致后用捕获码回滚；否则解析音节回滚；无法解析返回 false。
+  3. JNI `nativeT9SelectCandidate` 不再无条件写数字词典并透传 `is_t9_user`；`nativeT9Memorize/Forget` 先调用 API，返回 false 才落 `T9DigitUserDict`。
+  4. 参考当前版本已移除数字词典召回翻译器，召回统一由 RIME userdb 承担；`T9DigitUserDict::lookup` 保留为外部查询接口。
+- 验证：新增 `t9_memorize_prefers_rime_userdb_and_forgets`（含重启后召回与回滚）；T9 用户词测试、合成 golden 382 cases 0 差异、fmt/clippy 通过。
+- 边界：`t9_real` 真实套件未运行（缺 `T9_DATA_DIR`）；未提交 git（分支 `w7-t9`）。
+
+## D-157 W7.11：跨轮状态机与持久化测试补充（2026-12-28）
+
+- 背景：W7 收尾需要跨轮状态机序列与用户词持久化测试，而真实 T9 数据目录不在仓库内。
+- 决定：新增 `t9_processor_test::cross_round_state_sequence_stays_consistent`（输入→分词→退格→左选→面板状态→撤销）与 `t9_memorize_prefers_rime_userdb_and_forgets`（学习→落盘→新会话召回→回滚）；保留现有参考金文件与 C++ 实时交叉测试作为 T9 纯函数差分基线。
+- 验证：上述测试通过；全 workspace 测试 0 failed；合成 golden 382 cases 0 差异；fmt/clippy 通过。
+- 边界：`t9_real` 套件需要 `T9_DATA_DIR` 且本机仅有本地方案副本与旧 golden 不一致，未作为权威差分运行；W7.11 真实套件项保持未勾选。未提交 git（分支 `w7-t9`）。
