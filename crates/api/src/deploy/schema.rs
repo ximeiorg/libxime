@@ -85,6 +85,9 @@ impl XimeApi {
             session.syllable_spans.clear();
             session.engine.context_mut().set_syllable_spans(Vec::new());
             session.prediction_iteration = 0;
+            // 旧方案的语法模型不跨方案保留；失败/无模型时下面会换成空库实例。
+            session.grammar = None;
+            session.resources.clear_grammar();
             if let Some(predictor) = &mut session.predictor {
                 predictor.clear();
             }
@@ -1328,22 +1331,20 @@ impl XimeApi {
                     session.predictor = Some(predictor);
                 }
             }
-            if let Some(dir) = &data_dir
-                && let Some(language) = session
-                    .engine
-                    .schema()
-                    .config()
-                    .get_string("grammar/language")
+            // 参考实现加载了 octagram 模块后每个方案的 Poet 都持有 Grammar
+            // 实例（无语言配置或模型打开失败时 db 为空，Query 返回默认惩罚）。
             {
-                let path = dir.join(format!("{language}.gram"));
-                if let Ok(db) = GramDb::open(&path) {
-                    let grammar = std::sync::Arc::new(Octagram::from_config(
-                        session.engine.schema().config(),
-                        Some(db),
-                    ));
-                    session.resources.set_grammar(grammar.clone());
-                    session.grammar = Some(grammar);
-                }
+                let config = session.engine.schema().config();
+                let db = data_dir
+                    .as_ref()
+                    .and_then(|dir| {
+                        let language = config.get_string("grammar/language")?;
+                        Some(dir.join(format!("{language}.gram")))
+                    })
+                    .and_then(|path| GramDb::open_shared(path).ok());
+                let grammar = std::sync::Arc::new(Octagram::from_config(config, db));
+                session.resources.set_grammar(grammar.clone());
+                session.grammar = Some(grammar);
             }
             if let Some(user_dict) = user_dict {
                 // 词典内容由 `ensure_user_dict` 一次性装好（常驻用户

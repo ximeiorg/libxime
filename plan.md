@@ -330,12 +330,18 @@
 
 ### W6. Octagram 与语法造句（P1）
 
-- [ ] W6.1 先冻结编码兼容策略：做 C++/Rust 编码向量对照；默认必须复现参考 fork 的实际行为以保证现有 `.gram` 命中。若要修正多字节漏移位，只能新增显式格式版本/迁移工具，不能默认破坏兼容。
-- [ ] W6.2 二进制互操作：Rust 读取真实 C++ `.gram` 查询一致；Rust 构建器产物由 C++ 读取并命中；覆盖 CJK、扩展区、假名、西里尔、emoji、标点，记录已知最大规模；革除构建路径 `expect` panic。
-- [ ] W6.3 接入真实 Poet：按 W2.3 实现 grammar BeamSearch、正确 preceding/context、多句；用真实 `.gram` 而非假 Grammar 证明能改变并改善候选。
-- [ ] W6.4 生命周期：切方案清除/替换 grammar；grammar 身份进入增量缓存键；无模型、空库、打开失败时降级行为与参考一致。
-- [ ] W6.5 资源：模式只读映射/按语言共享可释放；避免整文件多次复制和每会话重复加载。
-- [ ] W6.6 工具：如要求完整插件能力，补 `build_grammar` CLI（stdin/文件、编码、排序、输出、错误码）和金文件；训练/频估计算法不属于参考插件范围，单列后续。
+- [x] W6.1 先冻结编码兼容策略：做 C++/Rust 编码向量对照；默认必须复现参考 fork 的实际行为以保证现有 `.gram` 命中。若要修正多字节漏移位，只能新增显式格式版本/迁移工具，不能默认破坏兼容。
+  - [x] 2026-12-28（D-144）：按 D-003 复刻参考编码（CJK 主区 `[0x4000,0xA000)` 两字节分支；其余多字节字符第二循环漏移位、重复同一 7 位组，假名/西里尔/emoji/扩展区/标点按参考产生碰撞）；oracle 新增编码/查询探针，与 Rust 逐字节对照通过。
+- [x] W6.2 二进制互操作：Rust 读取真实 C++ `.gram` 查询一致；Rust 构建器产物由 C++ 读取并命中；覆盖 CJK、扩展区、假名、西里尔、emoji、标点，记录已知最大规模；革除构建路径 `expect` panic。
+  - [x] 2026-12-28（D-144）：`octagram_cpp_cross_test` 覆盖 C++ `build_grammar` 产物 → Rust `GramDb` 查询、Rust `GramDbBuilder` 产物（含 1024 条 CJK 填充，共 1031 条）→ C++ `GramDb::Lookup` 双向一致；覆盖 CJK/扩展区/假名/西里尔/Hangul/emoji/标点；移除 `GramDb::open`/`GramDbBuilder::build` 的 unwrap/expect。
+- [x] W6.3 接入真实 Poet：按 W2.3 实现 grammar BeamSearch、正确 preceding/context、多句；用真实 `.gram` 而非假 Grammar 证明能改变并改善候选。
+  - [x] 2026-12-28（D-144）：既有 BeamSearch/preceding/多句/增量 lattice 测试保持通过；交叉测试用 C++ 生成的真实 `.gram` 驱动 Rust `Octagram::query` 评分，Poet 造句测试由真实 `GramDb` 改变候选；合成 golden 382 cases 0 差异验证真实 `zh.gram` 两侧查询一致。
+- [x] W6.4 生命周期：切方案清除/替换 grammar；grammar 身份进入增量缓存键；无模型、空库、打开失败时降级行为与参考一致。
+  - [x] 2026-12-28（D-144）：切方案先清空 `session.grammar` 与共享资源 grammar，再按新方案配置构造（始终存在 `Octagram` 实例，无语言/模型缺失/损坏时 db=None 返回默认惩罚 -12，对齐参考始终注册 grammar 组件）；`grammar_lifecycle_clears_and_falls_back` 覆盖切到无 grammar 方案、切回、模型损坏降级；Poet 增量缓存按 grammar 对象身份区分。
+- [x] W6.5 资源：模式只读映射/按语言共享可释放；避免整文件多次复制和每会话重复加载。
+  - [x] 2026-12-28（D-144）：`GramDb` 直接持有只读 `MappedFile` 解析（不再 `to_vec` 整文件复制）；新增 `GramDb::open_shared` 按（路径, 大小, 修改时间）弱引用缓存，跨会话共享、最后引用释放即回收；`Octagram` 持有 `Arc<GramDb>`。
+- [x] W6.6 工具：如要求完整插件能力，补 `build_grammar` CLI（stdin/文件、编码、排序、输出、错误码）和金文件；训练/频估计算法不属于参考插件范围，单列后续。
+  - [x] 2026-12-28（D-145）：新增 `plugin-octagram` 二进制 `build_grammar`（`crates/plugin-octagram/src/bin/build_grammar.rs`）：位置参数语言缺省 `zh-hant`、默认写 `<language>.gram`，支持 `-i/--input`、`-o/--output`、`--input=`/`--output=`、`-h/--help`；输入为空白分隔 `key value`，校验有限正权重，退出码 0 成功 / 1 IO/解析/构建错误 / 2 参数错误；金文件 `tests/data/build_grammar.golden` 与输入 `tests/data/build_grammar_input.txt` 校验 stdin/文件/缺省语言输出一致及查询语义。
 
 **验收：** C++ 生成的模型查询与造句一致；Rust 生成的模型能互读；切换有/无 grammar 方案无旧模型污染；真实大模型内存无无界增长。
 

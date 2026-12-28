@@ -3,7 +3,10 @@
 //! Reads `Rime::Grammar/1.0` mapped files and scores collocations used by
 //! the poet/grammar layer.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::SystemTime;
 
 use storage::darts::{Darts, DartsBuilder};
 use storage::mapped_file::MappedFile;
@@ -29,9 +32,8 @@ pub mod encoding {
                     out.push((u & 0xFF) as u8);
                 }
             } else {
-                // 注意：fork 的 在循环里漏了 `u <<= 7`，
-                // 多字节字符会写成重复的 7 位；上游 与本实现按位左移。
-                // 这里保留上游/可解码格式，不复制该 bug。
+                // D-003：参考 fork 在第二个循环里漏了 `u <<= 7`，多字节字符
+                // 会重复写同一个 7 位组；按原样复刻以保证现有 `.gram` 命中。
                 let mut bits = 32;
                 while bits > 0 && (u & 0xFE00_0000) == 0 {
                     bits -= 7;
@@ -42,7 +44,6 @@ pub mod encoding {
                 while bytes_to_encode > 0 {
                     bytes_to_encode -= 1;
                     out.push((((u >> 25) & 0x7F) | 0x80) as u8);
-                    u <<= 7;
                 }
             }
         }
@@ -85,7 +86,7 @@ pub struct Match {
 #[derive(Default)]
 pub struct GramDb {
     darts: Option<Darts>,
-    bytes: Vec<u8>,
+    mapped: Option<MappedFile>,
 }
 
 /// 负值（未登录）固定为 -1，而不是按比例缩小。
@@ -103,35 +104,58 @@ impl GramDb {
 
     pub fn open(path: impl AsRef<Path>) -> std::io::Result<Self> {
         let mapped = MappedFile::open(path)?;
-        let bytes = mapped.as_slice().to_vec();
-        if bytes.len() < 44 {
-            return Err(std::io::Error::other("gram db too small"));
-        }
-        let format = c_string(&bytes[..32]);
-        if !format.starts_with("Rime::Grammar/") {
-            return Err(std::io::Error::other("invalid grammar metadata"));
-        }
-        let size = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
-        let offset = i32::from_le_bytes(bytes[40..44].try_into().unwrap());
-        if offset <= 0 {
-            return Err(std::io::Error::other("missing double-array image"));
-        }
-        let start = 40usize
-            .checked_add(offset as usize)
-            .ok_or_else(|| std::io::Error::other("bad double-array offset"))?;
-        let end = start
-            .checked_add(size * 4)
-            .ok_or_else(|| std::io::Error::other("bad double-array size"))?;
-        let darts = Darts::from_bytes(
-            bytes
-                .get(start..end)
-                .ok_or_else(|| std::io::Error::other("double-array out of range"))?,
-        )
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        let darts = {
+            let bytes = mapped.as_slice();
+            if bytes.len() < 44 {
+                return Err(std::io::Error::other("gram db too small"));
+            }
+            let format = c_string(&bytes[..32]);
+            if !format.starts_with("Rime::Grammar/") {
+                return Err(std::io::Error::other("invalid grammar metadata"));
+            }
+            let size = u32::from_le_bytes([bytes[36], bytes[37], bytes[38], bytes[39]]) as usize;
+            let offset = i32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]);
+            if offset <= 0 {
+                return Err(std::io::Error::other("missing double-array image"));
+            }
+            let start = (40_usize)
+                .checked_add(offset as usize)
+                .ok_or_else(|| std::io::Error::other("bad double-array offset"))?;
+            let end = start
+                .checked_add(size * 4)
+                .ok_or_else(|| std::io::Error::other("bad double-array size"))?;
+            Darts::from_bytes(
+                bytes
+                    .get(start..end)
+                    .ok_or_else(|| std::io::Error::other("double-array out of range"))?,
+            )
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+        };
         Ok(Self {
             darts: Some(darts),
-            bytes,
+            mapped: Some(mapped),
         })
+    }
+
+    /// 按 (路径, 大小, 修改时间) 在进程内共享只读实例；无强引用时自动释放。
+    pub fn open_shared(path: impl AsRef<Path>) -> std::io::Result<Arc<Self>> {
+        type CacheKey = (PathBuf, u64, Option<SystemTime>);
+        static CACHE: OnceLock<Mutex<HashMap<CacheKey, Weak<GramDb>>>> = OnceLock::new();
+        let path = path.as_ref().to_path_buf();
+        let metadata = std::fs::metadata(&path)?;
+        let key = (path.clone(), metadata.len(), metadata.modified().ok());
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(mut map) = cache.lock() {
+            map.retain(|_, weak| weak.strong_count() > 0);
+            if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+                return Ok(existing);
+            }
+        }
+        let db = Arc::new(Self::open(&path)?);
+        if let Ok(mut map) = cache.lock() {
+            map.insert(key, Arc::downgrade(&db));
+        }
+        Ok(db)
     }
 
     pub fn is_loaded(&self) -> bool {
@@ -158,7 +182,7 @@ impl GramDb {
     }
 
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+        self.mapped.as_ref().map_or(&[], |mapped| mapped.as_slice())
     }
 }
 
@@ -217,7 +241,7 @@ impl GrammarConfig {
 
 pub struct Octagram {
     config: GrammarConfig,
-    db: Option<GramDb>,
+    db: Option<Arc<GramDb>>,
 }
 
 impl engine::poet::Grammar for Octagram {
@@ -227,11 +251,11 @@ impl engine::poet::Grammar for Octagram {
 }
 
 impl Octagram {
-    pub fn new(config: GrammarConfig, db: Option<GramDb>) -> Self {
+    pub fn new(config: GrammarConfig, db: Option<Arc<GramDb>>) -> Self {
         Self { config, db }
     }
 
-    pub fn from_config(config: &config::Config, db: Option<GramDb>) -> Self {
+    pub fn from_config(config: &config::Config, db: Option<Arc<GramDb>>) -> Self {
         Self::new(GrammarConfig::from_config(config), db)
     }
 
@@ -301,7 +325,7 @@ pub struct GramDbBuilder;
 
 impl GramDbBuilder {
     /// `data` 的 key 必须是 `grammar::encode` 后的字节串。
-    pub fn build(data: &[(Vec<u8>, f64)]) -> Vec<u8> {
+    pub fn build(data: &[(Vec<u8>, f64)]) -> std::io::Result<Vec<u8>> {
         let mut sorted = data.to_vec();
         sorted.sort_by(|a, b| a.0.cmp(&b.0));
         let entries: Vec<(Vec<u8>, i32)> = sorted
@@ -315,18 +339,19 @@ impl GramDbBuilder {
                 (key.clone(), value.max(0))
             })
             .collect();
-        let image = DartsBuilder::build(&entries).expect("grammar trie");
+        let image = DartsBuilder::build(&entries)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
         let array_start = (44 + 7) & !7;
         let mut bytes = vec![0u8; array_start];
         bytes[.."Rime::Grammar/1.0".len()].copy_from_slice(b"Rime::Grammar/1.0");
         bytes[36..40].copy_from_slice(&((image.len() / 4) as u32).to_le_bytes());
         bytes[40..44].copy_from_slice(&((array_start as i32) - 40).to_le_bytes());
         bytes.extend_from_slice(&image);
-        bytes
+        Ok(bytes)
     }
 
     /// 便捷入口：key 是原始文本，内部按 `grammar::encode` 编码。
-    pub fn build_text(data: &[(String, f64)]) -> Vec<u8> {
+    pub fn build_text(data: &[(String, f64)]) -> std::io::Result<Vec<u8>> {
         let encoded: Vec<(Vec<u8>, f64)> = data
             .iter()
             .map(|(text, weight)| (encoding::encode(text), *weight))
@@ -335,6 +360,6 @@ impl GramDbBuilder {
     }
 
     pub fn save(path: impl AsRef<Path>, data: &[(String, f64)]) -> std::io::Result<()> {
-        std::fs::write(path, Self::build_text(data))
+        std::fs::write(path, Self::build_text(data)?)
     }
 }
