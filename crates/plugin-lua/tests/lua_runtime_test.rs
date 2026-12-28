@@ -3139,3 +3139,72 @@ return M
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn sync_context_lazy_menu_reads_deep_candidates() {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    use engine::candidate::SimpleCandidate;
+    use engine::segmentation::Segment;
+    use engine::translation::FifoTranslation;
+
+    let lua = LuaRuntime::new();
+    lua.eval("__xime_make_env('g')").unwrap();
+    let mut ctx = engine::context::Context::new();
+    ctx.set_input("g");
+    let mut menu = engine::menu::Menu::new();
+    let mut translation = FifoTranslation::new();
+    for i in 0..500 {
+        translation.append(Arc::new(
+            SimpleCandidate::new("table", 0, 1, format!("字{i}")).with_comment("c"),
+        ));
+    }
+    menu.add_translation(Box::new(translation));
+    menu.prepare(500);
+    ctx.composition_mut().segments_mut().push(Segment {
+        start: 0,
+        end: 1,
+        length: 1,
+        menu: Some(RefCell::new(menu)),
+        ..Segment::default()
+    });
+    lua.sync_context(&ctx);
+    let text = lua
+        .eval_text(
+            r#"
+            local m = __xime_last_env.engine.context.composition:back().menu
+            local deep = m:get_candidate_at(499)
+            return tostring(m:candidate_count()) .. "|" .. tostring(deep.text) .. "|" ..
+              tostring(deep.comment) .. "|" .. tostring(m:get_candidate_at(500) == nil) .. "|" ..
+              tostring(m:empty()) .. "|" .. tostring(m:get_selected_candidate().text)
+            "#,
+        )
+        .unwrap();
+    assert_eq!(text, "500|字499|c|true|false|字0");
+
+    // 快照按 runtime 覆盖：下一轮 sync 后不再保留上一轮的候选。
+    let mut ctx2 = engine::context::Context::new();
+    ctx2.set_input("g");
+    let mut menu2 = engine::menu::Menu::new();
+    let mut t2 = FifoTranslation::new();
+    t2.append(Arc::new(SimpleCandidate::new("table", 0, 1, "新字")));
+    menu2.add_translation(Box::new(t2));
+    menu2.prepare(1);
+    ctx2.composition_mut().segments_mut().push(Segment {
+        start: 0,
+        end: 1,
+        length: 1,
+        menu: Some(RefCell::new(menu2)),
+        ..Segment::default()
+    });
+    lua.sync_context(&ctx2);
+    assert_eq!(
+        lua.eval_text(
+            "local m = __xime_last_env.engine.context.composition:back().menu \
+             return tostring(m:candidate_count()) .. '|' .. m:get_candidate_at(0).text"
+        )
+        .unwrap(),
+        "1|新字"
+    );
+}

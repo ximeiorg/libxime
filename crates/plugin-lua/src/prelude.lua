@@ -1724,6 +1724,18 @@ function menu_methods:get_candidate_at(index)
   local position = math.floor(tonumber(index) or 0)
   if position < 0 then return nil end
   local candidates = rawget(self, "_candidates")
+  local lazy = rawget(self, "_lazy_count")
+  if lazy ~= nil then
+    if position >= lazy then return nil end
+    local cached = candidates[position + 1]
+    if cached ~= nil then return cached end
+    local blob = __xime_lua_menu_candidate(
+      rawget(self, "_lazy_runtime"), rawget(self, "_lazy_slot"), position)
+    if type(blob) ~= "string" or blob == "" then return nil end
+    local cand = __xime_decode_candidate_blob(blob)
+    candidates[position + 1] = cand
+    return cand
+  end
   if position >= #candidates and position >= self:prepare(position + 1) then
     return nil
   end
@@ -1731,10 +1743,14 @@ function menu_methods:get_candidate_at(index)
 end
 
 function menu_methods:candidate_count()
+  local lazy = rawget(self, "_lazy_count")
+  if lazy ~= nil then return lazy end
   return #rawget(self, "_candidates")
 end
 
 function menu_methods:empty()
+  local lazy = rawget(self, "_lazy_count")
+  if lazy ~= nil then return lazy == 0 end
   return #rawget(self, "_candidates") == 0 and rawget(self, "_exhausted") == true
 end
 
@@ -1782,6 +1798,15 @@ local function __xime_make_static_menu(blobs, texts, types, selected)
   end
   rawset(menu, "_candidates", candidates)
   rawset(menu, "_exhausted", true)
+  rawset(menu, "_selected_index", math.floor(tonumber(selected) or 0))
+  return menu
+end
+
+local function __xime_make_lazy_menu(runtime_id, slot, count, selected)
+  local menu = __xime_new_menu()
+  rawset(menu, "_lazy_runtime", runtime_id or 0)
+  rawset(menu, "_lazy_slot", slot or 0)
+  rawset(menu, "_lazy_count", math.floor(tonumber(count) or 0))
   rawset(menu, "_selected_index", math.floor(tonumber(selected) or 0))
   return menu
 end
@@ -3936,6 +3961,10 @@ end
 
 function __xime_update_context(env, input_text)
   local ctx = env.engine.context
+  local lazy_menu = __xime_context_lazy_menu == true
+  local lazy_runtime = __xime_context_lazy_runtime or 0
+  local lazy_count = __xime_context_lazy_count or 0
+  __xime_context_lazy_menu = nil
   __xime_last_env = env
   ctx._attached = __xime_attached == true
   local input = __xime_context_input
@@ -3965,7 +3994,10 @@ function __xime_update_context(env, input_text)
     rawset(segment, "_prompt", tostring(source.prompt or ""))
     rawset(segment, "_engine_spans", source.spans or {})
     if ctx._attached then rawset(segment, "_attached_segment", true) end
-    if source.has_menu then
+    if source._lazy_menu then
+      segment.menu = __xime_make_lazy_menu(
+        source._lazy_runtime, source._lazy_slot, source._lazy_count, segment.selected_index)
+    elseif source.has_menu then
       segment.menu = __xime_make_static_menu(
         source.menu_blobs, source.menu_texts, source.menu_types, segment.selected_index)
     else
@@ -3977,9 +4009,14 @@ function __xime_update_context(env, input_text)
     local segment = __xime_new_segment(0, #input, "kGuess")
     if ctx._attached then rawset(segment, "_attached_segment", true) end
     if __xime_context_menu_present then
-      segment.menu = __xime_make_static_menu(
-        __xime_context_menu_blobs, __xime_context_candidates,
-        __xime_context_candidate_types, __xime_context_highlighted_index or 0)
+      if lazy_menu then
+        segment.menu = __xime_make_lazy_menu(
+          lazy_runtime, 0, lazy_count, __xime_context_highlighted_index or 0)
+      else
+        segment.menu = __xime_make_static_menu(
+          __xime_context_menu_blobs, __xime_context_candidates,
+          __xime_context_candidate_types, __xime_context_highlighted_index or 0)
+      end
     end
     segments[1] = segment
   end
@@ -3989,9 +4026,13 @@ function __xime_update_context(env, input_text)
   ctx.highlighted_index = highlighted
   __xime_selected_index = highlighted
   if __xime_context_menu_present then
-    ctx.menu = __xime_make_static_menu(
-      __xime_context_menu_blobs, __xime_context_candidates,
-      __xime_context_candidate_types, highlighted)
+    if lazy_menu then
+      ctx.menu = __xime_make_lazy_menu(lazy_runtime, 0, lazy_count, highlighted)
+    else
+      ctx.menu = __xime_make_static_menu(
+        __xime_context_menu_blobs, __xime_context_candidates,
+        __xime_context_candidate_types, highlighted)
+    end
   else
     ctx.menu = __xime_make_context_menu()
   end

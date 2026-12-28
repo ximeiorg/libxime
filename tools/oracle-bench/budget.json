@@ -1,0 +1,10 @@
+{
+  "note": "W8.1 M6 预算：适用于 synthetic 与 t9_real 场景（release 构建，macOS）。hot/cold 分别指每会话/每用例第 2 键起与第 1 键的 process_key+get_context 延迟；CPU 为按键区间进程 CPU 增量。W8.2 已将 sync_context 改为惰性菜单（按需取候选），wubi86 热键从 p95 134ms / CPU 54.6ms 降至 2.3ms / 2.7ms；剩余冷键首次词典翻译（约 35~75ms）属后续优化项，该场景仅作诊断不计入本预算。",
+  "hot_p95_us": 2000,
+  "hot_p99_us": 5000,
+  "cold_p95_us": 20000,
+  "cpu_per_hot_key_us": 1000,
+  "peak_rss_mb": 512,
+  "steady_rss_mb": 384,
+  "session_growth_mb_per_session": 1.0
+}

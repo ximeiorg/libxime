@@ -11,6 +11,7 @@ use luna_core::vm::{LuaError, SendVm, Vm};
 use crate::components::SegmentationResult;
 use crate::convert::*;
 use crate::native::dict::*;
+use crate::native::menu::menu_snapshots;
 use crate::native::schema::*;
 use crate::native::{component_module, install_native_libraries};
 
@@ -47,6 +48,7 @@ pub(crate) struct TranslatorStep {
 
 pub struct LuaRuntime {
     vm: SendVm,
+    runtime_id: u64,
     dictionary_id: Arc<AtomicU64>,
     /// 当前 `env.engine.schema.config` 在 Rust 配置 arena 中的 id（W3.4）。
     schema_config_id: AtomicU64,
@@ -57,6 +59,8 @@ pub struct LuaRuntime {
 
 impl LuaRuntime {
     pub fn new() -> Self {
+        static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
+        let runtime_id = NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed);
         let mut vm = Vm::new_minimal(LuaVersion::Lua54);
         vm.open_base();
         vm.open_coroutine();
@@ -69,6 +73,7 @@ impl LuaRuntime {
         install_native_libraries(&mut vm);
         let runtime = Self {
             vm: SendVm::from_vm(vm),
+            runtime_id,
             dictionary_id: Arc::new(AtomicU64::new(0)),
             schema_config_id: AtomicU64::new(0),
             suppress_notifiers: std::sync::atomic::AtomicBool::new(false),
@@ -203,21 +208,14 @@ impl LuaRuntime {
 
     /// 从真实 `.Context` 生成完整 Lua 影子状态并刷新所有组件 env。
     pub fn sync_context(&self, context: &engine::context::Context) {
-        let collect_menu = |menu: &engine::menu::Menu| -> Vec<(String, String, String)> {
+        let collect_ptrs = |menu: &engine::menu::Menu| -> Vec<CandidatePtr> {
             (0..menu.candidate_count())
                 .filter_map(|index| menu.candidate_at(index))
-                .map(|candidate| {
-                    (
-                        encode_candidate_blob(&candidate),
-                        candidate.text().to_string(),
-                        candidate.candidate_type().to_string(),
-                    )
-                })
                 .collect()
         };
-        let menu_candidates = context
+        let menu_ptrs = context
             .menu()
-            .map(collect_menu)
+            .map(collect_ptrs)
             .or_else(|| {
                 context
                     .composition()
@@ -225,9 +223,19 @@ impl LuaRuntime {
                     .last()
                     .and_then(|segment| segment.menu.as_ref())
                     .and_then(|cell| cell.try_borrow().ok())
-                    .map(|menu| collect_menu(&menu))
+                    .map(|menu| collect_ptrs(&menu))
             })
             .unwrap_or_default();
+        let menu_candidates = menu_ptrs
+            .iter()
+            .map(|candidate| {
+                (
+                    encode_candidate_blob(candidate),
+                    candidate.text().to_string(),
+                    candidate.candidate_type().to_string(),
+                )
+            })
+            .collect::<Vec<_>>();
         let menu_present = context.menu().is_some()
             || context
                 .composition()
@@ -260,77 +268,66 @@ impl LuaRuntime {
                 .collect(),
         );
         let last_segment_index = context.composition().segments().len().saturating_sub(1);
-        let segment_literals: Vec<String> = context
-            .composition()
-            .segments()
-            .iter()
-            .enumerate()
-            .map(|(index, segment)| {
-                let tags = join_strings(segment.tags.iter().cloned().collect());
-                let segment_menu = segment
-                    .menu
-                    .as_ref()
-                    .and_then(|cell| cell.try_borrow().ok())
-                    .map(|menu| collect_menu(&menu));
-                let fallback_menu = index == last_segment_index
-                    && menu_present
-                    && !menu_candidates.is_empty()
-                    && segment_menu.as_ref().is_none_or(Vec::is_empty);
-                let items = if fallback_menu {
-                    Some(menu_candidates.clone())
-                } else {
-                    segment_menu.filter(|items| !items.is_empty())
-                };
-                let (has_menu, seg_blobs, seg_texts, seg_types, selected_index) = match items {
-                    Some(items) => {
-                        let blobs = join_strings(
-                            items.iter().map(|(blob, _, _)| blob.clone()).collect(),
-                        );
-                        let texts = join_strings(
-                            items.iter().map(|(_, text, _)| text.clone()).collect(),
-                        );
-                        let types = join_strings(
-                            items.iter().map(|(_, _, kind)| kind.clone()).collect(),
-                        );
-                        let selected = if fallback_menu {
-                            context.highlighted_index()
-                        } else {
-                            segment.selected_index
-                        };
-                        (true, blobs, texts, types, selected)
-                    }
-                    None => (
-                        false,
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        segment.selected_index,
-                    ),
-                };
-                let segment_spans = segment
-                    .spans
-                    .vertices()
-                    .iter()
-                    .map(|vertex| vertex.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!(
-                    "{{start={},_end={},status=\"{}\",tags=Set({{{}}}),selected_index={},prompt={},spans={{{}}},has_menu={},menu_blobs={{{}}},menu_texts={{{}}},menu_types={{{}}}}}",
-                    segment.start,
-                    segment.end,
-                    segment_status_name(segment.status),
-                    tags,
-                    selected_index,
-                    lua_string(&segment.prompt),
-                    segment_spans,
-                    if has_menu { "true" } else { "false" },
-                    seg_blobs,
-                    seg_texts,
-                    seg_types
-                )
-            })
-            .collect();
+        let mut slots: HashMap<u64, Vec<CandidatePtr>> = HashMap::new();
+        slots.insert(0, menu_ptrs.clone());
+        let mut segment_literals = Vec::new();
+        for (index, segment) in context.composition().segments().iter().enumerate() {
+            let tags = join_strings(segment.tags.iter().cloned().collect());
+            let segment_menu = segment
+                .menu
+                .as_ref()
+                .and_then(|cell| cell.try_borrow().ok())
+                .map(|menu| collect_ptrs(&menu));
+            let fallback_menu = index == last_segment_index
+                && menu_present
+                && !menu_ptrs.is_empty()
+                && segment_menu.as_ref().is_none_or(Vec::is_empty);
+            let items = if fallback_menu {
+                Some(menu_ptrs.clone())
+            } else {
+                segment_menu.filter(|items| !items.is_empty())
+            };
+            let (has_menu, lazy_slot, lazy_count, selected_index) = match items {
+                Some(items) => {
+                    let slot = (index + 1) as u64;
+                    let count = items.len();
+                    slots.insert(slot, items);
+                    let selected = if fallback_menu {
+                        context.highlighted_index()
+                    } else {
+                        segment.selected_index
+                    };
+                    (true, slot, count, selected)
+                }
+                None => (false, 0, 0, segment.selected_index),
+            };
+            let segment_spans = segment
+                .spans
+                .vertices()
+                .iter()
+                .map(|vertex| vertex.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            segment_literals.push(format!(
+                "{{start={},_end={},status=\"{}\",tags=Set({{{}}}),selected_index={},prompt={},spans={{{}}},has_menu={},_lazy_menu={},_lazy_runtime={},_lazy_slot={},_lazy_count={}}}",
+                segment.start,
+                segment.end,
+                segment_status_name(segment.status),
+                tags,
+                selected_index,
+                lua_string(&segment.prompt),
+                segment_spans,
+                if has_menu { "true" } else { "false" },
+                if has_menu { "true" } else { "false" },
+                self.runtime_id,
+                lazy_slot,
+                lazy_count
+            ));
+        }
         let segments = format!("{{{}}}", segment_literals.join(","));
+        if let Ok(mut guard) = menu_snapshots().lock() {
+            guard.insert(self.runtime_id, slots);
+        }
         let options = join_strings(context.option_names().iter().cloned().collect());
         let properties = context
             .properties()
@@ -361,6 +358,9 @@ impl LuaRuntime {
              __xime_composition_commit_text = {}; \
              __xime_engine_segments = {segments}; \
              __xime_context_menu_present = {present}; \
+             __xime_context_lazy_menu = {present}; \
+             __xime_context_lazy_runtime = {rid}; \
+             __xime_context_lazy_count = {menu_count}; \
              __xime_context_menu_blobs = {{{menu_blobs}}}; \
              __xime_context_candidate_blobs = {{{menu_blobs}}}; \
              __xime_context_candidates = {{{menu_texts}}}; \
@@ -375,7 +375,9 @@ impl LuaRuntime {
             lua_string(&input),
             lua_string(&commit_text),
             lua_string(&input),
-            present = if menu_present { "true" } else { "false" }
+            present = if menu_present { "true" } else { "false" },
+            rid = self.runtime_id,
+            menu_count = menu_ptrs.len()
         );
         let _ = self.eval(&script);
     }

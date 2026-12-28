@@ -1109,3 +1109,32 @@
 - 决定：新增 `t9_processor_test::cross_round_state_sequence_stays_consistent`（输入→分词→退格→左选→面板状态→撤销）与 `t9_memorize_prefers_rime_userdb_and_forgets`（学习→落盘→新会话召回→回滚）；保留现有参考金文件与 C++ 实时交叉测试作为 T9 纯函数差分基线。
 - 验证：上述测试通过；全 workspace 测试 0 failed；合成 golden 382 cases 0 差异；fmt/clippy 通过。
 - 边界：`t9_real` 套件需要 `T9_DATA_DIR` 且本机仅有本地方案副本与旧 golden 不一致，未作为权威差分运行；W7.11 真实套件项保持未勾选。未提交 git（分支 `w7-t9`）。
+
+## D-158 W7.11：真实 T9 场景实时差分与 preedit 分隔符修复（2026-12-28）
+
+- 背景：此前认为真实 `t9_real` 套件缺 `t9_pinyin.dict.yaml` 而未运行；实际 `t9_pinyin.schema.yaml` 使用 `dictionary: pinyin_simp` 共享词典，且冻结 golden 与本机内置数据版本不同，直接跑冻结账本会产生 900+ 伪差异。
+- 决定：
+  1. 新增 `tools/oracle-fixtures/check_t9_live_diff.sh`：显式提供 `T9_DATA_DIR`（含 `default.yaml`、`t9_pinyin.schema.yaml`、`pinyin_simp.dict.yaml` 等）与本地 C++ oracle 时，复制数据到临时目录后调用 `tools/oracle/run-diff.sh` 对 26 个真实 T9 场景做实时 C++/Rust 差分；未设置则跳过。
+  2. `dict::translator::syllabify_path` 对齐 C++ `GetPreeditString`：追加首个分隔符前检查输出末尾是否已为 `self.delimiters` 中的字符，避免 `"64'6"` 在 `'` 后再插空格（30 条 preedit 差异清零），并补回归单测。
+  3. 剩余 15 条差异均属段菜单搬运 `all_candidates()` 全量预拉后懒去重提前合并深处重复文本（W7.6/W7.11 已知类别），写入 `ledgers/t9_real_live.json`；曾试验将段菜单搬运改为惰性（已备候选 + 剩余流），虽未增加真实差异但导致合成 golden 529 条差异，故按最小修改原则放弃该重构。
+- 验证：`cargo test --workspace --quiet` 147 个测试目标 0 failed；合成 golden 382 cases 0 差异；真实 T9 实时差分 26 cases 0 未登记 / 15 已登记 / 0 过期；fmt/clippy 通过。
+- 边界：真实差分依赖本机 C++ oracle 与同期数据目录，CI 无 oracle 时脚本跳过；冻结 `t9_real.jsonl` 与旧账本 `ledgers/t9_real.json` 保持历史快照不动。未提交 git（分支 `w7-t9`）。
+
+## D-159 W8.1：oracle 场景基准与 M6 预算口径（2026-12-28）
+
+- 背景：M6 需要以 oracle 场景量化 CPU、输入到首屏延迟、峰值/稳态内存、会话增长，并设定可验证的预算；`oracle-diff` 只做行为对比，无性能指标。
+- 决定：
+  1. 新增 `tools/oracle-bench`（workspace 成员）与 `tools/oracle-bench/run.sh`；口径为 `process_key + get_context`（宿主渲染首屏候选前所需），并按每会话/每用例首键拆出 cold、其余拆出 hot；CPU 用 `getrusage(RUSAGE_SELF)` 在按键区间增量采冷/热平均，RSS 用 macOS `mach_task_basic_info` / Linux `/proc/self/statm`+`VmHWM`；会话增长基准保持 N 个并发存活会话并记录检查点与销毁后 RSS。
+  2. `budget.json` 设定 hot p95 ≤ 2ms、hot p99 ≤ 5ms、cold p95 ≤ 20ms、CPU/热键 ≤ 1ms、峰值 RSS ≤ 512MB、稳态 RSS ≤ 384MB、会话增长 ≤ 1MB/会话，适用 synthetic 与 t9_real 两套场景；实测均达标（见 PROGRESS.md）。
+  3. wubi86+`lua_translator@*uuid` 的每键全量 `sync_context` 菜单同步造成热 p95 134ms / CPU 54.6ms/键；经对照实验（移除该 translator 降至 2.1ms）确认根因在 Lua 运行时，按「每次只做一个功能点」留 W8.2 优化，预算 `note` 明确该场景仅诊断不参与判定。
+- 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet`（0 failed）、合成 golden 382 cases 0 差异；`run.sh` 两套场景输出「达到预算」。未提交 git（分支 `w7-t9`）。
+
+## D-160 W8.2.1：Lua sync_context 惰性菜单快照（2026-12-28）
+
+- 背景：wubi86 每键 `sync_context` 全量序列化 `segment.menu` 并在 Lua 侧重建全部静态候选对象（单键 4206 候选 / 530KB wire，约 130ms/次，每键两次），而 `ctx.menu` 当前页仅 5 个候选。
+- 决定：
+  1. `LuaRuntime` 持 `runtime_id`，`sync_context` 将各菜单的 `Vec<CandidatePtr>` 按 `(runtime_id, slot)` 存入全局快照表，每次 `sync_context` 覆盖该 runtime 的整份快照（不永久累积）；传给 Lua 的脚本只含菜单规模与槽位元数据。
+  2. Lua `menu_methods` 新增 `_lazy_count` 分支：`candidate_count()` 直接返回规模，`get_candidate_at(i)` 按需调用 native `__xime_lua_menu_candidate(runtime_id, slot, i)` 解码单个候选并缓存；原 `__xime_make_static_menu` 保留给 `set_engine_segments` 等旧路径。
+  3. 语义等价：C++ `ctx.composition` 是活指针，Lua 侧旧菜单对象按同一 `(runtime_id, slot)` 读取最新快照；`__xime_context_lazy_menu` 在 `__xime_update_context` 中一次性消费，避免污染不经过 `sync_context` 的旧路径。
+- 验证：新增 `sync_context_lazy_menu_reads_deep_candidates`；fmt/clippy/test 0 failed；合成 golden 382 cases 0 差异；真实 T9 实时差分 26 cases 0 未登记 / 15 已登记 / 0 过期；wubi86 热键 p95 134ms→2.264ms、CPU/热键 54.6ms→2.744ms；synthetic 与 t9_real 达到预算。
+- 边界：wubi86 冷键首次词典翻译 35~75ms 与热键 2.3ms 属引擎侧开销，不在本项范围；W8.2 其余子项待继续。未提交 git（分支 `w7-t9`）。

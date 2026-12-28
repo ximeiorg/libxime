@@ -430,7 +430,7 @@ impl ScriptTranslator {
                     &entry.code,
                     end.max(0) as usize,
                     input,
-                    delimiter,
+                    &self.delimiters,
                     &mut preedit_raw,
                 );
                 let preedit = if complete {
@@ -1282,7 +1282,7 @@ fn syllabify_path(
     code: &[i32],
     target: usize,
     input: &str,
-    delimiter: char,
+    delimiters: &str,
     out: &mut String,
 ) -> bool {
     struct Path<'a> {
@@ -1290,7 +1290,7 @@ fn syllabify_path(
         code: &'a [i32],
         target: usize,
         input: &'a str,
-        delimiter: char,
+        delimiters: &'a str,
     }
     fn dfs(path: &Path, depth: usize, pos: usize, out: &mut String) -> bool {
         if depth == path.code.len() {
@@ -1304,8 +1304,12 @@ fn syllabify_path(
                 continue;
             }
             let mark = out.len();
-            if !out.is_empty() {
-                out.push(path.delimiter);
+            if !out.is_empty()
+                && !path
+                    .delimiters
+                    .contains(out.chars().last().unwrap_or_default())
+            {
+                out.push(path.delimiters.chars().next().unwrap_or(' '));
             }
             out.push_str(&path.input[pos..next]);
             if dfs(path, depth + 1, next, out) {
@@ -1320,7 +1324,7 @@ fn syllabify_path(
         code,
         target,
         input,
-        delimiter,
+        delimiters,
     };
     dfs(&path, 0, 0, out)
 }
@@ -1913,4 +1917,32 @@ pub fn merge_script_candidates(
         emitted += 1;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::syllable::SpellingProperties;
+
+    #[test]
+    fn syllabify_path_keeps_existing_separator_without_extra_space() {
+        let mut graph = SyllableGraph::default();
+        graph
+            .edges
+            .entry(0)
+            .or_default()
+            .entry(3)
+            .or_default()
+            .insert(1, SpellingProperties::default());
+        graph
+            .edges
+            .entry(3)
+            .or_default()
+            .entry(4)
+            .or_default()
+            .insert(2, SpellingProperties::default());
+        let mut out = String::new();
+        assert!(syllabify_path(&graph, &[1, 2], 4, "64'6", " '", &mut out));
+        assert_eq!(out, "64'6");
+    }
 }
