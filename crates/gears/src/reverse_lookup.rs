@@ -232,9 +232,7 @@ impl engine::translator::Translator for ReverseLookupTranslator {
             None if segments.is_empty() || segments.len() == 1 => segments.first(),
             None => None,
         };
-        let Some(target) = target else {
-            return None;
-        };
+        let target = target?;
         if !self.lookup.matches(std::slice::from_ref(target)) {
             return None;
         }

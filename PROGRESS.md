@@ -1155,3 +1155,10 @@
 - [x] **W7.6/W7.9/W7.11 T9 真实套件清零**：T9 引擎链路惰性搬运 + 跳过脚本 eager 文本去重交由菜单懒 uniquifier；`MergedTranslation` 移除耗尽子流前先取走 `take_replacements` 合并补丁（修复首页末槽 `uniquified` 丢失，补 `translation_test` 回归）；真实 T9 `t9_real` 26 cases 0 差异、实时 C++ 差分 `t9_real_live` 26 cases 0 差异，两本账本均已清空。
 - [x] **T9 候选查询**：`Session::t9_query_rime_candidate` 优先遍历 context 菜单完整候选流（逐页惰性 `get_candidate_at` 拉取），再回退段菜单已预备候选；修复 `t9_query_rime_candidate_uses_candidate_end_and_derived_spelling` 在惰性菜单下找不到非首页候选。
 - [x] **验证**：`cargo test --workspace --quiet` 全过、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`tools/c_api_smoke.sh`、`tools/jni_smoke.sh` 通过；合成 golden **382/0/0/0**；`T9_DATA_DIR=... check_optional.sh` **26 cases / 0 差异 / 0 过期**；`check_t9_live_diff.sh` **26 cases / 0 差异 / 0 过期**。未提交 git（分支 `w7-t9`）。
+
+### 本轮（2026-12-29：W3.9 万象真实方案差异清零）
+
+- [x] **引擎与运行时**：Lua filter 在 `FILTER_NEED_INPUT` 前已 yield 的候选保留（新增分批拉取只用于连续只吃输入不出候选的全量收集型 filter）；`effective_input` 多段输入按当前段切片与 tag 严格匹配；移除 Session 开始处错误清理活跃 filter 协程的逻辑；翻译器装配失败回退 `EmptyTranslator` 不再伪造 echo。
+- [x] **词库/棱柱/拼写代数**：`DartsBuilder` 支持大偏移编码（>=2^21 走 OFFSET_BIT 分支并按低 8 位对齐），修复 `wanxiang_english` 大棱柱退化为空数组；`Transformation` 复刻 Boost 格式串 `$N/${N}/$&`、`\L/\U/\E/\l/\u` 大小写转换；修复 `xform/pattern//` 空替换解析（`dict/translator`、`simplifier`、`reverse_lookup`）；`remaining_code_length` 按参考实现字节截断语义判定 completion。
+- [x] **反查/通知**：反查候选按当前段 start/end 定位；`ReverseDb::Build` 同文本按音节串 UTF-8 升序；按键处理期间暂缓 update 派发，待 Lua 翻译写入（property 等）落 Context 后补发（非 property 通知前先补发暂存 update），并在 Session 补发 update 后同步 `Engine` 已组合序号。
+- [x] **验证**：完整 `WANXIANG_DIR=... check_optional.sh` **13 cases / 0 差异**（旧账本 543 条已全部过期并清空）；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet` 全过；合成 golden **382/0/0/0**；五笔 **10/0**、T9 真实套件 **26/0**；`tools/c_api_smoke.sh`、`tools/jni_smoke.sh` 通过。未自行提交 git（分支 `w7-t9`）。
