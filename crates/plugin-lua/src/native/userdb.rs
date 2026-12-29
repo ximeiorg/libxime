@@ -9,6 +9,7 @@ use luna_core::vm::{LuaError, Vm};
 
 use crate::convert::*;
 use crate::native::paths::{absolute, user_shared_dirs};
+use crate::native::resources;
 
 /// Lua `UserDb`/`LevelDb`/`TableDb` 对象持有的数据库状态。
 ///
@@ -141,6 +142,23 @@ fn accessors() -> &'static Mutex<HashMap<u64, LuaDbAccessor>> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub(crate) fn remove_entries(user_db_ids: &[u64], accessor_ids: &[u64]) {
+    if !user_db_ids.is_empty()
+        && let Ok(mut registry) = user_dbs().lock()
+    {
+        for id in user_db_ids {
+            registry.remove(id);
+        }
+    }
+    if !accessor_ids.is_empty()
+        && let Ok(mut registry) = accessors().lock()
+    {
+        for id in accessor_ids {
+            registry.remove(id);
+        }
+    }
+}
+
 fn next_userdb_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -212,6 +230,8 @@ pub(crate) fn native_userdb_new(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32,
             disabled: false,
         },
     );
+    let runtime_id = vm.host_id();
+    resources::record(runtime_id, |resources| resources.user_db(id));
     Ok(vm.nat_return(fs, &[Value::Int(id as i64)]))
 }
 
@@ -434,6 +454,8 @@ pub(crate) fn native_userdb_query(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u3
             cursor,
         },
     );
+    let runtime_id = vm.host_id();
+    resources::record(runtime_id, |resources| resources.accessor(accessor_id));
     Ok(vm.nat_return(fs, &[Value::Int(accessor_id as i64)]))
 }
 

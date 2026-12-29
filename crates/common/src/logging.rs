@@ -1,7 +1,7 @@
 //! 日志子系统。
 //!
 //! 每个 severity 一个文件、阈值文件、`<app>.<SEVERITY>` 符号链接；
-//! 无目录时写 stderr。VLOG 默认关闭。
+//! 无目录时写 stderr。单文件超过 4 MiB 时截断重写。VLOG 默认关闭。
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -29,12 +29,18 @@ impl LogSeverity {
     }
 }
 
+static VLOG_LEVEL: AtomicI32 = AtomicI32::new(0);
+
+/// 单个日志文件上限；达到上限后截断重写，避免长期运行无限增长。
+const MAX_LOG_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
 struct LoggerState {
     app_name: String,
     min_level: LogSeverity,
     log_dirs: Vec<PathBuf>,
     initialized: bool,
     files: [Option<PathBuf>; 4],
+    sizes: [u64; 4],
 }
 
 impl Default for LoggerState {
@@ -45,6 +51,7 @@ impl Default for LoggerState {
             log_dirs: Vec::new(),
             initialized: false,
             files: [None, None, None, None],
+            sizes: [0; 4],
         }
     }
 }
@@ -53,8 +60,6 @@ fn state() -> &'static Mutex<LoggerState> {
     static STATE: OnceLock<Mutex<LoggerState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(LoggerState::default()))
 }
-
-static VLOG_LEVEL: AtomicI32 = AtomicI32::new(0);
 
 pub fn initialize(app_name: &str, min_log_level: i32, log_dir: Option<&Path>) {
     let mut state = state().lock().expect("logger");
@@ -77,6 +82,7 @@ pub fn initialize(app_name: &str, min_log_level: i32, log_dir: Option<&Path>) {
         let _ = fs::create_dir_all(dir);
     }
     state.files = [None, None, None, None];
+    state.sizes = [0; 4];
     state.initialized = true;
 }
 
@@ -85,6 +91,7 @@ pub fn shutdown() {
     state.initialized = false;
     state.log_dirs.clear();
     state.files = [None, None, None, None];
+    state.sizes = [0; 4];
 }
 
 pub fn is_initialized() -> bool {
@@ -160,11 +167,24 @@ pub fn log_message(severity: LogSeverity, file: &str, line: i32, message: &str) 
         return;
     }
     for index in 0..=severity as usize {
-        let path = ensure_file(&mut state, index);
-        if let Some(path) = path
-            && let Ok(mut file) = OpenOptions::new().append(true).create(true).open(&path)
+        let Some(path) = ensure_file(&mut state, index) else {
+            continue;
+        };
+        let bytes = line_text.as_bytes();
+        let line_len = bytes.len() as u64;
+        let current = state.sizes[index];
+        let rotate = current > 0 && current.saturating_add(line_len) > MAX_LOG_FILE_BYTES;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true);
+        if rotate {
+            options.truncate(true);
+        } else {
+            options.append(true);
+        }
+        if let Ok(mut file) = options.open(&path)
+            && file.write_all(bytes).is_ok()
         {
-            let _ = file.write_all(line_text.as_bytes());
+            state.sizes[index] = if rotate { 0 } else { current }.saturating_add(line_len);
         }
     }
     if severity >= LogSeverity::Error {
@@ -208,6 +228,7 @@ fn ensure_file(state: &mut LoggerState, index: usize) -> Option<PathBuf> {
     {
         let _ = std::os::unix::fs::symlink(&path, &link);
     }
+    state.sizes[index] = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
     state.files[index] = Some(path.clone());
     Some(path)
 }

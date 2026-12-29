@@ -240,3 +240,32 @@ fn fatal_flushes_and_aborts() {
     shutdown();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn truncates_log_file_after_size_cap() {
+    let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    shutdown();
+    let dir = temp_dir("size-cap");
+    initialize("rime.logging.test", 0, Some(&dir));
+    let chunk = "x".repeat(1024 * 1024);
+    for index in 1..=6 {
+        log_message(
+            LogSeverity::Info,
+            "file.rs",
+            index,
+            &format!("message-{index}-{chunk}"),
+        );
+    }
+    let path = &log_files(&dir, "INFO")[0];
+    let meta = std::fs::metadata(path).unwrap();
+    assert!(
+        meta.len() <= 4 * 1024 * 1024 + 4096,
+        "日志文件未截断: {}",
+        meta.len()
+    );
+    let content = std::fs::read_to_string(path).unwrap();
+    assert!(!content.contains("message-1-"));
+    assert!(content.contains("message-6-"));
+    shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+}

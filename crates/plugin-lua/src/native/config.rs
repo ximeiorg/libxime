@@ -14,8 +14,8 @@
 //! - YAML 保存按 C++ `EmitYaml` + yaml-cpp emitter 的格式（缩进 2、
 //!   depth>=3 转 flow、Literal / DoubleQuoted 规则、无末尾换行）。
 
-use std::collections::BTreeMap;
-use std::sync::{Mutex, OnceLock};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use config::ConfigValue as CfgValue;
 use config::{ConfigItem as CfgItem, ConfigList as CfgList, ConfigMap as CfgMap};
@@ -103,9 +103,29 @@ impl ConfigStore {
     }
 }
 
-pub(crate) fn config_store() -> &'static Mutex<ConfigStore> {
-    static REGISTRY: OnceLock<Mutex<ConfigStore>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(ConfigStore::new()))
+/// 每个 `LuaRuntime` 独立持有配置 arena：Lua 侧的配置/节点 id 只在所属
+/// 运行时内有效，运行时销毁即整份释放，避免节点数组随会话数永久增长。
+fn config_stores() -> &'static Mutex<HashMap<u64, Arc<Mutex<ConfigStore>>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<u64, Arc<Mutex<ConfigStore>>>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn config_store(runtime_id: u64) -> Arc<Mutex<ConfigStore>> {
+    if let Ok(mut guard) = config_stores().lock() {
+        if let Some(store) = guard.get(&runtime_id) {
+            return Arc::clone(store);
+        }
+        let store = Arc::new(Mutex::new(ConfigStore::new()));
+        guard.insert(runtime_id, Arc::clone(&store));
+        return store;
+    }
+    Arc::new(Mutex::new(ConfigStore::new()))
+}
+
+pub(crate) fn release_runtime(runtime_id: u64) {
+    if let Ok(mut guard) = config_stores().lock() {
+        guard.remove(&runtime_id);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -595,8 +615,9 @@ pub(crate) fn export_config(store: &ConfigStore, id: u64) -> Option<config::Conf
 }
 
 /// 把引擎 `Config` 导入 arena 并登记（`schema_bound` 标记用于回写引擎）。
-pub(crate) fn import_config(config: &config::Config, schema_bound: bool) -> u64 {
-    if let Ok(mut store) = config_store().lock() {
+pub(crate) fn import_config(runtime_id: u64, config: &config::Config, schema_bound: bool) -> u64 {
+    let handle = config_store(runtime_id);
+    if let Ok(mut store) = handle.lock() {
         let root = import_item(&mut store, config.root());
         store.new_config(root, String::new(), schema_bound)
     } else {
@@ -605,16 +626,18 @@ pub(crate) fn import_config(config: &config::Config, schema_bound: bool) -> u64 
 }
 
 /// 新建一个空配置（根为空指针），供 `Schema()` 加载失败时返回空 Config。
-pub(crate) fn new_detached_config() -> u64 {
-    match config_store().lock() {
+pub(crate) fn new_detached_config(runtime_id: u64) -> u64 {
+    let handle = config_store(runtime_id);
+    match handle.lock() {
         Ok(mut store) => store.new_config(0, String::new(), false),
         Err(_) => 0,
     }
 }
 
 /// 取出并清空给引擎的回写快照（自上次导出后有写入才返回 Some）。
-pub(crate) fn take_schema_update(id: u64) -> Option<config::Config> {
-    let mut store = config_store().lock().ok()?;
+pub(crate) fn take_schema_update(runtime_id: u64, id: u64) -> Option<config::Config> {
+    let handle = config_store(runtime_id);
+    let mut store = handle.lock().ok()?;
     let entry = store.configs.get(&id)?;
     if !entry.schema_bound || entry.synced_generation == store.generation {
         return None;
@@ -628,8 +651,9 @@ pub(crate) fn take_schema_update(id: u64) -> Option<config::Config> {
 }
 
 /// 当前配置快照（测试/诊断用）。
-pub(crate) fn snapshot_config(id: u64) -> Option<config::Config> {
-    let store = config_store().lock().ok()?;
+pub(crate) fn snapshot_config(runtime_id: u64, id: u64) -> Option<config::Config> {
+    let handle = config_store(runtime_id);
+    let store = handle.lock().ok()?;
     export_config(&store, id)
 }
 
@@ -1029,11 +1053,12 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
     };
     let a2 = vm.nat_arg(fs, nargs, 2);
     let a3 = vm.nat_arg(fs, nargs, 3);
+    let store = config_store(vm.host_id());
     let result: Value = match method.as_str() {
         // ---- 构造 ----
         "config_new" => {
             let path = arg_text(&a2);
-            let mut store = match config_store().lock() {
+            let mut store = match store.lock() {
                 Ok(store) => store,
                 Err(_) => return Ok(vm.nat_return(fs, &[Value::Int(0)])),
             };
@@ -1045,30 +1070,30 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         }
         "value_new" => {
             let text = arg_text(&a2).unwrap_or_default();
-            match config_store().lock() {
+            match store.lock() {
                 Ok(mut store) => Value::Int(store.alloc(Node::Value(text)) as i64),
                 Err(_) => Value::Int(0),
             }
         }
-        "list_new" => match config_store().lock() {
+        "list_new" => match store.lock() {
             Ok(mut store) => Value::Int(store.alloc(Node::List(Vec::new())) as i64),
             Err(_) => Value::Int(0),
         },
-        "map_new" => match config_store().lock() {
+        "map_new" => match store.lock() {
             Ok(mut store) => Value::Int(store.alloc(Node::Map(BTreeMap::new())) as i64),
             Err(_) => Value::Int(0),
         },
         // ---- Config 文件 ----
         "load_from_file" => {
             let path = arg_text(&a2).unwrap_or_default();
-            match config_store().lock() {
+            match store.lock() {
                 Ok(mut store) => Value::Bool(load_config_from_file(&mut store, id, &path)),
                 Err(_) => Value::Bool(false),
             }
         }
         "save_to_file" => {
             let path = arg_text(&a2).unwrap_or_default();
-            match config_store().lock() {
+            match store.lock() {
                 Ok(mut store) => Value::Bool(save_config_to_file(&mut store, id, &path)),
                 Err(_) => Value::Bool(false),
             }
@@ -1082,7 +1107,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
                 "is_list" => "kList",
                 _ => "kMap",
             };
-            let result = match config_store().lock() {
+            let result = match store.lock() {
                 Ok(store) => match store.configs.get(&id) {
                     Some(entry) => {
                         let node = traverse(&store, entry.root, &path);
@@ -1097,7 +1122,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         // ---- Config 读取 ----
         "get_string" => {
             let path = arg_text(&a2).unwrap_or_default();
-            let text = config_store().lock().ok().and_then(|store| {
+            let text = store.lock().ok().and_then(|store| {
                 let entry = store.configs.get(&id)?;
                 let node = traverse(&store, entry.root, &path);
                 scalar_text(&store, node)
@@ -1109,7 +1134,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         }
         "get_bool" => {
             let path = arg_text(&a2).unwrap_or_default();
-            let value = config_store().lock().ok().and_then(|store| {
+            let value = store.lock().ok().and_then(|store| {
                 let entry = store.configs.get(&id)?;
                 let node = traverse(&store, entry.root, &path);
                 scalar_text(&store, node).and_then(|text| scalar_bool(&text))
@@ -1118,7 +1143,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         }
         "get_int" => {
             let path = arg_text(&a2).unwrap_or_default();
-            let value = config_store().lock().ok().and_then(|store| {
+            let value = store.lock().ok().and_then(|store| {
                 let entry = store.configs.get(&id)?;
                 let node = traverse(&store, entry.root, &path);
                 scalar_text(&store, node).and_then(|text| scalar_int(&text))
@@ -1127,7 +1152,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         }
         "get_double" => {
             let path = arg_text(&a2).unwrap_or_default();
-            let value = config_store().lock().ok().and_then(|store| {
+            let value = store.lock().ok().and_then(|store| {
                 let entry = store.configs.get(&id)?;
                 let node = traverse(&store, entry.root, &path);
                 scalar_text(&store, node).and_then(|text| scalar_double(&text))
@@ -1136,7 +1161,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         }
         "get_item" | "get_value" | "get_list" | "get_map" => {
             let path = arg_text(&a2).unwrap_or_default();
-            let node = config_store().lock().ok().and_then(|store| {
+            let node = store.lock().ok().and_then(|store| {
                 let entry = store.configs.get(&id)?;
                 let node = traverse(&store, entry.root, &path);
                 if node == 0 {
@@ -1157,7 +1182,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         }
         "get_list_size" => {
             let path = arg_text(&a2).unwrap_or_default();
-            let size = config_store().lock().ok().map_or(0, |store| {
+            let size = store.lock().ok().map_or(0, |store| {
                 let Some(entry) = store.configs.get(&id) else {
                     return 0;
                 };
@@ -1187,7 +1212,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
                     Node::Value(cpp_to_string_double(value))
                 }
             };
-            let ok = match config_store().lock() {
+            let ok = match store.lock() {
                 Ok(mut store) => {
                     let item = store.alloc(node);
                     match store.configs.get(&id).map(|entry| entry.root) {
@@ -1210,7 +1235,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
             let path = arg_text(&a2).unwrap_or_default();
             let child = arg_i64(&a3).unwrap_or(0);
             let ok = if child > 0 {
-                match config_store().lock() {
+                match store.lock() {
                     Ok(mut store) => match store.configs.get(&id).map(|entry| entry.root) {
                         Some(root) => {
                             let mut new_root = root;
@@ -1231,22 +1256,19 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         }
         // ---- 节点通用 ----
         "node_type" => {
-            let name = match config_store().lock() {
+            let name = match store.lock() {
                 Ok(store) => store.kind_name(id),
                 Err(_) => "kNull",
             };
             Value::Str(vm.heap.intern(name.as_bytes()))
         }
         "node_empty" => {
-            let empty = config_store()
-                .lock()
-                .ok()
-                .is_some_and(|store| match store.node(id) {
-                    None => true,
-                    Some(Node::Value(text)) => text.is_empty(),
-                    Some(Node::List(items)) => items.is_empty(),
-                    Some(Node::Map(map)) => map.values().all(|&child| child == 0),
-                });
+            let empty = store.lock().ok().is_some_and(|store| match store.node(id) {
+                None => true,
+                Some(Node::Value(text)) => text.is_empty(),
+                Some(Node::List(items)) => items.is_empty(),
+                Some(Node::Map(map)) => map.values().all(|&child| child == 0),
+            });
             Value::Bool(empty)
         }
         "node_as" => {
@@ -1256,7 +1278,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
                 Some("map") => "kMap",
                 _ => "",
             };
-            let ok = config_store()
+            let ok = store
                 .lock()
                 .ok()
                 .is_some_and(|store| store.kind_name(id) == wanted);
@@ -1268,7 +1290,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         }
         // ---- ConfigValue ----
         "value_get_string" => {
-            let text = config_store()
+            let text = store
                 .lock()
                 .ok()
                 .and_then(|store| scalar_text(&store, id))
@@ -1276,7 +1298,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
             Value::Str(vm.heap.intern(text.as_bytes()))
         }
         "value_get_bool" => {
-            let value = config_store()
+            let value = store
                 .lock()
                 .ok()
                 .and_then(|store| scalar_text(&store, id))
@@ -1284,7 +1306,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
             value.map_or(Value::Nil, Value::Bool)
         }
         "value_get_int" => {
-            let value = config_store()
+            let value = store
                 .lock()
                 .ok()
                 .and_then(|store| scalar_text(&store, id))
@@ -1292,7 +1314,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
             value.map_or(Value::Nil, |value| Value::Int(i64::from(value)))
         }
         "value_get_double" => {
-            let value = config_store()
+            let value = store
                 .lock()
                 .ok()
                 .and_then(|store| scalar_text(&store, id))
@@ -1312,7 +1334,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
                 "value_set_int" => (arg_i64(&a2).unwrap_or(0) as i32).to_string(),
                 _ => cpp_to_string_double(arg_f64(&a2).unwrap_or(0.0)),
             };
-            let ok = match config_store().lock() {
+            let ok = match store.lock() {
                 Ok(mut store) => {
                     let mutated = match store.nodes.get_mut(id as usize) {
                         Some(Some(Node::Value(slot))) => {
@@ -1332,13 +1354,10 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         }
         // ---- ConfigList ----
         "list_size" => {
-            let size = config_store()
-                .lock()
-                .ok()
-                .map_or(0, |store| match store.node(id) {
-                    Some(Node::List(items)) => items.len(),
-                    _ => 0,
-                });
+            let size = store.lock().ok().map_or(0, |store| match store.node(id) {
+                Some(Node::List(items)) => items.len(),
+                _ => 0,
+            });
             Value::Int(size as i64)
         }
         "list_get_at" | "list_get_value_at" => {
@@ -1346,7 +1365,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
             let node = if index < 0 {
                 0
             } else {
-                config_store().lock().ok().map_or(0, |store| {
+                store.lock().ok().map_or(0, |store| {
                     let item = match store.node(id) {
                         Some(Node::List(items)) => items.get(index as usize).copied().unwrap_or(0),
                         _ => 0,
@@ -1370,7 +1389,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
             let ok = if index < 0 || child <= 0 {
                 false
             } else {
-                match config_store().lock() {
+                match store.lock() {
                     Ok(mut store) => {
                         let mutated = match store.nodes.get_mut(id as usize) {
                             Some(Some(Node::List(items))) => {
@@ -1403,7 +1422,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
             let ok = if index < 0 || child <= 0 {
                 false
             } else {
-                match config_store().lock() {
+                match store.lock() {
                     Ok(mut store) => {
                         let mutated = match store.nodes.get_mut(id as usize) {
                             Some(Some(Node::List(items))) => {
@@ -1435,7 +1454,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
             let ok = if child <= 0 {
                 false
             } else {
-                match config_store().lock() {
+                match store.lock() {
                     Ok(mut store) => {
                         let mutated = match store.nodes.get_mut(id as usize) {
                             Some(Some(Node::List(items))) => {
@@ -1455,7 +1474,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
             Value::Bool(ok)
         }
         "list_clear" => {
-            let ok = match config_store().lock() {
+            let ok = match store.lock() {
                 Ok(mut store) => {
                     let mutated = match store.nodes.get_mut(id as usize) {
                         Some(Some(Node::List(items))) => {
@@ -1478,7 +1497,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
             let ok = if !(0..=1_000_000).contains(&size) {
                 false
             } else {
-                match config_store().lock() {
+                match store.lock() {
                     Ok(mut store) => {
                         let mutated = match store.nodes.get_mut(id as usize) {
                             Some(Some(Node::List(items))) => {
@@ -1499,23 +1518,17 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         }
         // ---- ConfigMap ----
         "map_size" => {
-            let size = config_store()
-                .lock()
-                .ok()
-                .map_or(0, |store| match store.node(id) {
-                    Some(Node::Map(map)) => map.len(),
-                    _ => 0,
-                });
+            let size = store.lock().ok().map_or(0, |store| match store.node(id) {
+                Some(Node::Map(map)) => map.len(),
+                _ => 0,
+            });
             Value::Int(size as i64)
         }
         "map_empty" => {
-            let empty = config_store()
-                .lock()
-                .ok()
-                .is_some_and(|store| match store.node(id) {
-                    Some(Node::Map(map)) => map.values().all(|&child| child == 0),
-                    _ => true,
-                });
+            let empty = store.lock().ok().is_some_and(|store| match store.node(id) {
+                Some(Node::Map(map)) => map.values().all(|&child| child == 0),
+                _ => true,
+            });
             Value::Bool(empty)
         }
         "map_set" => {
@@ -1524,7 +1537,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
             let ok = if child <= 0 {
                 false
             } else {
-                match config_store().lock() {
+                match store.lock() {
                     Ok(mut store) => {
                         let mutated = match store.nodes.get_mut(id as usize) {
                             Some(Some(Node::Map(map))) => {
@@ -1545,7 +1558,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         }
         "map_get" | "map_get_value" => {
             let key = arg_text(&a2).unwrap_or_default();
-            let node = config_store().lock().ok().map_or(0, |store| {
+            let node = store.lock().ok().map_or(0, |store| {
                 let item = match store.node(id) {
                     Some(Node::Map(map)) => map.get(&key).copied().unwrap_or(0),
                     _ => 0,
@@ -1564,17 +1577,14 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         }
         "map_has_key" => {
             let key = arg_text(&a2).unwrap_or_default();
-            let has = config_store()
-                .lock()
-                .ok()
-                .is_some_and(|store| match store.node(id) {
-                    Some(Node::Map(map)) => map.get(&key).is_some_and(|&child| child != 0),
-                    _ => false,
-                });
+            let has = store.lock().ok().is_some_and(|store| match store.node(id) {
+                Some(Node::Map(map)) => map.get(&key).is_some_and(|&child| child != 0),
+                _ => false,
+            });
             Value::Bool(has)
         }
         "map_clear" => {
-            let ok = match config_store().lock() {
+            let ok = match store.lock() {
                 Ok(mut store) => {
                     let mutated = match store.nodes.get_mut(id as usize) {
                         Some(Some(Node::Map(map))) => {
@@ -1594,7 +1604,7 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         }
         "map_keys" => {
             let keys: Vec<String> =
-                config_store()
+                store
                     .lock()
                     .ok()
                     .map_or_else(Vec::new, |store| match store.node(id) {
@@ -1610,4 +1620,9 @@ pub(crate) fn native_config_call(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         _ => Value::Nil,
     };
     Ok(vm.nat_return(fs, &[result]))
+}
+
+#[cfg(test)]
+pub(crate) fn runtime_store_count() -> usize {
+    config_stores().lock().map(|guard| guard.len()).unwrap_or(0)
 }

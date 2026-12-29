@@ -1138,3 +1138,23 @@
   3. 语义等价：C++ `ctx.composition` 是活指针，Lua 侧旧菜单对象按同一 `(runtime_id, slot)` 读取最新快照；`__xime_context_lazy_menu` 在 `__xime_update_context` 中一次性消费，避免污染不经过 `sync_context` 的旧路径。
 - 验证：新增 `sync_context_lazy_menu_reads_deep_candidates`；fmt/clippy/test 0 failed；合成 golden 382 cases 0 差异；真实 T9 实时差分 26 cases 0 未登记 / 15 已登记 / 0 过期；wubi86 热键 p95 134ms→2.264ms、CPU/热键 54.6ms→2.744ms；synthetic 与 t9_real 达到预算。
 - 边界：wubi86 冷键首次词典翻译 35~75ms 与热键 2.3ms 属引擎侧开销，不在本项范围；W8.2 其余子项待继续。未提交 git（分支 `w7-t9`）。
+
+## D-161 W8.2.2：有界日志（2026-12-29）
+
+- 背景：`common::logging` 的日志文件只追加不回收，长期运行（尤其大量 INFO/ERROR）会无限增长；`luna-core` 的 `Vm::warn_log` 每次 `warn()` 都 push 到 `Vec`，生产路径从不清空，`warn_buf` 在只传 continuation 片段时也会无限累积。
+- 决定：
+  1. `common::logging`：单个日志文件上限 4 MiB；`LoggerState` 记录各 severity 文件当前大小，`ensure_file` 首次创建时用现有文件长度初始化；写入会使大小超过上限时以 `truncate(true)` 重写（保留同一路径与符号链接），不新增轮转文件，避免 `clean_old_log_files` 漏清理；`initialize`/`shutdown` 重置大小计数。
+  2. `luna-core`：`emit_warn` 拼接缓冲最多保留 64 KiB，超出部分丢弃；`warn_log` 只保留最近 256 条（仍供测试 `warn_log_take` 使用）。
+- 验证：新增 `truncates_log_file_after_size_cap`（6 MiB 写入后文件 ≤ 4 MiB+单行且保留最后消息）与 `warn_log_and_buffer_are_bounded`（2000 次 continuation 后缓冲封顶、264 条 warning 只保留最近 256 条）；fmt/clippy/test 全过；合成 golden 382 cases 0 差异；真实 T9 实时差分 26 cases 0 未登记 / 15 已登记 / 0 过期。
+- 边界：仅限制单文件/单 Vm 内存增长，不改变日志格式、阈值文件与清理任务语义；W8.2 其余子项（永久缓存、重复映射/整表克隆、全局锁、冷键首次翻译）待继续。未提交 git（分支 `w7-t9`）。
+
+## D-162 W8.2.3：消除永久缓存（2026-12-29）
+
+- 背景：`plugin-lua` 原生注册表（正则/OpenCC/反查/UserDb/访问器/Projection/词典/菜单快照）与配置 arena 都是进程级静态表，句柄按全局自增 id 插入后不随 `LuaRuntime` 销毁移除，配置节点数组与快照只增不减；每次创建/销毁会话都让进程常驻内存累积。另 `plugin-t9` 的拼音码缓存与 C API `input_cache` 也只增不减。
+- 决定：
+  1. `luna-core::Vm` 增加 `host_id`（`set_host_id`/`host_id`），`LuaRuntime::new` 写入 `runtime_id`，供原生绑定识别所属运行时。
+  2. `native/resources.rs` 记录每个 runtime 创建的原生句柄 id；`LuaRuntime` 实现 `Drop`，`clear_runtime(runtime_id)` 从各注册表移除对应条目、清空菜单快照并释放该 runtime 的配置 arena。删除 `LuaRuntime` 之外仍存活的 Arc 句柄不受影响（会话销毁即释放最后一个引用）。
+  3. 配置 arena 从单一全局 `ConfigStore` 改为 `HashMap<runtime_id, Arc<Mutex<ConfigStore>>>`；`import_config`/`new_detached_config`/`take_schema_update`/`snapshot_config` 增加 `runtime_id` 参数，Lua 侧 config/node id 仍按运行时自增。
+  4. `plugin-t9::pinyin_map` 字符码缓存上限 4096（超限清空）；C API `input_cache` 在会话销毁与批量清理时移除/清空。
+- 验证：新增 `runtime_drop_releases_native_registries`（存活时条目增加、drop 后回到基线）与 `pinyin_code_cache_is_bounded`；fmt/clippy/test 0 failed；合成 golden 382/0/0/0；真实 T9 实时差分 26 cases 0 未登记 / 15 已登记 / 0 过期；`tools/oracle-bench/run.sh` 两套预算场景仍达标（synthetic 热 p95 793us、t9_real 22us，会话增长 0.134/0.619 MB 均 < 1MB 预算）。
+- 边界：`dict::dictionary::{open_shared, open_shared_prism}` 的进程级字典/prism 共享缓存与 `api::settings` 的方案配置缓存仍按设计跨会话复用（分别由部署清理与文件签名失效控制），不计入本轮会话级永久泄漏；wubi 冷键首次翻译开销与 W8.2 其余子项（重复映射/整表克隆、全局锁）待继续。未提交 git（分支 `w7-t9`）。

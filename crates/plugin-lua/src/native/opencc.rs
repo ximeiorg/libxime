@@ -7,6 +7,7 @@ use luna_core::vm::{LuaError, Vm};
 
 use crate::convert::*;
 use crate::native::paths::user_shared_dirs;
+use crate::native::resources;
 
 pub(crate) fn opencc_registry() -> &'static Mutex<HashMap<u64, gears::opencc::Opencc>> {
     static REGISTRY: OnceLock<Mutex<HashMap<u64, gears::opencc::Opencc>>> = OnceLock::new();
@@ -56,7 +57,20 @@ pub(crate) fn native_opencc_new(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32,
         .lock()
         .expect("opencc registry")
         .insert(id, converter);
+    let runtime_id = vm.host_id();
+    resources::record(runtime_id, |resources| resources.opencc(id));
     Ok(vm.nat_return(fs, &[Value::Int(id as i64)]))
+}
+
+pub(crate) fn remove_handles(ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(mut registry) = opencc_registry().lock() {
+        for id in ids {
+            registry.remove(id);
+        }
+    }
 }
 
 /// C++ `Opencc::convert_text`：未发生转换时返回原文本（不是 nil）。

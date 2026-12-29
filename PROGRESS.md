@@ -1117,3 +1117,17 @@
 - [x] **惰性菜单**：`LuaRuntime` 新增 `runtime_id`；`sync_context` 仅保存 `Vec<CandidatePtr>` 快照（按 runtime 覆盖，替换即释放旧快照）并同步菜单规模，Lua 侧 `menu_methods` 按需通过 `__xime_lua_menu_candidate` 取单个候选 wire 并缓存；保留原 `__xime_make_static_menu` 路径兼容 `set_engine_segments` 等旧调用。新增 `plugin-lua` 单测 `sync_context_lazy_menu_reads_deep_candidates`（500 候选深处取值、越界、空判断与快照替换）。
 - [x] **实测**：`tools/oracle-bench/run.sh` 中 wubi86 诊断热 p95 134ms→2.264ms、CPU/热键 54.6ms→2.744ms（峰值 109.7MB→78.0MB）；synthetic 与 t9_real 仍达到预算（热 p95 844us/29us、CPU 229us/11us 每热键）。剩余 wubi 冷键首次词典翻译约 35~75ms 留 W8.2 后续项。
 - [x] **验证**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet`（0 failed）；合成 golden **382 cases / 0 差异 / 0 登记 / 0 过期**；真实 T9 实时差分 **26 cases / 0 差异（15 条已登记）/ 0 过期**。未提交 git（分支 `w7-t9`）。
+
+### 本轮（W8.2.2：有界日志，2026-12-29）
+
+- [x] **磁盘日志上限**：`crates/common/src/logging.rs` 为每个 severity 日志文件加 4 MiB 上限（`MAX_LOG_FILE_BYTES`），跟踪已写字节数，写入前若超过上限则截断重写并重置计数；`initialize` 时以现有文件大小初始化计数，`shutdown` 清零。新增 `truncates_log_file_after_size_cap` 集成测试（写入 6 MiB 后校验大小与最新消息保留）。
+- [x] **Lua 内存日志上限**：`crates/luna-core/src/vm/exec.rs` 的 `emit_warn` 将未闭合 `to_cont` 拼接缓冲限制为 64 KiB，`warn_log` 仅保留最近 256 条（`WARN_BUF_LIMIT` / `WARN_LOG_LIMIT`），避免长会话 `warn` 持续调用导致内存无限增长；新增 `warn_log_and_buffer_are_bounded` 单测。
+- [x] **验证**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet`（0 failed）；合成 golden **382 cases / 0 差异 / 0 登记 / 0 过期**；真实 T9 实时差分 **26 cases / 0 未登记 / 15 已登记 / 0 过期**。未提交 git（分支 `w7-t9`）。
+
+### 本轮（W8.2.3：消除永久缓存，2026-12-29）
+
+- [x] **Lua 原生资源随 runtime 回收**：`luna-core` `Vm` 新增宿主标识 `set_host_id`/`host_id`；`plugin-lua` 新增 `native/resources.rs` 按 `runtime_id` 记录正则/OpenCC/反查句柄/用户库/访问器/Projection/词典句柄，`LuaRuntime::drop` 调用 `clear_runtime` 逐表移除并清空菜单快照；配置 arena 由单一全局 `ConfigStore` 改为每 runtime 独立 `Arc<Mutex<ConfigStore>>`（`config_store(runtime_id)`/`release_runtime`），运行时销毁整份释放。
+- [x] **其余有界化**：`plugin-t9::pinyin_map` 拼音码缓存上限 4096（超限整体清空）；C API `runtime().input_cache` 在 `destroy_session`/`cleanup_all_sessions`/`cleanup_stale_sessions` 清理；`luna-core/VENDOR.md` 记录 `host_id` 补丁。
+- [x] **测试**：`plugin-lua` 单测 `runtime_drop_releases_native_registries`（runtime 存活时正则/反查/Projection/配置存在，drop 后计数回落到基线）；`plugin-t9` 单测 `pinyin_code_cache_is_bounded`。
+- [x] **实测**：`tools/oracle-bench/run.sh` synthetic 热 p95 793us / 冷 p95 350us / CPU 212us / 峰值 41.6MB / 会话增长 0.134MB；t9_real 热 p95 22us / 冷 p95 6433us / CPU 10.3us / 峰值 386.5MB / 会话增长 0.619MB；两套场景均达到预算（会话增长指标为并发存活会话口径，低于 1MB/会话预算）。
+- [x] **验证**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet`（0 failed）；合成 golden **382 cases / 0 差异 / 0 登记 / 0 过期**；真实 T9 实时差分 **26 cases / 0 未登记 / 15 已登记 / 0 过期**。未提交 git（分支 `w7-t9`）。

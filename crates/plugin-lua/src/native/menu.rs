@@ -22,6 +22,12 @@ pub(crate) fn menu_snapshots() -> &'static Mutex<MenuSnapshots> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub(crate) fn release_runtime(runtime_id: u64) {
+    if let Ok(mut registry) = menu_snapshots().lock() {
+        registry.remove(&runtime_id);
+    }
+}
+
 pub(crate) fn native_lua_menu_candidate(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
     let as_u64 = |index: u32| match vm.nat_arg(fs, nargs, index) {
         Value::Int(value) if value >= 0 => Some(value as u64),

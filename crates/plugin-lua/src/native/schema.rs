@@ -8,6 +8,7 @@ use luna_core::vm::{LuaError, Vm};
 use crate::convert::*;
 use crate::native::config::{import_config, new_detached_config};
 use crate::native::paths::user_shared_dirs;
+use crate::native::resources;
 
 pub(crate) fn data_dirs() -> &'static Mutex<HashMap<u64, std::path::PathBuf>> {
     static REGISTRY: OnceLock<Mutex<HashMap<u64, std::path::PathBuf>>> = OnceLock::new();
@@ -46,7 +47,9 @@ fn next_reverse_handle() -> u64 {
 pub(crate) fn native_schema_source(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
     let id = match vm.nat_arg(fs, nargs, 0) {
         Value::Int(id) => id as u64,
-        _ => return Ok(vm.nat_return(fs, &[Value::Int(new_detached_config() as i64)])),
+        _ => {
+            return Ok(vm.nat_return(fs, &[Value::Int(new_detached_config(vm.host_id()) as i64)]));
+        }
     };
     let name = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
     let path = data_dirs()
@@ -67,8 +70,8 @@ pub(crate) fn native_schema_source(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u
         compiler.compile(&name).ok()
     });
     let config_id = match compiled {
-        Some(config) => import_config(&config, false),
-        None => new_detached_config(),
+        Some(config) => import_config(vm.host_id(), &config, false),
+        None => new_detached_config(vm.host_id()),
     };
     Ok(vm.nat_return(fs, &[Value::Int(config_id as i64)]))
 }
@@ -129,6 +132,8 @@ pub(crate) fn native_reverse_lookup_new(vm: &mut Vm, fs: u32, nargs: u32) -> Res
         .lock()
         .expect("reverse handles")
         .insert(id, ReverseHandle { db: Some(db) });
+    let runtime_id = vm.host_id();
+    resources::record(runtime_id, |resources| resources.reverse_handle(id));
     Ok(vm.nat_return(fs, &[Value::Int(id as i64)]))
 }
 
@@ -156,7 +161,37 @@ pub(crate) fn native_reverse_db_new(vm: &mut Vm, fs: u32, nargs: u32) -> Result<
         .lock()
         .expect("reverse handles")
         .insert(id, ReverseHandle { db });
+    let runtime_id = vm.host_id();
+    resources::record(runtime_id, |resources| resources.reverse_handle(id));
     Ok(vm.nat_return(fs, &[Value::Int(id as i64)]))
+}
+
+pub(crate) fn remove_reverse_handles(ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(mut handles) = reverse_handles().lock() {
+        for id in ids {
+            handles.remove(id);
+        }
+    }
+}
+
+/// 移除某个 runtime 注入的 `data_dirs` 与 `reverses` 缓存（键为词典 memory id）。
+pub(crate) fn remove_memory_entries(ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(mut dirs) = data_dirs().lock() {
+        for id in ids {
+            dirs.remove(id);
+        }
+    }
+    if let Ok(mut reverses) = reverses().lock() {
+        for id in ids {
+            reverses.remove(id);
+        }
+    }
 }
 
 /// 反查查询：`stems=true` 查 `text + "\x1fstem"`（`LookupStems`）。

@@ -12,6 +12,7 @@ pub(crate) mod opencc;
 pub(crate) mod paths;
 pub(crate) mod projection;
 pub(crate) mod regex;
+pub(crate) mod resources;
 pub(crate) mod schema;
 pub(crate) mod userdb;
 

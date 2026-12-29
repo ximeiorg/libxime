@@ -99,6 +99,10 @@ fn pinyin_code_cache() -> &'static Mutex<HashMap<String, String>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 拼音码缓存上限：正常只有有限音节，超限时整体清空以防异常输入
+/// 让进程级缓存无限增长。
+const PINYIN_CODE_CACHE_LIMIT: usize = 4096;
+
 pub fn pinyin_to_digit_code(pinyin: &str) -> Option<String> {
     let key = normalize_pinyin_comment(pinyin);
     if key.is_empty() {
@@ -115,6 +119,9 @@ pub fn pinyin_to_digit_code(pinyin: &str) -> Option<String> {
         code.push(letter_to_digit(ch)?);
     }
     if let Ok(mut map) = cache.lock() {
+        if map.len() >= PINYIN_CODE_CACHE_LIMIT {
+            map.clear();
+        }
         map.insert(key, code.clone());
     }
     Some(code)
@@ -192,4 +199,29 @@ pub fn are_digit_codes_matching(a: &str, b: &str) -> bool {
         return false;
     };
     a == b || a.starts_with(&b) || b.starts_with(&a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinyin_code_cache_is_bounded() {
+        let mut generated = Vec::new();
+        for index in 0..(PINYIN_CODE_CACHE_LIMIT + 64) {
+            let mut value = index;
+            let mut key = String::new();
+            for _ in 0..4 {
+                key.push((b'a' + (value % 26) as u8) as char);
+                value /= 26;
+            }
+            generated.push(key);
+        }
+        for key in &generated {
+            assert!(pinyin_to_digit_code(key).is_some(), "{key}");
+        }
+        let len = pinyin_code_cache().lock().map(|map| map.len()).unwrap_or(0);
+        assert!(len <= PINYIN_CODE_CACHE_LIMIT, "cache len {len}");
+        assert!(len > 0);
+    }
 }

@@ -618,15 +618,28 @@ unsafe extern "C" fn find_session(session_id: usize) -> c_int {
 }
 
 unsafe extern "C" fn destroy_session(session_id: usize) -> c_int {
-    (unsafe { crate::c_api::xime_destroy_session(session_id as *mut XimeSession) }) as c_int
+    let destroyed =
+        (unsafe { crate::c_api::xime_destroy_session(session_id as *mut XimeSession) }) as c_int;
+    if destroyed != 0
+        && let Ok(mut state) = runtime().lock()
+    {
+        state.input_cache.remove(&session_id);
+    }
+    destroyed
 }
 
 unsafe extern "C" fn cleanup_all_sessions() {
     with_api(|api| api.cleanup_all_sessions());
+    if let Ok(mut state) = runtime().lock() {
+        state.input_cache.clear();
+    }
 }
 
 unsafe extern "C" fn cleanup_stale_sessions() {
     with_api(|api| api.cleanup_stale_sessions());
+    if let Ok(mut state) = runtime().lock() {
+        state.input_cache.clear();
+    }
 }
 
 unsafe extern "C" fn process_key(session_id: usize, keycode: c_int, mask: c_int) -> c_int {

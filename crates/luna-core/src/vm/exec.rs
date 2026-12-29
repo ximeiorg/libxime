@@ -213,6 +213,8 @@ pub struct Vm {
     /// message, sans the "Lua warning: " prefix and trailing newline). Lets
     /// tests assert what was warned without scraping stderr.
     pub(crate) warn_log: Vec<Vec<u8>>,
+    /// [xime] 宿主运行时标识，供嵌入层隔离/回收按 VM 归属的原生资源。
+    pub(crate) host_id: u64,
     /// PUC's `LUA_REGISTRYINDEX` table — a single Lua table the debug library
     /// exposes via `debug.getregistry`. Used to hold `_HOOKKEY` (the weak-key
     /// table PUC's `db_sethook` keys per-thread hooks under). luna stores hook
@@ -980,6 +982,7 @@ impl Vm {
             warn_state: WarnState::Off,
             warn_buf: Vec::new(),
             warn_log: Vec::new(),
+            host_id: 0,
             instr_budget: None,
             bytecode_loading: true,
             puc_bytecode_loading: false,
@@ -3191,6 +3194,12 @@ impl Vm {
         self.gc_finalizing
     }
 
+    /// [xime] 单个警告拼接缓冲的上限；未闭合的连续 warn 片段超出后丢弃，
+    /// 避免长会话内存无界增长。
+    const WARN_BUF_LIMIT: usize = 64 * 1024;
+    /// [xime] 保留的最近警告条数上限，`warn_log` 不再无限累积。
+    const WARN_LOG_LIMIT: usize = 256;
+
     /// PUC 5.4+ default warnf: emit one piece of a warning message. `to_cont`
     /// = true indicates more pieces follow (concatenated until the first
     /// `to_cont = false` call flushes the whole line). Mirrors
@@ -3217,10 +3226,17 @@ impl Vm {
             // drop continuation pieces too — PUC `warnfoff` is the trampoline
             return;
         }
-        self.warn_buf.extend_from_slice(msg);
+        // [xime] 限制拼接缓冲长度，防止只传 to_cont 永不 flush 时无限占用内存。
+        let remaining = Self::WARN_BUF_LIMIT.saturating_sub(self.warn_buf.len());
+        self.warn_buf
+            .extend_from_slice(&msg[..msg.len().min(remaining)]);
         if !to_cont {
             let line = std::mem::take(&mut self.warn_buf);
             eprintln!("Lua warning: {}", String::from_utf8_lossy(&line));
+            // [xime] 只保留最近 WARN_LOG_LIMIT 条，避免内存日志无界增长。
+            if self.warn_log.len() >= Self::WARN_LOG_LIMIT {
+                self.warn_log.remove(0);
+            }
             self.warn_log.push(line);
         }
     }
@@ -3230,6 +3246,16 @@ impl Vm {
     /// assert on warn output without scraping stderr.
     pub fn warn_log_take(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.warn_log)
+    }
+
+    /// [xime] 记录宿主运行时标识（嵌入层用于按 VM 回收原生资源）。
+    pub fn set_host_id(&mut self, id: u64) {
+        self.host_id = id;
+    }
+
+    /// [xime] 当前宿主运行时标识。
+    pub fn host_id(&self) -> u64 {
+        self.host_id
     }
 
     /// Arm the cooperative instruction budget. The run loop
@@ -10212,4 +10238,36 @@ fn trace_head_abandoned(proto: Gc<crate::runtime::function::Proto>, head_pc: u32
         .borrow()
         .iter()
         .any(|&(pc, n)| pc == head_pc && n >= MAX_TRACE_COMPILE_FAILURES)
+}
+
+#[cfg(test)]
+mod warn_bounds_tests {
+    use super::*;
+    use crate::version::LuaVersion;
+
+    #[test]
+    fn warn_log_and_buffer_are_bounded() {
+        let mut vm = Vm::new(LuaVersion::Lua54);
+        vm.emit_warn(b"@on", false);
+        assert_eq!(vm.warn_state, WarnState::On);
+
+        for _ in 0..2000 {
+            vm.emit_warn(&vec![b'a'; 1024], true);
+        }
+        assert_eq!(vm.warn_buf.len(), Vm::WARN_BUF_LIMIT);
+        assert!(vm.warn_log.is_empty());
+        vm.warn_buf.clear();
+
+        let total = Vm::WARN_LOG_LIMIT + 8;
+        for index in 0..total {
+            vm.emit_warn(format!("w{index}").as_bytes(), false);
+        }
+        let log = vm.warn_log_take();
+        assert_eq!(log.len(), Vm::WARN_LOG_LIMIT);
+        assert_eq!(log.first().map(Vec::as_slice), Some(b"w8".as_slice()));
+        assert_eq!(
+            log.last().map(Vec::as_slice),
+            Some(format!("w{}", total - 1).as_bytes())
+        );
+    }
 }

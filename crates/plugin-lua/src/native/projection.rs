@@ -5,6 +5,7 @@ use luna_core::runtime::value::Value;
 use luna_core::vm::{LuaError, Vm};
 
 use crate::convert::*;
+use crate::native::resources;
 
 pub(crate) struct ProjectionRegistry {
     next: u64,
@@ -30,7 +31,20 @@ pub(crate) fn native_projection_new(vm: &mut Vm, fs: u32, nargs: u32) -> Result<
         registry.items.insert(id, algo::algebra::Projection::new());
         id
     };
+    let runtime_id = vm.host_id();
+    resources::record(runtime_id, |resources| resources.projection(id));
     Ok(vm.nat_return(fs, &[Value::Int(id as i64)]))
+}
+
+pub(crate) fn remove_handles(ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(mut registry) = projections().lock() {
+        for id in ids {
+            registry.items.remove(id);
+        }
+    }
 }
 
 pub(crate) fn native_projection_load(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
@@ -74,4 +88,12 @@ pub(crate) fn native_projection_apply(vm: &mut Vm, fs: u32, nargs: u32) -> Resul
     };
     let value = Value::Str(vm.heap.intern(value.as_bytes()));
     Ok(vm.nat_return(fs, &[value]))
+}
+
+#[cfg(test)]
+pub(crate) fn handle_count() -> usize {
+    projections()
+        .lock()
+        .map(|registry| registry.items.len())
+        .unwrap_or(0)
 }

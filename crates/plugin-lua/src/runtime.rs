@@ -57,6 +57,12 @@ pub struct LuaRuntime {
     suppress_notifiers: std::sync::atomic::AtomicBool,
 }
 
+impl Drop for LuaRuntime {
+    fn drop(&mut self) {
+        crate::native::resources::clear_runtime(self.runtime_id);
+    }
+}
+
 impl LuaRuntime {
     pub fn new() -> Self {
         static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
@@ -71,6 +77,7 @@ impl LuaRuntime {
         vm.open_os_io();
         vm.open_package();
         install_native_libraries(&mut vm);
+        vm.set_host_id(runtime_id);
         let runtime = Self {
             vm: SendVm::from_vm(vm),
             runtime_id,
@@ -119,6 +126,8 @@ impl LuaRuntime {
                 named: HashMap::new(),
             },
         );
+        let runtime_id = self.runtime_id;
+        crate::native::resources::record(runtime_id, |resources| resources.dictionary(id));
         self.dictionary_id.store(id, Ordering::Relaxed);
         let _ = self.eval(&format!("__xime_memory_id = {id}"));
     }
@@ -575,7 +584,7 @@ impl LuaRuntime {
         // W3.4：`env.engine.schema.config` 改为 Rust arena 中的 Config 对象，
         // 与 C++ `schema->config()` 共享同一份可写配置（写回引擎见
         // `take_schema_config_update`）。
-        let id = crate::native::config::import_config(config, true);
+        let id = crate::native::config::import_config(self.runtime_id, config, true);
         self.schema_config_id.store(id, Ordering::Relaxed);
         let _ = self.eval(&format!("__xime_set_config({id})"));
         // Phrase/Sentence 的 language()->name()：引擎侧按方案字典名提供
@@ -595,7 +604,7 @@ impl LuaRuntime {
         if id == 0 {
             return None;
         }
-        crate::native::config::take_schema_update(id)
+        crate::native::config::take_schema_update(self.runtime_id, id)
     }
 
     /// 当前 `env.engine.schema.config` 的快照（测试用）。
@@ -604,7 +613,7 @@ impl LuaRuntime {
         if id == 0 {
             return None;
         }
-        crate::native::config::snapshot_config(id)
+        crate::native::config::snapshot_config(self.runtime_id, id)
     }
 
     pub fn set_commit_history(&self, history: &[String]) {

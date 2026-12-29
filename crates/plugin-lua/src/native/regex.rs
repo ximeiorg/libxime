@@ -6,6 +6,7 @@ use luna_core::vm::{LuaError, Vm};
 
 use crate::convert::*;
 use crate::native::opencc::next_handle;
+use crate::native::resources;
 
 pub(crate) fn regex_registry() -> &'static Mutex<HashMap<u64, regex::Regex>> {
     static REGISTRY: OnceLock<Mutex<HashMap<u64, regex::Regex>>> = OnceLock::new();
@@ -30,7 +31,20 @@ pub(crate) fn native_regex_new(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, 
         .lock()
         .expect("regex registry")
         .insert(id, regex);
+    let runtime_id = vm.host_id();
+    resources::record(runtime_id, |resources| resources.regex(id));
     Ok(vm.nat_return(fs, &[Value::Int(id as i64)]))
+}
+
+pub(crate) fn remove_handles(ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(mut registry) = regex_registry().lock() {
+        for id in ids {
+            registry.remove(id);
+        }
+    }
 }
 
 /// `Regex:find(text)`/`match(text)`：`boost::regex_search` 的第一个匹配文本。

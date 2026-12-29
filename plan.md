@@ -429,6 +429,8 @@
   - [x] 2026-12-28（D-159）：新增 `tools/oracle-bench`（release 二进制 + `budget.json` + `run.sh`），以 oracle 场景驱动 libxime，区分冷/热首屏延迟分位数、按键区间进程 CPU、峰值/稳态 RSS 与并发会话增长；synthetic 与 t9_real 两套场景达到预算（热 p95 797us/21us、冷 p95 355us/6.6ms、CPU 每热键 223us/10us、峰值 30.7MB/397MB、会话增长 0.041/0.323 MB/会话）。wubi86 的 `lua_translator@*uuid` 每次按键全量 `sync_context` 菜单同步导致热 p95 134ms / CPU 54.6ms/键，作为 W8.2 已知热点仅诊断不计入预算；`tools/oracle-bench/run.sh` 一键复测。
 - [ ] W8.2 消除永久缓存、无界日志、重复映射/整表克隆和不必要全局锁。
   - [x] 2026-12-28（D-160）：`sync_context` 改为惰性菜单快照（Rust 按 runtime 保存候选指针，Lua 侧按需取候选 wire），消除每键全量序列化与全量 Lua 候选对象构造；wubi86 热键 p95 134ms→2.3ms、CPU/热键 54.6ms→2.7ms。其余 W8.2 子项待继续。
+  - [x] 2026-12-29（D-161）：有界日志——`common::logging` 单文件 4 MiB 上限（超出截断重写，避免长期运行日志无限增长）；`luna-core` Lua `warn` 拼接缓冲 64 KiB、内存 `warn_log` 仅保留最近 256 条。新增大小上限与警告上限测试。其余 W8.2 子项待继续。
+  - [x] 2026-12-29（D-162）：消除永久缓存——`LuaRuntime` 按 `runtime_id` 跟踪并计入 `Drop` 回收全部原生句柄（正则/OpenCC/反查/用户库/访问器/Projection/词典/菜单快照），配置 arena 改为每 runtime 独立持有随析构释放；`plugin-t9` 拼音码缓存加 4096 上限；C API `input_cache` 随会话销毁/清理移除。新增 `runtime_drop_releases_native_registries`、`pinyin_code_cache_is_bounded` 测试。其余 W8.2 子项待继续。
 - [ ] W8.3 长稳/压力：大量用户词、多会话、方案反复切换、损坏数据库、大 grammar、连续 T9 撤销。
 - [ ] W8.4 更新 README、schema-coverage 等文档，只将已通过差分和真实回放的项标为完成。
 - [ ] W8.5 发布候选在 Windows 实机回归基本输入、已有修复与主要方案，再按正常部署流程安装。

@@ -21,6 +21,17 @@ pub(crate) fn dictionaries() -> &'static Mutex<HashMap<u64, DictionaryState>> {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub(crate) fn remove_dictionaries(ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(mut registry) = dictionaries().lock() {
+        for id in ids {
+            registry.remove(id);
+        }
+    }
+}
+
 fn lua_bool(value: &Value) -> bool {
     !matches!(value, Value::Nil | Value::Bool(false))
 }
