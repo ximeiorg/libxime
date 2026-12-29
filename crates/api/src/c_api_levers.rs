@@ -179,16 +179,25 @@ unsafe extern "C" fn custom_settings_destroy(settings: *mut XimeCustomSettings) 
     }
 }
 
-unsafe extern "C" fn load_settings(settings: *mut XimeCustomSettings) -> c_int {
-    if settings.is_null() {
-        return 0;
-    }
-    let settings = unsafe { &mut *settings };
+unsafe fn load_custom_settings(settings: &mut XimeCustomSettings) -> c_int {
     settings.config = load_base_config(&settings.config_id);
     settings.modified = false;
     let loaded = Config::load_from_file(&settings.path);
     settings.custom_config = loaded.unwrap_or_default();
     settings.path.is_file() as c_int
+}
+
+unsafe extern "C" fn load_settings(settings: *mut XimeCustomSettings) -> c_int {
+    if settings.is_null() {
+        return 0;
+    }
+    let settings_ref = unsafe { &mut *settings };
+    if settings_ref.generator_id == "Rime::SwitcherSettings" && settings_ref.config_id == "default"
+    {
+        let switcher = unsafe { &mut *(settings as *mut XimeSwitcherSettings) };
+        return load_switcher(switcher) as c_int;
+    }
+    unsafe { load_custom_settings(settings_ref) }
 }
 
 unsafe extern "C" fn save_settings(settings: *mut XimeCustomSettings) -> c_int {
@@ -204,11 +213,10 @@ unsafe extern "C" fn save_settings(settings: *mut XimeCustomSettings) -> c_int {
         &settings.generator_id,
         "customization",
     );
-    let saved = settings.custom_config.save_to_file(&settings.path).is_ok();
-    if saved {
-        settings.modified = false;
-    }
-    saved as c_int
+    // C++ `CustomSettings::Save` 忽略写盘返回值，签名后即返回 true。
+    let _ = settings.custom_config.save_to_file(&settings.path);
+    settings.modified = false;
+    1
 }
 
 fn customize_patch(settings: &mut XimeCustomSettings, key: &str, item: ConfigItem) -> bool {
@@ -444,7 +452,7 @@ unsafe extern "C" fn switcher_settings_init() -> *mut XimeSwitcherSettings {
         return std::ptr::null_mut();
     };
     let path = dir.join(custom_file_name("default"));
-    let mut settings = XimeSwitcherSettings {
+    let settings = XimeSwitcherSettings {
         custom: XimeCustomSettings {
             config: Config::new(),
             custom_config: Config::new(),
@@ -458,7 +466,7 @@ unsafe extern "C" fn switcher_settings_init() -> *mut XimeSwitcherSettings {
         hotkeys: String::new(),
         selected_strings: Vec::new(),
     };
-    load_switcher(&mut settings);
+    // C++ `SwitcherSettings` 构造只保存 Deployer 指针，不自动 Load。
     Box::into_raw(Box::new(settings))
 }
 
@@ -771,23 +779,17 @@ unsafe extern "C" fn restore_user_dict(snapshot_file: *const c_char) -> c_int {
     let Some(path) = (unsafe { text(snapshot_file) }) else {
         return 0;
     };
-    let name = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| {
-            dict::user_db::parse_plain_userdb_text(&text)
-                .0
-                .get("/db_name")
-                .cloned()
-        })
-        .or_else(|| {
-            Path::new(&path)
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .map(|stem| stem.trim_end_matches(".userdb").to_string())
-        });
-    let Some(name) = name.map(|name| {
-        let name = name.trim_end_matches(".userdb");
-        name.to_string()
+    // 参考 `UserDictManager::Restore`：快照必须是 userdb（`/db_type=userdb`）
+    // 且含 `/db_name`，缺失直接失败，不按文件名猜测。
+    let Some(name) = std::fs::read_to_string(&path).ok().and_then(|text| {
+        let (metadata, _) = dict::user_db::parse_plain_userdb_text(&text);
+        if metadata.get("/db_type").map(String::as_str) != Some("userdb") {
+            return None;
+        }
+        metadata
+            .get("/db_name")
+            .filter(|name| !name.is_empty())
+            .cloned()
     }) else {
         return 0;
     };

@@ -165,27 +165,8 @@ impl SharedT9 {
         self.pending_action = PendingAction::SetInput;
     }
 
-    fn flush_pending(&mut self, context: &mut Context) {
-        self.phrase_code_cache.clear();
-        match self.pending_action {
-            PendingAction::None => return,
-            PendingAction::SetInput => {
-                let input = std::mem::take(&mut self.pending_input);
-                context.set_input(input);
-            }
-            PendingAction::Clear => context.clear(),
-            PendingAction::ZombieClear => {
-                context.clear_non_confirmed_composition();
-                context.set_input("");
-            }
-        }
-        self.pending_action = PendingAction::None;
-        self.pending_input.clear();
-    }
-
-    fn send_and_flush(&mut self, context: &mut Context) {
+    fn send_pending(&mut self) {
         self.send_to_rime();
-        self.flush_pending(context);
     }
 
     fn handle_left_choice(&mut self, option: SyllableOption) {
@@ -281,7 +262,7 @@ impl SharedT9 {
         Some(self.buffer.to_rime_input_string(self.manual_delimiter))
     }
 
-    fn handle_digit(&mut self, digit: char, context: &mut Context) -> ProcessResult {
+    fn handle_digit(&mut self, digit: char, _context: &mut Context) -> ProcessResult {
         if self.machine.is_idle() {
             self.machine.enter_input();
             self.original_digit_sequence.clear();
@@ -289,7 +270,7 @@ impl SharedT9 {
         self.undo.digit_pressed(digit);
         self.buffer = self.buffer.add_digit(digit);
         self.original_digit_sequence.push(digit);
-        self.send_and_flush(context);
+        self.send_pending();
         ProcessResult::Accepted
     }
 
@@ -313,11 +294,11 @@ impl SharedT9 {
         let first = first.min(self.buffer.digit_sequence.len());
         self.separator_consumed_digits = Some(self.buffer.digit_sequence[..first].to_string());
         self.left_column_locked = true;
-        self.send_and_flush(context);
+        self.send_pending();
         ProcessResult::Accepted
     }
 
-    fn handle_backspace(&mut self, context: &mut Context) -> ProcessResult {
+    fn handle_backspace(&mut self, _context: &mut Context) -> ProcessResult {
         if !self.undo.backspace() {
             return ProcessResult::Noop;
         }
@@ -328,8 +309,57 @@ impl SharedT9 {
             self.left_column_locked = false;
             self.separator_consumed_digits = None;
         }
-        self.send_and_flush(context);
+        self.send_pending();
         ProcessResult::Accepted
+    }
+}
+
+/// 是否有活跃的 `t9_processor` 实例（对应 C++ `T9ProcessorRequire() != nullptr`）。
+pub fn processor_active() -> bool {
+    active_shared().is_some()
+}
+
+/// 待发送到 RIME 引擎的动作（`SendToRime` 标记，`FlushRimeInput` 消费）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingFlush {
+    SetInput(String),
+    Clear,
+    ZombieClear,
+}
+
+/// 消费并返回待发送动作（对应 C++ `T9Processor::FlushRimeInput` 的标记消费）。
+pub fn take_pending_flush() -> Option<PendingFlush> {
+    let shared = active_shared()?;
+    let mut state = shared.lock().ok()?;
+    state.phrase_code_cache.clear();
+    let action = match state.pending_action {
+        PendingAction::None => return None,
+        PendingAction::SetInput => PendingFlush::SetInput(std::mem::take(&mut state.pending_input)),
+        PendingAction::Clear => PendingFlush::Clear,
+        PendingAction::ZombieClear => PendingFlush::ZombieClear,
+    };
+    state.pending_action = PendingAction::None;
+    state.pending_input.clear();
+    Some(action)
+}
+
+/// 把待发送动作直接应用到给定 Context（plugin 单测/工具用）。
+pub fn flush_rime_input(context: &mut Context) -> bool {
+    match take_pending_flush() {
+        None => false,
+        Some(PendingFlush::SetInput(input)) => {
+            context.set_input(input);
+            true
+        }
+        Some(PendingFlush::Clear) => {
+            context.clear();
+            true
+        }
+        Some(PendingFlush::ZombieClear) => {
+            context.clear_non_confirmed_composition();
+            context.set_input("");
+            true
+        }
     }
 }
 
@@ -423,16 +453,32 @@ pub fn get_and_consume_undone_right_commit_count() -> i32 {
     count
 }
 
-/// 当前未消费的数字串。
+/// 当前剩余输入串（参考 `GetRemainingDigits`：`ToRimeInputString`，含左选与分隔符）。
 pub fn remaining_digits() -> String {
     active_shared()
         .and_then(|shared| {
             shared
                 .lock()
                 .ok()
-                .map(|state| state.buffer.unassigned().to_string())
+                .map(|state| crate::panel_state::get_remaining_digits(&state.buffer))
         })
         .unwrap_or_default()
+}
+
+/// 首音节候选列表（左侧面板 kNone 时为空，同参考）。
+pub fn first_syllable_options(digits: &str, max_results: usize) -> Vec<String> {
+    let Some(shared) = active_shared() else {
+        return Vec::new();
+    };
+    let Ok(state) = shared.lock() else {
+        return Vec::new();
+    };
+    if state.left_panel_mode == LeftPanelMode::None {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    crate::panel_state::get_first_syllable_options(digits, max_results, &mut out);
+    out
 }
 
 /// 左栏状态协议串。

@@ -42,6 +42,19 @@ pub trait Filter: Send {
     }
 }
 
+/// 透传过滤器：用于组件装配失败时的占位。
+pub struct NoopFilter;
+
+impl Filter for NoopFilter {
+    fn apply(
+        &mut self,
+        translation: Box<dyn Translation>,
+        _candidates: &mut Vec<CandidatePtr>,
+    ) -> Box<dyn Translation> {
+        translation
+    }
+}
+
 /// 懒去重挂上翻译流。
 pub struct UniquifierFilter;
 

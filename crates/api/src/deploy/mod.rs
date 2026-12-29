@@ -309,6 +309,7 @@ impl XimeApi {
     /// 最小部署：扫描 userDataDir 下的 `*.schema.yaml`，写出 manifest 与部署标记。
     pub fn deploy(&self, user_data_dir: impl AsRef<Path>) -> std::io::Result<usize> {
         let dir = user_data_dir.as_ref();
+        crate::settings::clear_config_caches();
         std::fs::create_dir_all(dir)?;
         let build_dir = dir.join("build");
         std::fs::create_dir_all(&build_dir)?;
@@ -451,7 +452,6 @@ impl XimeApi {
         if !warnings.is_empty() {
             std::fs::write(dir.join("xime_deploy_warnings.txt"), warnings.join("\n"))?;
         }
-        std::fs::write(dir.join(".xime_deployed"), b"deployed")?;
         // 产物已全部重写，清掉部署期间可能残留的共享缓存。
         dict::dictionary::clear_shared_caches();
         Ok(schemas.len())
@@ -476,6 +476,7 @@ impl XimeApi {
         data_dir: &Path,
         checksum_source: &Path,
     ) -> std::io::Result<bool> {
+        crate::settings::clear_config_caches();
         let config = Self::load_schema_config(schema_path)?;
         let mut dictionaries = Vec::new();
         if let Some(dictionary) = config.get_string("translator/dictionary") {
@@ -490,21 +491,33 @@ impl XimeApi {
                 }
             }
         }
+        let shared_dir = self.shared_data_path();
+        let source_dir = schema_path.parent().unwrap_or(data_dir);
+        let find_resource = |file_name: &str| {
+            [data_dir, shared_dir.as_path(), source_dir]
+                .into_iter()
+                .map(|dir| dir.join(file_name))
+                .find(|path| path.is_file())
+        };
         let dict_paths: Vec<std::path::PathBuf> = dictionaries
             .iter()
-            .map(|name| data_dir.join(format!("{name}.dict.yaml")))
-            .filter(|path| path.is_file())
+            .filter_map(|name| find_resource(&format!("{name}.dict.yaml")))
             .collect();
         let char_codes = collect_char_codes(&dict_paths)?;
+        let user_dir = self
+            .data_dir
+            .clone()
+            .unwrap_or_else(|| data_dir.to_path_buf());
+        let vocabulary_dirs = vec![user_dir, shared_dir.clone()];
         let mut compiled = false;
         for dictionary in dictionaries {
-            let dict_yaml = data_dir.join(format!("{dictionary}.dict.yaml"));
+            let dict_yaml = find_resource(&format!("{dictionary}.dict.yaml"));
             // 已编译产物可能在 `build/` 里，先看现成的再决定是否重编。
             let built_table = artifact_path(data_dir, &format!("{dictionary}.table.bin"));
             let built_prism = artifact_path(data_dir, &format!("{dictionary}.prism.bin"));
             let table = data_dir.join(format!("{dictionary}.table.bin"));
             let prism = data_dir.join(format!("{dictionary}.prism.bin"));
-            if !dict_yaml.is_file() {
+            let Some(dict_yaml) = dict_yaml else {
                 if built_table.is_file() && built_prism.is_file() {
                     compiled = true;
                     continue;
@@ -513,12 +526,13 @@ impl XimeApi {
                     std::io::ErrorKind::NotFound,
                     format!("missing dictionary: {dictionary}.dict.yaml"),
                 ));
-            }
+            };
             // 依赖词典（`schema/dependencies`，例如五笔方案依赖拼音）必须用它
             // **自己的** schema 来编棱柱：棱柱的拼写规则来自 `speller/algebra`，
             // 用宿主方案的规则编出来，`wq`→`完全`（拼音首字母缩写）这类匹配就没了。
             // 参考实现的棱柱按词典名落地，谁编都只按该词典对应的方案。
-            let own_schema = data_dir.join(format!("{dictionary}.schema.yaml"));
+            let own_schema = find_resource(&format!("{dictionary}.schema.yaml"))
+                .unwrap_or_else(|| data_dir.join(format!("{dictionary}.schema.yaml")));
             let dict_config = if own_schema.is_file() && own_schema != schema_path {
                 Self::load_schema_config(&own_schema).unwrap_or_else(|_| config.clone())
             } else {
@@ -529,8 +543,10 @@ impl XimeApi {
             } else {
                 checksum_source
             };
-            let dict_checksum =
-                dict::dictionary::expected_dict_checksum(std::slice::from_ref(&dict_yaml));
+            let dict_checksum = dict::dictionary::expected_dict_checksum_in(
+                std::slice::from_ref(&dict_yaml),
+                &vocabulary_dirs,
+            );
             let schema_checksum =
                 dict::dictionary::checksum_file(dict_checksum_source).unwrap_or(0);
             // 按 checksum 判断是否需要重编。
@@ -543,13 +559,14 @@ impl XimeApi {
                 compiled = true;
                 continue;
             }
-            DictCompiler::compile_with_schema_checksum(
-                &[dict_yaml],
+            DictCompiler::compile_with_schema_checksum_in(
+                &[dict_yaml.as_path()],
                 &table,
                 &prism,
                 &char_codes,
                 Some(&dict_config),
                 schema_checksum,
+                &vocabulary_dirs,
             )?;
             compiled = true;
             // 逆查表构建走 `Dictionary::open`，会读取进程级共享棱柱缓存；

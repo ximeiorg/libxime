@@ -405,6 +405,7 @@ fn versioned_api_table_end_to_end() {
             "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
         )
         .unwrap();
+        std::fs::write(dir.join("default.yaml"), "schema_list:\n  - schema: xime\n").unwrap();
 
         let table = &*api::c_api_table::xime_get_api();
         assert!(table.data_size > 0);
@@ -442,6 +443,31 @@ fn versioned_api_table_end_to_end() {
         assert_eq!((table.get_status.unwrap())(session, &mut status), 1);
         assert_eq!(CStr::from_ptr(status.schema_id).to_str().unwrap(), "xime");
         (table.free_status.unwrap())(&mut status);
+
+        // schema_open 修改进入共享 ConfigData，后续切方案重建可见。
+        let mut schema_config: api::c_api_table::XimeConfig = std::mem::zeroed();
+        let schema_id = CString::new("xime").unwrap();
+        assert_eq!(
+            (table.schema_open.unwrap())(schema_id.as_ptr(), &mut schema_config),
+            1
+        );
+        assert_eq!(
+            (table.config_set_int.unwrap())(&mut schema_config, c"menu/page_size".as_ptr(), 7,),
+            1
+        );
+        assert_eq!((table.config_close.unwrap())(&mut schema_config), 1);
+        assert_eq!(
+            (table.select_schema.unwrap())(session, schema_id.as_ptr()),
+            1
+        );
+        let mut context2: api::c_api_table::XimeContext = std::mem::zeroed();
+        context2.data_size = std::mem::size_of::<api::c_api_table::XimeContext>() as i32
+            - std::mem::size_of::<i32>() as i32;
+        let input2 = CString::new("ni").unwrap();
+        assert_eq!((table.set_input.unwrap())(session, input2.as_ptr()), 1);
+        assert_eq!((table.get_context.unwrap())(session, &mut context2), 1);
+        assert_eq!(context2.menu.page_size, 7);
+        (table.free_context.unwrap())(&mut context2);
 
         assert_eq!((table.commit_composition.unwrap())(session), 1);
         let mut commit: api::c_api_table::XimeCommit = std::mem::zeroed();

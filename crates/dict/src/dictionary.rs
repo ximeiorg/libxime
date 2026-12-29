@@ -115,12 +115,24 @@ fn load_compiler_settings(dict_files: &[impl AsRef<Path>]) -> CompilerSettings {
     }
 }
 
-fn preset_vocabulary_path(dict_files: &[impl AsRef<Path>], vocabulary: &str) -> Option<PathBuf> {
+fn preset_vocabulary_path(
+    dict_files: &[impl AsRef<Path>],
+    vocabulary: &str,
+    search_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    let name = format!("{vocabulary}.txt");
+    // 参考 `PresetVocabulary::DictFilePath`：user → shared 资源解析器优先。
+    for dir in search_dirs {
+        let candidate = dir.join(&name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
     for file in dict_files {
         let Some(parent) = file.as_ref().parent() else {
             continue;
         };
-        let candidate = parent.join(format!("{vocabulary}.txt"));
+        let candidate = parent.join(&name);
         if candidate.is_file() {
             return Some(candidate);
         }
@@ -568,6 +580,7 @@ impl DictCompiler {
             None,
             0,
             None,
+            &[],
         )
     }
 
@@ -586,6 +599,7 @@ impl DictCompiler {
             None,
             0,
             None,
+            &[],
         )
     }
 
@@ -606,6 +620,7 @@ impl DictCompiler {
             schema,
             0,
             None,
+            &[],
         )
     }
 
@@ -618,6 +633,27 @@ impl DictCompiler {
         schema: Option<&Config>,
         schema_checksum: u32,
     ) -> Result<(), std::io::Error> {
+        Self::compile_with_schema_checksum_in(
+            dict_files,
+            table_path,
+            prism_path,
+            char_codes,
+            schema,
+            schema_checksum,
+            &[],
+        )
+    }
+
+    /// 带资源搜索目录（user → shared）的编译入口；预设词表按该顺序解析。
+    pub fn compile_with_schema_checksum_in(
+        dict_files: &[impl AsRef<Path>],
+        table_path: &Path,
+        prism_path: &Path,
+        char_codes: &BTreeMap<String, Vec<Vec<String>>>,
+        schema: Option<&Config>,
+        schema_checksum: u32,
+        vocabulary_dirs: &[PathBuf],
+    ) -> Result<(), std::io::Error> {
         Self::compile_impl(
             dict_files,
             table_path,
@@ -626,6 +662,7 @@ impl DictCompiler {
             schema,
             schema_checksum,
             None,
+            vocabulary_dirs,
         )
     }
 
@@ -638,9 +675,19 @@ impl DictCompiler {
         table_path: &Path,
         syllabary: &[String],
     ) -> Result<(), std::io::Error> {
-        Self::compile_impl(dict_files, table_path, None, None, None, 0, Some(syllabary))
+        Self::compile_impl(
+            dict_files,
+            table_path,
+            None,
+            None,
+            None,
+            0,
+            Some(syllabary),
+            &[],
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn compile_impl(
         dict_files: &[impl AsRef<Path>],
         table_path: &Path,
@@ -649,14 +696,15 @@ impl DictCompiler {
         schema: Option<&Config>,
         schema_checksum: u32,
         fixed_syllabary: Option<&[String]>,
+        vocabulary_dirs: &[PathBuf],
     ) -> Result<(), std::io::Error> {
         let files = expand_dict_files(dict_files)?;
         let settings = load_compiler_settings(dict_files);
-        let dict_checksum = compute_checksum_for_files(&files, &settings);
+        let dict_checksum = compute_checksum_for_files(&files, &settings, vocabulary_dirs);
 
         let mut state = CompileState::new(settings.clone(), fixed_syllabary, char_codes);
         if settings.use_preset_vocabulary {
-            let preset_path = preset_vocabulary_path(&files, &settings.vocabulary);
+            let preset_path = preset_vocabulary_path(&files, &settings.vocabulary, vocabulary_dirs);
             state.set_preset(load_preset_words(preset_path.as_deref()));
         }
         for file in &files {
@@ -783,28 +831,44 @@ fn match_extra_code(
 
 /// 与编译产物中记录的 `dict_file_checksum` 相同的校验和（供部署判定是否重编）。
 pub fn expected_dict_checksum(dict_files: &[impl AsRef<Path>]) -> u32 {
-    let settings = load_compiler_settings(dict_files);
-    compute_dict_file_checksum(dict_files, &settings)
+    expected_dict_checksum_in(dict_files, &[])
 }
 
-fn compute_dict_file_checksum(dict_files: &[impl AsRef<Path>], settings: &CompilerSettings) -> u32 {
+/// 与 `compile_with_schema_checksum_in` 相同资源搜索目录的校验和。
+pub fn expected_dict_checksum_in(
+    dict_files: &[impl AsRef<Path>],
+    vocabulary_dirs: &[PathBuf],
+) -> u32 {
+    let settings = load_compiler_settings(dict_files);
+    compute_dict_file_checksum(dict_files, &settings, vocabulary_dirs)
+}
+
+fn compute_dict_file_checksum(
+    dict_files: &[impl AsRef<Path>],
+    settings: &CompilerSettings,
+    vocabulary_dirs: &[PathBuf],
+) -> u32 {
     let files = expand_dict_files(dict_files).unwrap_or_else(|_| {
         dict_files
             .iter()
             .map(|file| file.as_ref().to_path_buf())
             .collect()
     });
-    compute_checksum_for_files(&files, settings)
+    compute_checksum_for_files(&files, settings, vocabulary_dirs)
 }
 
 /// 主词典 + 直接 `import_tables` + 预设词表，按出现顺序累加 CRC。
-fn compute_checksum_for_files(files: &[PathBuf], settings: &CompilerSettings) -> u32 {
+fn compute_checksum_for_files(
+    files: &[PathBuf],
+    settings: &CompilerSettings,
+    vocabulary_dirs: &[PathBuf],
+) -> u32 {
     let mut checksum = Crc32::new(0);
     for file in files {
         let _ = checksum.process_file(file);
     }
     if settings.use_preset_vocabulary
-        && let Some(path) = preset_vocabulary_path(files, &settings.vocabulary)
+        && let Some(path) = preset_vocabulary_path(files, &settings.vocabulary, vocabulary_dirs)
     {
         let _ = checksum.process_file(&path);
     }
@@ -1346,14 +1410,17 @@ impl Dictionary {
             };
             for syllable_id in syllable_ids {
                 let syllable = self.table().get_syllable_by_id(syllable_id);
-                let remaining_code = if matched_length > code.len() && syllable.len() > code.len() {
-                    syllable[code.len()..].to_string()
-                } else {
-                    String::new()
-                };
-                let remaining_code_length = remaining_code.len();
+                // 参考实现按字节截断（`syllable.substr(code_length)`）：即便
+                // 截断点落在 UTF-8 多字节字符内部，剩余码仍非空（completion）。
+                let remaining_bytes: &[u8] =
+                    if matched_length > code.len() && syllable.len() > code.len() {
+                        &syllable.as_bytes()[code.len()..]
+                    } else {
+                        &[]
+                    };
+                let remaining_code_length = remaining_bytes.len();
                 let comment = if remaining_code_length > 0 {
-                    format!("~{remaining_code}")
+                    format!("~{}", String::from_utf8_lossy(remaining_bytes))
                 } else {
                     String::new()
                 };
@@ -1582,25 +1649,25 @@ fn drain_collector_chunks(
     result
 }
 
-/// `LookupWords` 不调用 `Sort`：首个 chunk 原样顺序输出，其余走堆序。
+/// 参考 `DictEntryIterator::FindNextEntry`：首个 chunk 只先消费头一条
+/// （`is_heap == false` 的首轮 Peek），随后推进 cursor 并对包含首 chunk
+/// 在内的全部 chunk 做堆序（`Sort`），再按头比较依次弹出。
 fn drain_first_then_heap(
-    chunks: Vec<LookupChunk>,
+    mut chunks: Vec<LookupChunk>,
     blacklist: Option<&BTreeSet<String>>,
     dedup: bool,
 ) -> Vec<DictEntry> {
     let mut result = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut iter = chunks.into_iter();
-    if let Some(first) = iter.next() {
-        for entry in first.entries {
-            emit_chunk_entry(entry, blacklist, dedup, &mut seen, &mut result);
-        }
+    if let Some(first) = chunks.first_mut()
+        && let Some(entry) = first.entries.first().cloned()
+    {
+        first.cursor = 1;
+        emit_chunk_entry(entry, blacklist, dedup, &mut seen, &mut result);
     }
-    let remaining: Vec<LookupChunk> = iter.collect();
-    let mut remaining = remaining;
-    while let Some(index) = best_lookup_chunk(&remaining) {
-        let entry = remaining[index].entries[remaining[index].cursor].clone();
-        remaining[index].cursor += 1;
+    while let Some(index) = best_lookup_chunk(&chunks) {
+        let entry = chunks[index].entries[chunks[index].cursor].clone();
+        chunks[index].cursor += 1;
         emit_chunk_entry(entry, blacklist, dedup, &mut seen, &mut result);
     }
     result

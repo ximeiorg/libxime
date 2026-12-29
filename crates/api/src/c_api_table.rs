@@ -304,18 +304,33 @@ struct ConfigState {
     config: config::Config,
     last: Vec<CString>,
     auto_save: Option<std::path::PathBuf>,
+    shared_key: Option<String>,
 }
 
 impl ConfigState {
-    fn new(config: config::Config, auto_save: Option<std::path::PathBuf>) -> Box<Self> {
+    fn new(
+        config: config::Config,
+        auto_save: Option<std::path::PathBuf>,
+        shared_key: Option<String>,
+    ) -> Box<Self> {
         Box::new(Self {
             config,
             last: Vec::new(),
             auto_save,
+            shared_key,
         })
     }
 
+    fn sync_shared(&self) {
+        if self.config.modified()
+            && let Some(key) = &self.shared_key
+        {
+            crate::settings::shared_config_put(key, &self.config);
+        }
+    }
+
     fn flush(&mut self) {
+        self.sync_shared();
         if let Some(path) = &self.auto_save
             && self.config.modified()
         {
@@ -325,7 +340,7 @@ impl ConfigState {
 }
 
 pub(crate) fn boxed_config(config: config::Config) -> *mut c_void {
-    Box::into_raw(ConfigState::new(config, None)) as *mut c_void
+    Box::into_raw(ConfigState::new(config, None, None)) as *mut c_void
 }
 
 pub(crate) fn clone_config(ptr: *mut c_void) -> Option<config::Config> {
@@ -590,12 +605,13 @@ unsafe extern "C" fn deploy_schema(schema_file: *const c_char) -> c_int {
 
 unsafe extern "C" fn deploy_config_file(
     file_name: *const c_char,
-    _version_key: *const c_char,
+    version_key: *const c_char,
 ) -> c_int {
     let Some(name) = (unsafe { text(file_name) }) else {
         return 0;
     };
-    with_api(|api| api.config_file_update(name)) as c_int
+    let version_key = unsafe { text(version_key) }.unwrap_or_default();
+    with_api(|api| api.config_file_update_with_version(name, version_key)) as c_int
 }
 
 unsafe extern "C" fn sync_user_data() -> c_int {
@@ -702,10 +718,34 @@ unsafe extern "C" fn free_commit(commit: *mut XimeCommit) -> c_int {
     1
 }
 
+unsafe fn clear_context_payload(context: *mut XimeContext) {
+    unsafe {
+        (*context).composition = XimeComposition::default();
+        (*context).menu = XimeMenu::default();
+        (*context).commit_text_preview = std::ptr::null_mut();
+        (*context).select_labels = std::ptr::null_mut();
+    }
+}
+
+unsafe fn clear_status_payload(status: *mut XimeStatus) {
+    unsafe {
+        (*status).schema_id = std::ptr::null_mut();
+        (*status).schema_name = std::ptr::null_mut();
+        (*status).is_disabled = 0;
+        (*status).is_composing = 0;
+        (*status).is_ascii_mode = 0;
+        (*status).is_full_shape = 0;
+        (*status).is_simplified = 0;
+        (*status).is_traditional = 0;
+        (*status).is_ascii_punct = 0;
+    }
+}
+
 unsafe extern "C" fn get_context(session_id: usize, out: *mut XimeContext) -> c_int {
-    if out.is_null() {
+    if out.is_null() || unsafe { (*out).data_size } <= 0 {
         return 0;
     }
+    unsafe { clear_context_payload(out) };
     let Some(id) = (unsafe { api_id(session_id) }) else {
         return 0;
     };
@@ -725,14 +765,6 @@ unsafe extern "C" fn get_context(session_id: usize, out: *mut XimeContext) -> c_
     }) else {
         return 0;
     };
-    unsafe {
-        (*out).data_size =
-            std::mem::size_of::<XimeContext>() as c_int - std::mem::size_of::<c_int>() as c_int;
-        (*out).composition = XimeComposition::default();
-        (*out).menu = XimeMenu::default();
-        (*out).commit_text_preview = std::ptr::null_mut();
-        (*out).select_labels = std::ptr::null_mut();
-    }
     if composing {
         let length = preedit.text.len() as c_int;
         let preview = if commit_preview.is_empty() {
@@ -751,20 +783,32 @@ unsafe extern "C" fn get_context(session_id: usize, out: *mut XimeContext) -> c_
             (*out).commit_text_preview = preview;
         }
     }
+    if menu.has_menu && hide_candidates {
+        // C++ `_hide_candidate`：保留菜单页码/高亮并清空候选数后直接返回，
+        // 不填 select_keys / select_labels。
+        unsafe {
+            (*out).menu = XimeMenu {
+                page_size: menu.page_size as c_int,
+                page_no: menu.page_no as c_int,
+                is_last_page: menu.is_last_page as c_int,
+                highlighted_candidate_index: menu.highlighted as c_int,
+                num_candidates: 0,
+                candidates: std::ptr::null_mut(),
+                select_keys: std::ptr::null_mut(),
+            };
+        }
+        return 1;
+    }
     if menu.has_menu {
-        let hide = hide_candidates;
-        let candidates: Vec<XimeCandidate> = if hide {
-            Vec::new()
-        } else {
-            menu.candidates
-                .iter()
-                .map(|(text, comment)| XimeCandidate {
-                    text: to_c(text),
-                    comment: to_c_opt(comment),
-                    reserved: std::ptr::null_mut(),
-                })
-                .collect()
-        };
+        let candidates: Vec<XimeCandidate> = menu
+            .candidates
+            .iter()
+            .map(|(text, comment)| XimeCandidate {
+                text: to_c(text),
+                comment: to_c_opt(comment),
+                reserved: std::ptr::null_mut(),
+            })
+            .collect();
         let num = candidates.len();
         let candidate_ptr = if candidates.is_empty() {
             std::ptr::null_mut()
@@ -806,7 +850,7 @@ unsafe extern "C" fn get_context(session_id: usize, out: *mut XimeContext) -> c_
 }
 
 unsafe extern "C" fn free_context(context: *mut XimeContext) -> c_int {
-    if context.is_null() {
+    if context.is_null() || unsafe { (*context).data_size } <= 0 {
         return 0;
     }
     unsafe {
@@ -836,18 +880,16 @@ unsafe extern "C" fn free_context(context: *mut XimeContext) -> c_int {
                 page_size,
             )));
         }
-        (*context).composition = XimeComposition::default();
-        (*context).menu = XimeMenu::default();
-        (*context).commit_text_preview = std::ptr::null_mut();
-        (*context).select_labels = std::ptr::null_mut();
+        clear_context_payload(context);
     }
     1
 }
 
 unsafe extern "C" fn get_status(session_id: usize, out: *mut XimeStatus) -> c_int {
-    if out.is_null() {
+    if out.is_null() || unsafe { (*out).data_size } <= 0 {
         return 0;
     }
+    unsafe { clear_status_payload(out) };
     let Some(id) = (unsafe { api_id(session_id) }) else {
         return 0;
     };
@@ -876,8 +918,6 @@ unsafe extern "C" fn get_status(session_id: usize, out: *mut XimeStatus) -> c_in
         return 0;
     };
     unsafe {
-        (*out).data_size =
-            std::mem::size_of::<XimeStatus>() as c_int - std::mem::size_of::<c_int>() as c_int;
         (*out).schema_id = to_c(&status.schema_id);
         (*out).schema_name = to_c(&status.schema_name);
         (*out).is_disabled = disabled as c_int;
@@ -892,14 +932,13 @@ unsafe extern "C" fn get_status(session_id: usize, out: *mut XimeStatus) -> c_in
 }
 
 unsafe extern "C" fn free_status(status: *mut XimeStatus) -> c_int {
-    if status.is_null() {
+    if status.is_null() || unsafe { (*status).data_size } <= 0 {
         return 0;
     }
     unsafe {
         free_c((*status).schema_id);
         free_c((*status).schema_name);
-        (*status).schema_id = std::ptr::null_mut();
-        (*status).schema_name = std::ptr::null_mut();
+        clear_status_payload(status);
     }
     1
 }
@@ -1046,6 +1085,7 @@ unsafe fn open_config(
     config: *mut XimeConfig,
     value: Option<config::Config>,
     auto_save: Option<std::path::PathBuf>,
+    shared_key: Option<String>,
 ) -> c_int {
     if config.is_null() {
         return 0;
@@ -1053,7 +1093,7 @@ unsafe fn open_config(
     let Some(value) = value else {
         return 0;
     };
-    let state = ConfigState::new(value, auto_save);
+    let state = ConfigState::new(value, auto_save, shared_key);
     unsafe {
         (*config).ptr = Box::into_raw(state).cast();
     }
@@ -1071,24 +1111,48 @@ fn find_deployed_config(id: &str) -> Option<std::path::PathBuf> {
     prebuilt.is_file().then_some(prebuilt)
 }
 
+fn load_schema_config_for_open(id: &str) -> Option<config::Config> {
+    if let Some(path) = find_deployed_config(&format!("{id}.schema"))
+        && let Some(config) = config_from_path(&path)
+    {
+        return Some(config);
+    }
+    with_api(|api| {
+        let dir = api.user_data_path()?.to_path_buf();
+        let plain = dir.join(format!("{id}.schema.yaml"));
+        let path = if plain.is_file() {
+            plain
+        } else {
+            let built = dir.join("build").join(format!("{id}.schema.yaml"));
+            built.is_file().then_some(built)?
+        };
+        XimeApi::load_schema_config_cached(&path).ok()
+    })
+}
+
 unsafe extern "C" fn schema_open(schema_id: *const c_char, config: *mut XimeConfig) -> c_int {
     let Some(id) = (unsafe { text(schema_id) }) else {
         return 0;
     };
-    let value = find_deployed_config(&format!("{id}.schema"))
-        .and_then(|path| config_from_path(&path))
-        .unwrap_or_default();
-    unsafe { open_config(config, Some(value), None) }
+    let key = format!("schema:{id}");
+    let value =
+        crate::settings::shared_config_get(&key).or_else(|| load_schema_config_for_open(id));
+    unsafe { open_config(config, Some(value.unwrap_or_default()), None, Some(key)) }
 }
 
 unsafe extern "C" fn config_open(config_id: *const c_char, config: *mut XimeConfig) -> c_int {
     let Some(id) = (unsafe { text(config_id) }) else {
         return 0;
     };
-    let value = find_deployed_config(id)
-        .and_then(|path| config_from_path(&path))
-        .unwrap_or_default();
-    unsafe { open_config(config, Some(value), None) }
+    let key = format!("config:{id}");
+    let value = crate::settings::shared_config_get(&key).or_else(|| {
+        Some(
+            find_deployed_config(id)
+                .and_then(|path| config_from_path(&path))
+                .unwrap_or_default(),
+        )
+    });
+    unsafe { open_config(config, Some(value.unwrap_or_default()), None, Some(key)) }
 }
 
 unsafe extern "C" fn user_config_open(config_id: *const c_char, config: *mut XimeConfig) -> c_int {
@@ -1104,7 +1168,7 @@ unsafe extern "C" fn user_config_open(config_id: *const c_char, config: *mut Xim
     } else {
         Some(config::Config::new())
     };
-    unsafe { open_config(config, value, Some(path)) }
+    unsafe { open_config(config, value, Some(path), None) }
 }
 
 fn config_state<'a>(config: *mut XimeConfig) -> Option<&'a mut ConfigState> {
@@ -1335,6 +1399,7 @@ unsafe extern "C" fn config_update_signature(
         .config
         .set_string("signature/distribution_version", &dist_version);
     state.config.set_string("signature/rime_version", "1.18.0");
+    state.sync_shared();
     1
 }
 
@@ -1367,7 +1432,7 @@ fn deployer_value(kind: &str) -> String {
         }),
         "prebuilt" => with_api(|api| api.prebuilt_data_path().to_string_lossy().into_owned()),
         "staging" => with_api(|api| api.staging_data_path().to_string_lossy().into_owned()),
-        "sync" => with_api(|api| api.sync_data_path().to_string_lossy().into_owned()),
+        "sync" => with_api(|api| api.deployer_sync_dir()),
         "user_id" => with_api(|api| api.deployer_user_id().to_string()),
         "user_data_sync" => {
             with_api(|api| api.user_data_sync_path().to_string_lossy().into_owned())
@@ -1419,7 +1484,7 @@ unsafe extern "C" fn config_init(config: *mut XimeConfig) -> c_int {
     if config.is_null() || !unsafe { (*config).ptr }.is_null() {
         return 0;
     }
-    unsafe { open_config(config, Some(config::Config::new()), None) }
+    unsafe { open_config(config, Some(config::Config::new()), None, None) }
 }
 
 unsafe extern "C" fn config_load_string(config: *mut XimeConfig, yaml: *const c_char) -> c_int {
@@ -1440,6 +1505,7 @@ unsafe extern "C" fn config_load_string(config: *mut XimeConfig, yaml: *const c_
     };
     state.config = value;
     state.last.clear();
+    state.sync_shared();
     1
 }
 
@@ -1451,7 +1517,9 @@ unsafe extern "C" fn config_set_bool(
     let (Some(state), Some(key)) = (config_state(config), unsafe { text(key) }) else {
         return 0;
     };
-    state.config.set_bool(key, value != 0) as c_int
+    let ok = state.config.set_bool(key, value != 0);
+    state.sync_shared();
+    ok as c_int
 }
 
 unsafe extern "C" fn config_set_int(
@@ -1462,7 +1530,9 @@ unsafe extern "C" fn config_set_int(
     let (Some(state), Some(key)) = (config_state(config), unsafe { text(key) }) else {
         return 0;
     };
-    state.config.set_int(key, value as i64) as c_int
+    let ok = state.config.set_int(key, value as i64);
+    state.sync_shared();
+    ok as c_int
 }
 
 unsafe extern "C" fn config_set_double(
@@ -1474,7 +1544,9 @@ unsafe extern "C" fn config_set_double(
         return 0;
     };
     // 参考 `ConfigValue::SetDouble` 用 `std::to_string` 保存标量文本。
-    state.config.set_string(key, &format!("{value:.6}")) as c_int
+    let ok = state.config.set_string(key, &format!("{value:.6}"));
+    state.sync_shared();
+    ok as c_int
 }
 
 unsafe extern "C" fn config_set_string(
@@ -1489,32 +1561,40 @@ unsafe extern "C" fn config_set_string(
     else {
         return 0;
     };
-    state.config.set_string(key, value) as c_int
+    let ok = state.config.set_string(key, value);
+    state.sync_shared();
+    ok as c_int
 }
 
 unsafe extern "C" fn config_clear(config: *mut XimeConfig, key: *const c_char) -> c_int {
     let (Some(state), Some(key)) = (config_state(config), unsafe { text(key) }) else {
         return 0;
     };
-    state.config.set_item(key, config::ConfigItem::Null) as c_int
+    let ok = state.config.set_item(key, config::ConfigItem::Null);
+    state.sync_shared();
+    ok as c_int
 }
 
 unsafe extern "C" fn config_create_list(config: *mut XimeConfig, key: *const c_char) -> c_int {
     let (Some(state), Some(key)) = (config_state(config), unsafe { text(key) }) else {
         return 0;
     };
-    state
+    let ok = state
         .config
-        .set_item(key, config::ConfigItem::List(config::ConfigList::new())) as c_int
+        .set_item(key, config::ConfigItem::List(config::ConfigList::new()));
+    state.sync_shared();
+    ok as c_int
 }
 
 unsafe extern "C" fn config_create_map(config: *mut XimeConfig, key: *const c_char) -> c_int {
     let (Some(state), Some(key)) = (config_state(config), unsafe { text(key) }) else {
         return 0;
     };
-    state
+    let ok = state
         .config
-        .set_item(key, config::ConfigItem::Map(Default::default())) as c_int
+        .set_item(key, config::ConfigItem::Map(Default::default()));
+    state.sync_shared();
+    ok as c_int
 }
 
 unsafe extern "C" fn config_list_size(config: *mut XimeConfig, key: *const c_char) -> usize {
@@ -1809,13 +1889,22 @@ unsafe extern "C" fn change_page(session_id: usize, backward: c_int) -> c_int {
     }) as c_int
 }
 
+unsafe fn clear_candidate_preview_payload(preview: *mut XimeCandidatePreview) {
+    unsafe {
+        (*preview).text_before_selection = std::ptr::null_mut();
+        (*preview).selected_text = std::ptr::null_mut();
+        (*preview).text_after_selection = std::ptr::null_mut();
+    }
+}
+
 unsafe extern "C" fn get_candidate_preview(
     session_id: usize,
     preview: *mut XimeCandidatePreview,
 ) -> c_int {
-    if preview.is_null() {
+    if preview.is_null() || unsafe { (*preview).data_size } <= 0 {
         return 0;
     }
+    unsafe { clear_candidate_preview_payload(preview) };
     let Some(id) = (unsafe { api_id(session_id) }) else {
         return 0;
     };
@@ -1826,8 +1915,6 @@ unsafe extern "C" fn get_candidate_preview(
         return 0;
     }
     unsafe {
-        (*preview).data_size = std::mem::size_of::<XimeCandidatePreview>() as c_int
-            - std::mem::size_of::<c_int>() as c_int;
         (*preview).text_before_selection = to_c_opt(&preview_value.text_before_selection);
         (*preview).selected_text = to_c(&preview_value.selected_text);
         (*preview).text_after_selection = to_c_opt(&preview_value.text_after_selection);
@@ -1843,9 +1930,7 @@ unsafe extern "C" fn free_candidate_preview(preview: *mut XimeCandidatePreview) 
         free_c((*preview).text_before_selection);
         free_c((*preview).selected_text);
         free_c((*preview).text_after_selection);
-        (*preview).text_before_selection = std::ptr::null_mut();
-        (*preview).selected_text = std::ptr::null_mut();
-        (*preview).text_after_selection = std::ptr::null_mut();
+        clear_candidate_preview_payload(preview);
     }
     1
 }
@@ -2028,7 +2113,9 @@ unsafe extern "C" fn config_set_item(
             .map(|child| child.config.root().clone())
             .unwrap_or(config::ConfigItem::Null)
     };
-    state.config.set_item(key, item) as c_int
+    let ok = state.config.set_item(key, item);
+    state.sync_shared();
+    ok as c_int
 }
 
 static API_TABLE: OnceLock<XimeApiTable> = OnceLock::new();

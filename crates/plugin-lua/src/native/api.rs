@@ -3,7 +3,9 @@
 //! 对齐 C++ 参考 `plugins/lua/src/types.cc` 的 `RimeApiReg`（读
 //! `Service::deployer()` 字段与 boost::regex）与 `LogReg`（glog 宏）。
 
+#[cfg(not(unix))]
 use std::sync::OnceLock;
+#[cfg(not(unix))]
 use std::time::Instant;
 
 use luna_core::runtime::value::Value;
@@ -15,8 +17,35 @@ use crate::convert::lua_bytes;
 /// `RimeApiReg::get_rime_version` 返回 `rime_get_api()->get_version()`。
 const RIME_VERSION: &str = "1.18.0";
 
-/// `get_time_ms` 的单调钟起点（C++ `std::chrono::steady_clock`）。
+/// `get_time_ms` 的单调钟起点（非 Unix 平台回退）。
+#[cfg(not(unix))]
 static STEADY_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+/// 与 C++ `std::chrono::steady_clock::now().time_since_epoch()` 对齐的毫秒数。
+#[cfg(unix)]
+fn steady_monotonic_millis() -> i64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // libc++ 在 macOS 使用 CLOCK_MONOTONIC_RAW 实现 steady_clock；
+    // libstdc++/Linux 使用 CLOCK_MONOTONIC。
+    #[cfg(target_os = "macos")]
+    let clock = libc::CLOCK_MONOTONIC_RAW;
+    #[cfg(not(target_os = "macos"))]
+    let clock = libc::CLOCK_MONOTONIC;
+    // SAFETY: `ts` 是指向有效 timespec 的可写指针。
+    if unsafe { libc::clock_gettime(clock, &mut ts) } != 0 {
+        return 0;
+    }
+    (i128::from(ts.tv_sec) * 1000 + i128::from(ts.tv_nsec) / 1_000_000) as i64
+}
+
+#[cfg(not(unix))]
+fn steady_monotonic_millis() -> i64 {
+    let start = STEADY_EPOCH.get_or_init(Instant::now);
+    start.elapsed().as_millis() as i64
+}
 
 pub(crate) fn native_api_rime_version(vm: &mut Vm, fs: u32, _nargs: u32) -> Result<u32, LuaError> {
     let value = Value::Str(vm.heap.intern(RIME_VERSION.as_bytes()));
@@ -24,8 +53,7 @@ pub(crate) fn native_api_rime_version(vm: &mut Vm, fs: u32, _nargs: u32) -> Resu
 }
 
 pub(crate) fn native_api_monotonic_ms(vm: &mut Vm, fs: u32, _nargs: u32) -> Result<u32, LuaError> {
-    let start = STEADY_EPOCH.get_or_init(Instant::now);
-    Ok(vm.nat_return(fs, &[Value::Int(start.elapsed().as_millis() as i64)]))
+    Ok(vm.nat_return(fs, &[Value::Int(steady_monotonic_millis())]))
 }
 
 /// C++ `LogReg`：`log.info/warning/error` → glog 宏。这里落到 stderr

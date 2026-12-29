@@ -1,17 +1,64 @@
 use super::XimeApi;
-use crate::config_patch::{apply_config_patch, apply_default_preset_fallback, patched_preset};
+use crate::config_patch::{apply_default_preset_fallback, patched_preset};
 use crate::*;
+
+fn shared_config_cache()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, config::Config>> {
+    static SHARED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, config::Config>>,
+    > = std::sync::OnceLock::new();
+    SHARED.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 读取共享 ConfigData 缓存（`schema:<id>` / `config:<id>`）。
+pub(crate) fn shared_config_get(key: &str) -> Option<config::Config> {
+    shared_config_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(key).cloned())
+}
+
+/// 写回共享 ConfigData 缓存（C API 修改 schema/config 后生效）。
+pub(crate) fn shared_config_put(key: &str, value: &config::Config) {
+    if let Ok(mut cache) = shared_config_cache().lock() {
+        cache.insert(key.to_string(), value.clone());
+    }
+}
+
+/// 部署/重载后清空共享 ConfigData 与文件签名缓存。
+pub(crate) fn clear_config_caches() {
+    if let Ok(mut cache) = shared_config_cache().lock() {
+        cache.clear();
+    }
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type ConfigCache = HashMap<std::path::PathBuf, (u64, u64, config::Config)>;
+    static CACHE: OnceLock<Mutex<ConfigCache>> = OnceLock::new();
+    if let Some(cache) = CACHE.get()
+        && let Ok(mut cache) = cache.lock()
+    {
+        cache.clear();
+    }
+}
 
 impl XimeApi {
     /// 解析并缓存方案配置。
     ///
-    /// 方案配置按文件签名（mtime + 长度）缓存，重新部署后自动失效。
+    /// 方案配置按文件签名（mtime + 长度）缓存，重新部署后自动失效；
+    /// C API `schema_open`/`config_open` 写入的修改经共享 ConfigData 缓存
+    /// 覆盖同 id 的后续构造（对应 C++ `ConfigComponent` 弱引用缓存）。
     pub fn load_schema_config_cached(schema_path: &Path) -> std::io::Result<config::Config> {
+        use std::collections::HashMap;
         use std::sync::{Mutex, OnceLock};
-        type ConfigCache =
-            std::collections::HashMap<std::path::PathBuf, (u64, u64, config::Config)>;
+        type ConfigCache = HashMap<std::path::PathBuf, (u64, u64, config::Config)>;
         static CACHE: OnceLock<Mutex<ConfigCache>> = OnceLock::new();
 
+        if let Some(file_name) = schema_path.file_name().and_then(|name| name.to_str())
+            && let Some(id) = file_name.strip_suffix(".schema.yaml")
+            && let Some(config) = shared_config_get(&format!("schema:{id}"))
+        {
+            return Ok(config);
+        }
         let signature = |path: &Path| -> Option<(u64, u64)> {
             let meta = std::fs::metadata(path).ok()?;
             let mtime = meta
@@ -46,6 +93,13 @@ impl XimeApi {
         let mut cache = cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        const SCHEMA_CACHE_LIMIT: usize = 64;
+        if cache.len() >= SCHEMA_CACHE_LIMIT
+            && !cache.contains_key(schema_path)
+            && let Some(key) = cache.keys().next().cloned()
+        {
+            cache.remove(&key);
+        }
         cache.insert(schema_path.to_path_buf(), (mtime, len, config.clone()));
         Ok(config)
     }
@@ -79,8 +133,8 @@ impl XimeApi {
             .compile_schema(stem)
             .map_err(|error| std::io::Error::other(error.to_string()))?;
         let custom = schema_path.with_file_name(format!("{stem}.custom.yaml"));
-        if let Ok(patch) = config::Config::load_from_file(&custom) {
-            apply_config_patch(&mut config, &patch);
+        if custom.is_file() {
+            compiler.apply_patch_resource(&mut config, &format!("{stem}.custom"));
         }
         apply_default_preset_fallback(&mut config, default_preset.as_deref());
         Ok(config)

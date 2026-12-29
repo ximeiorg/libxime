@@ -217,15 +217,32 @@ impl engine::translator::Translator for ReverseLookupTranslator {
     ) -> Option<Box<dyn engine::translation::Translation>> {
         let segments = segmentation.segments();
         self.pending_prompt = None;
-        // 段无触发标签不产出候选。
-        if !self.lookup.matches(segments) {
+        // 引擎逐段调用翻译器：只对当前（输入切片与 input 一致且带触发标签的）
+        // 段产出候选，避免把反查候选挂到前缀标点等别的段上。
+        let tags: Vec<&str> = self.lookup.tags().iter().map(String::as_str).collect();
+        let whole = segmentation.input();
+        let target = segments.iter().find(|segment| {
+            segment.has_any_tag_in(&tags)
+                && whole
+                    .get(segment.start..segment.end)
+                    .is_some_and(|text| text == input)
+        });
+        let target = match target {
+            Some(segment) => Some(segment),
+            None if segments.is_empty() || segments.len() == 1 => segments.first(),
+            None => None,
+        };
+        let Some(target) = target else {
+            return None;
+        };
+        if !self.lookup.matches(std::slice::from_ref(target)) {
             return None;
         }
         if !self.lookup.prefix.is_empty() && input.starts_with(&self.lookup.prefix) {
             self.pending_prompt = Some(self.lookup.tips.clone());
         }
-        let start = segments.first().map_or(0, |segment| segment.start);
-        let end = segments.last().map_or(input.len(), |segment| segment.end);
+        let start = target.start;
+        let end = target.end;
         let candidates = self.lookup.translate(input, start, end);
         if candidates.is_empty() {
             return None;
@@ -462,7 +479,7 @@ fn parse_xform_items(list: &config::ConfigList) -> Vec<(regex::Regex, String)> {
     list.iter()
         .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
         .filter_map(|rule| {
-            let body = rule.strip_prefix("xform/")?.trim_end_matches('/');
+            let body = rule.strip_prefix("xform/")?.strip_suffix('/')?;
             let (pattern, replacement) = body.split_once('/')?;
             regex::Regex::new(pattern)
                 .ok()

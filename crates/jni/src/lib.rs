@@ -45,6 +45,11 @@ fn current_session_id() -> Option<u64> {
     *session().lock().expect("session")
 }
 
+fn bypass_state() -> &'static Mutex<Option<(u64, String)>> {
+    static BYPASS: OnceLock<Mutex<Option<(u64, String)>>> = OnceLock::new();
+    BYPASS.get_or_init(|| Mutex::new(None))
+}
+
 fn to_java_string(env: &mut JNIEnv<'_>, value: &str) -> jstring {
     env.new_string(value)
         .map(|string| string.into_raw())
@@ -254,7 +259,7 @@ fn strip_legacy_t9_lines(text: &str) -> String {
     ];
     let mut out = String::new();
     let mut inside_block = false;
-    for line in text.split('\n') {
+    for line in text.split_terminator('\n') {
         let trimmed = line.trim_start_matches([' ', '\t', '\r']);
         if !inside_block && trimmed.starts_with("# >>> xime") {
             inside_block = true;
@@ -450,7 +455,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeInitializ
             let _ = api.load_user_config(config_path);
         }
     }
-    let path = std::path::Path::new(&dir).join("t9_digit_user.userdb");
+    let path = std::path::Path::new(&dir).join("t9_digit.userdb");
     {
         let mut dict = t9_dict().lock().expect("t9 dict");
         dict.set_path(&path);
@@ -542,20 +547,10 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetCandid
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jni::sys::jobjectArray {
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let candidates: Vec<String> = page_pairs(id).into_iter().map(|(text, _)| text).collect();
-    let string_class = env.find_class("java/lang/String").expect("String class");
-    let array = env
-        .new_object_array(candidates.len() as i32, string_class, JObject::null())
-        .expect("candidate array");
-    for (index, candidate) in candidates.iter().enumerate() {
-        let string = env.new_string(candidate).expect("candidate");
-        env.set_object_array_element(&array, index as i32, string)
-            .expect("array element");
-    }
-    array.into_raw()
+    let candidates: Vec<String> = current_session_id()
+        .map(|id| page_pairs(id).into_iter().map(|(text, _)| text).collect())
+        .unwrap_or_default();
+    strings_array(&mut env, &candidates)
 }
 
 #[unsafe(no_mangle)]
@@ -618,13 +613,11 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetCurren
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let Some(status) = api().lock().expect("api").get_status(id) else {
-        return std::ptr::null_mut();
-    };
-    to_java_string(&mut env, &status.schema_id)
+    let schema = current_session_id()
+        .and_then(|id| api().lock().expect("api").get_status(id))
+        .map(|status| status.schema_id)
+        .unwrap_or_default();
+    to_java_string(&mut env, &schema)
 }
 
 #[unsafe(no_mangle)]
@@ -707,13 +700,14 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetCandid
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jni::sys::jobjectArray {
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let rows: Vec<Vec<String>> = page_pairs(id)
-        .into_iter()
-        .map(|(text, comment)| vec![text, comment])
-        .collect();
+    let rows: Vec<Vec<String>> = current_session_id()
+        .map(|id| {
+            page_pairs(id)
+                .into_iter()
+                .map(|(text, comment)| vec![text, comment])
+                .collect()
+        })
+        .unwrap_or_default();
     candidate_rows(&mut env, &rows)
 }
 
@@ -723,13 +717,8 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetAllCan
     _class: JClass<'local>,
     max_count: jint,
 ) -> jni::sys::jobjectArray {
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let items = api()
-        .lock()
-        .expect("api")
-        .all_menu_candidates(id)
+    let items = current_session_id()
+        .and_then(|id| api().lock().expect("api").all_menu_candidates(id))
         .unwrap_or_default();
     let mut rows: Vec<Vec<String>> = items
         .into_iter()
@@ -749,20 +738,42 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeBypassLoo
     max_count: jint,
 ) -> jni::sys::jobjectArray {
     let Ok(input) = env.get_string(&input) else {
-        return std::ptr::null_mut();
+        return candidate_rows(&mut env, &[]);
     };
     let input: String = input.into();
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let mut texts = api().lock().expect("api").lookup(id, &input);
-    if max_count > 0 {
-        texts.truncate(max_count as usize);
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    if !input.is_empty() {
+        let main_schema = current_session_id()
+            .and_then(|id| api().lock().expect("api").get_status(id))
+            .map(|status| status.schema_id)
+            .unwrap_or_default();
+        let mut api = api().lock().expect("api");
+        let mut bypass = bypass_state().lock().expect("bypass");
+        if bypass.is_none() {
+            let id = api.create_session();
+            if id != 0 {
+                *bypass = Some((id, String::new()));
+            }
+        }
+        if let Some((id, schema)) = bypass.as_mut() {
+            if !main_schema.is_empty() && main_schema != *schema {
+                api.switch_schema(*id, &main_schema);
+                *schema = main_schema;
+            }
+            if api.set_input(*id, &input) {
+                rows = api
+                    .all_menu_candidates(*id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(text, comment)| vec![text, comment])
+                    .collect();
+            }
+            api.clear_composition(*id);
+        }
     }
-    let rows: Vec<Vec<String>> = texts
-        .into_iter()
-        .map(|text| vec![text, String::new()])
-        .collect();
+    if max_count > 0 {
+        rows.truncate(max_count as usize);
+    }
     candidate_rows(&mut env, &rows)
 }
 
@@ -771,13 +782,8 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetCompos
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let text = api()
-        .lock()
-        .expect("api")
-        .composition_script_text(id)
+    let text = current_session_id()
+        .and_then(|id| api().lock().expect("api").composition_script_text(id))
         .unwrap_or_default();
     to_java_string(&mut env, &text)
 }
@@ -822,9 +828,9 @@ fn new_rime_composition<'local>(env: &mut JNIEnv<'local>) -> JObject<'local> {
             JValue::Object(&preedit),
             JValue::Object(&committed),
             JValue::Object(&candidates),
-            JValue::Bool(if snapshot.ascii { JNI_TRUE } else { JNI_FALSE }),
             JValue::Bool(if snapshot.has_next { JNI_TRUE } else { JNI_FALSE }),
             JValue::Bool(if snapshot.has_prev { JNI_TRUE } else { JNI_FALSE }),
+            JValue::Bool(if snapshot.ascii { JNI_TRUE } else { JNI_FALSE }),
             JValue::Int(snapshot.caret_pos),
             JValue::Int(snapshot.preedit_cursor_pos),
         ],
@@ -1125,11 +1131,11 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeLookupTex
     text: JString<'_>,
 ) -> jstring {
     let Ok(text) = env.get_string(&text) else {
-        return std::ptr::null_mut();
+        return to_java_string(&mut env, "");
     };
     let text: String = text.into();
     let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
+        return to_java_string(&mut env, "");
     };
     match api().lock().expect("api").lookup_text(id, &text) {
         Some(result) => to_java_string(&mut env, &result),
@@ -1399,7 +1405,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetSchema
     let schema_id: String = schema_id.into();
     let key: String = key.into();
     let Some(config) = schema_config_for_jni(&schema_id) else {
-        return std::ptr::null_mut();
+        return strings_array(&mut env, &[]);
     };
     let values: Vec<String> = config
         .get_list(&key)
@@ -1542,10 +1548,14 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeDestroy(
     _class: JClass<'_>,
 ) {
     t9_dict().lock().expect("t9 dict").compact();
+    let mut api = api().lock().expect("api");
     if let Some(id) = session().lock().expect("session").take() {
-        let _ = api().lock().expect("api").destroy_session(id);
+        let _ = api.destroy_session(id);
     }
-    api().lock().expect("api").finalize_service();
+    if let Some((id, _)) = bypass_state().lock().expect("bypass").take() {
+        let _ = api.destroy_session(id);
+    }
+    api.finalize_service();
 }
 
 #[unsafe(no_mangle)]
@@ -1554,38 +1564,38 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9SelectC
     _class: JClass<'_>,
     pinyin: JString<'_>,
     text: JString<'_>,
-    _text_length: jint,
+    text_length: jint,
 ) -> jboolean {
+    if !plugin_t9::processor::processor_active() {
+        return JNI_FALSE;
+    }
     let Ok(pinyin) = env.get_string(&pinyin) else {
         return JNI_FALSE;
     };
     let pinyin: String = pinyin.into();
-    if text.is_null() {
-        return JNI_FALSE;
-    }
-    let Ok(text) = env.get_string(&text) else {
-        return JNI_FALSE;
+    let text = if text.is_null() {
+        String::new()
+    } else {
+        match env.get_string(&text) {
+            Ok(text) => text.into(),
+            Err(_) => return JNI_FALSE,
+        }
     };
-    let text: String = text.into();
-    if let Some(id) = current_session_id() {
-        let (rime_consumed, is_t9_user) = api()
+    let (rime_consumed, is_t9_user) = current_session_id().map_or((-1, false), |id| {
+        api()
             .lock()
             .expect("api")
             .t9_query_rime_candidate(id, &pinyin, &text)
-            .map_or((-1, false), |info| (info.consumed_digits, info.is_t9_user));
-        let remaining = plugin_t9::processor::right_commit_with_user(
-            &pinyin,
-            text.chars().count(),
-            rime_consumed,
-            is_t9_user,
-        )
-        .and_then(|(_, remaining)| remaining);
-        let _ = api().lock().expect("api").commit_text(id, &text);
-        if let Some(remaining) = remaining {
-            let _ = api().lock().expect("api").set_input(id, &remaining);
-        }
-    }
-    JNI_TRUE
+            .map_or((-1, false), |info| (info.consumed_digits, info.is_t9_user))
+    });
+    let fully = plugin_t9::processor::right_commit_with_user(
+        &pinyin,
+        text_length.max(0) as usize,
+        rime_consumed,
+        is_t9_user,
+    )
+    .is_none_or(|(fully, _)| fully);
+    if fully { JNI_TRUE } else { JNI_FALSE }
 }
 
 #[unsafe(no_mangle)]
@@ -1595,11 +1605,21 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9Memoriz
     text: JString<'_>,
     pinyin: JString<'_>,
 ) -> jboolean {
-    let (Ok(text), Ok(pinyin)) = (env.get_string(&text), env.get_string(&pinyin)) else {
+    if !plugin_t9::processor::processor_active() {
+        return JNI_FALSE;
+    }
+    let Ok(text) = env.get_string(&text) else {
         return JNI_FALSE;
     };
+    let pinyin = if pinyin.is_null() {
+        String::new()
+    } else {
+        match env.get_string(&pinyin) {
+            Ok(pinyin) => pinyin.into(),
+            Err(_) => return JNI_FALSE,
+        }
+    };
     let text: String = text.into();
-    let pinyin: String = pinyin.into();
     let handled = current_session_id()
         .is_some_and(|id| api().lock().expect("api").t9_memorize(id, &text, &pinyin));
     if !handled {
@@ -1620,19 +1640,24 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9Forget(
     text: JString<'_>,
     pinyin: JString<'_>,
 ) -> jboolean {
-    let (Ok(text), Ok(pinyin)) = (env.get_string(&text), env.get_string(&pinyin)) else {
+    if !plugin_t9::processor::processor_active() {
+        return JNI_FALSE;
+    }
+    let Ok(text) = env.get_string(&text) else {
         return JNI_FALSE;
     };
+    let pinyin = if pinyin.is_null() {
+        String::new()
+    } else {
+        match env.get_string(&pinyin) {
+            Ok(pinyin) => pinyin.into(),
+            Err(_) => return JNI_FALSE,
+        }
+    };
     let text: String = text.into();
-    let pinyin: String = pinyin.into();
-    let handled = current_session_id()
+    let ok = current_session_id()
         .is_some_and(|id| api().lock().expect("api").t9_forget(id, &text, &pinyin));
-    if !handled {
-        let digits = t9_digits(&pinyin);
-        let _ = t9_dict().lock().expect("t9 dict").forget(&digits, &text);
-        save_t9_dict();
-    }
-    JNI_TRUE
+    if ok { JNI_TRUE } else { JNI_FALSE }
 }
 
 #[unsafe(no_mangle)]
@@ -1642,20 +1667,15 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9SelectP
     pinyin: JString<'_>,
     digit_length: jint,
 ) -> jboolean {
+    if !plugin_t9::processor::processor_active() {
+        return JNI_FALSE;
+    }
     let Ok(pinyin) = env.get_string(&pinyin) else {
         return JNI_FALSE;
     };
     let pinyin: String = pinyin.into();
-    let Some(id) = current_session_id() else {
-        return JNI_FALSE;
-    };
-    let input = plugin_t9::processor::select_pinyin_direct(&pinyin, digit_length)
-        .unwrap_or_else(|| pinyin.clone());
-    if api().lock().expect("api").set_input(id, &input) {
-        JNI_TRUE
-    } else {
-        JNI_FALSE
-    }
+    let _ = plugin_t9::processor::select_pinyin_direct(&pinyin, digit_length);
+    JNI_TRUE
 }
 
 #[unsafe(no_mangle)]
@@ -1673,6 +1693,9 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9ClearCo
     _class: JClass<'_>,
     mode: jint,
 ) {
+    if !plugin_t9::processor::processor_active() {
+        return;
+    }
     if mode != 0 {
         plugin_t9::processor::reset_shared_state();
     }
@@ -1686,7 +1709,9 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9FlushRi
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) {
-    // T9Processor 在按键内直接同步输入，无异步待发送动作。
+    if let Some(id) = current_session_id() {
+        api().lock().expect("api").t9_flush_rime_input(id);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1702,20 +1727,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9GetRema
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let input = api()
-        .lock()
-        .expect("api")
-        .get_context(id)
-        .map_or_else(String::new, |context| context.composition);
-    let shared = plugin_t9::processor::remaining_digits();
-    let digits: String = if shared.is_empty() {
-        input.chars().filter(char::is_ascii_digit).collect()
-    } else {
-        shared
-    };
+    let digits = plugin_t9::processor::remaining_digits();
     to_java_string(&mut env, &digits)
 }
 
@@ -1727,16 +1739,11 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9GetFirs
     max_results: jint,
 ) -> jstring {
     let Ok(digits) = env.get_string(&digits) else {
-        return std::ptr::null_mut();
+        return to_java_string(&mut env, "");
     };
     let digits: String = digits.into();
     let limit = max_results.max(0) as usize;
-    let options = plugin_t9::pinyin_map::first_syllable_options(&digits, limit);
-    let text = options
-        .iter()
-        .map(|option| format!("{}|{}", option.pinyin, option.digit_length))
-        .collect::<Vec<_>>()
-        .join(",");
+    let text = plugin_t9::processor::first_syllable_options(&digits, limit).join(",");
     to_java_string(&mut env, &text)
 }
 

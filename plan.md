@@ -2,7 +2,7 @@
 
 > 基线日期：2026-12-16  
 > Rust 基线：`dc95c6c`  
-> 参考实现：`Xime/app/src/main/jni` 下的 `librime`（`11418168`）、`librime-lua`（`ec52e48`）、`librime-octagram`（`dfcc151`）和 `librime-t9`。
+> 参考实现：`Xime/app/src/main/jni` 下的 `librime`（`829c13a5`）、`librime-lua`（`ec52e48`）、`librime-octagram`（`dfcc151`）和 `librime-t9`。
 
 ## 1. 目标
 
@@ -54,16 +54,16 @@
 - [x] W0.1 在可控的 Linux/WSL 环境构建参考 `librime` 及 Lua、Octagram、T9 插件，提供固定版本 oracle；不依赖 Android 真机。（实际落点：macOS host 构建，`tools/oracle/`，jni/librime 829c13a5 1.18.0 + 全插件 + Boost 1.89，见 DECISIONS D-007）
 - [x] W0.2 定义可机读 trace：输入序列、方案、选项、初始用户数据、每一步 preedit、composition、segments/tags/status/cursor/highlight、候选全字段、提交事件、通知、写入文件差异。（JSONL trace.jsonl；字段覆盖 input/preedit/segments{count,items}/menu{count,candidates}/options/notifications/commit_history/status；`rime_snapshot` 在 oracle 退出后逐用例采集 `*.userdb` 写文件快照并接入 `files` 字段比较）
 - [x] W0.3 实现差分执行器，输入同一份 schema/词典/按键序列分别驱动两端；浮点权重先按约定容差比较，顺序和类型必须精确。（`tools/oracle-diff/` + `tools/oracle/run-diff.sh`；严格 `--ledger`，退出码 0/1/2）
-- [x] W0.4 建立分层 fixture：合成最小 schema、五笔方案、万象基础/常用/高级特性、每个 gear 单独覆盖、带/不带 `.gram`、T9 全部状态序列。（`tools/oracle-fixtures/`：`synthetic` 93 例覆盖合成 Script/Table/Affix/Predict/Correction/Lua 最小用例、grammar 有/缺失 `.gram`、T9 最小状态序列，以及 `baidu`/`baidusileba` 句候选、选择与用户词学习链、W1.8 的空闲 Backspace/CapsLock/方案切换/`ascii_composer/bindings` 链路、increment 5 的 charset/single_char/reverse_lookup_filter/contextual/table-charset；`wubi` 10 例、`t9_real` 26 例、`wanxiang` 13 例 base/common/advanced；因日期类输出随天漂移不入 golden）
+- [x] W0.4 建立分层 fixture：合成最小 schema、五笔方案、万象基础/常用/高级特性、每个 gear 单独覆盖、带/不带 `.gram`、T9 全部状态序列。（`tools/oracle-fixtures/`：`synthetic` 382 例覆盖合成 Script/Table/Affix/Predict/Correction/Lua 最小用例、grammar 有/缺失 `.gram`、T9 最小状态序列，以及 `baidu`/`baidusileba` 句候选、选择与用户词学习链、W1.8 的空闲 Backspace/CapsLock/方案切换/`ascii_composer/bindings` 链路、increment 5 的 charset/single_char/reverse_lookup_filter/contextual/table-charset；`wubi` 10 例、`t9_real` 26 例、`wanxiang` 13 例 base/common/advanced；因日期类输出随天漂移不入 golden）
 
 > **当前差分状态**（全部用同版本 C++ oracle 实跑，0 条未解释差异；已知差异逐条入账，不等于已修复）：
 > - seed 7 cases：2 条已知（W2.4 wubi table/uniquified 类型）+ 0 未登记。
-> - synthetic 382 cases：23 条已知（W3.7 Lua 23）；0 条未登记、0 条过期登记。W2.4/W2.6 表编码器轮次新增 6 例 `enc-*` 与 `table-paged-multi`（D-123）；W2.5 轮次新增 `fluid-sentence-confirm-then-return-commits-sentence`（D-124）；W2.1/W2.2 学习队列轮次新增 `learn-queue-*` 5 例（D-125）；W2.5 数字分隔符 Forward 轮次新增 `minimal_digit_separator_fwd` 方案与 `digit-separator-fwd-*` 5 例、user_table 编码轮次新增 `minimal_speller_auto_split` 方案（auto_split 词典）与 `speller-auto-user-table-repeat-*` 4 例（D-126）。W2.7-S/W2.8 轮次扩至 220 例，W2.6 contextual 轮次新增 3 例与配套 zh.gram（D-121）；W2.5 Navigator 轮次新增 `minimal_nav_before`/`minimal_nav_after` 与 6 例（D-122）；W4.4 correction 5 条、T9 `t9-nav-left` 8 条均 2026-12-19 消解（D-119/D-120）；具体见 `tools/oracle-fixtures/ledgers/synthetic.json`。
+> - synthetic 382 cases：0 条已知；0 条未登记、0 条过期登记（旧 W3.7 Lua 23 已消解）。W2.4/W2.6 表编码器轮次新增 6 例 `enc-*` 与 `table-paged-multi`（D-123）；W2.5 轮次新增 `fluid-sentence-confirm-then-return-commits-sentence`（D-124）；W2.1/W2.2 学习队列轮次新增 `learn-queue-*` 5 例（D-125）；W2.5 数字分隔符 Forward 轮次新增 `minimal_digit_separator_fwd` 方案与 `digit-separator-fwd-*` 5 例、user_table 编码轮次新增 `minimal_speller_auto_split` 方案（auto_split 词典）与 `speller-auto-user-table-repeat-*` 4 例（D-126）。W2.7-S/W2.8 轮次扩至 220 例，W2.6 contextual 轮次新增 3 例与配套 zh.gram（D-121）；W2.5 Navigator 轮次新增 `minimal_nav_before`/`minimal_nav_after` 与 6 例（D-122）；W4.4 correction 5 条、T9 `t9-nav-left` 8 条均 2026-12-19 消解（D-119/D-120）；具体见 `tools/oracle-fixtures/ledgers/synthetic.json`。
 > - 已消解的历史项保留在账本之外：options/`_auto_commit`、通知触发集合、script_translator 引擎注册、句候选 quality/preedit 主路径、final_commit 读即清等。
 > - 本轮新增登记集中在真实 Script/Table 补全与 preedit、Predict 链、Lua 协程/状态同步、纠错通道、grammar BeamSearch、T9 状态机与万象 Lua 高级特性；每项见 `tools/oracle-fixtures/ledgers/*.json` 的 work_item/reason。当前账本计数反映含其他未提交改动的工作区，修复后过期条目会使差分失败，需同步删除。
 - [x] W0.5 CI 分层：每个 PR 跑快速差分；定时任务跑完整真实词典；保留大模型/真实用户数据为按需套件，避免测试依赖机器私有状态。（`ci.yml` 新增 `diff-quick`：生成合成夹具，用跟踪的 C++ oracle golden trace 跑 Rust 部署与比较，不编译参考实现；`diff-real-scheduled`：每日/手动下载公开 rime-wubi 2.2.2 跑真实词典 golden；`tools/oracle-fixtures/check_optional.sh` 仅在显式提供 `WUBI_DIR`/`T9_DATA_DIR`/`WANXIANG_DIR` 时跑对应套件，否则明确 skip）
 - [x] W0.6 修复现有测试可移植性：Windows 上 `api_session_test` 的 Unix symlink 测试不能编译；补齐可跨平台运行的集成测试入口。（`crates/api/tests/common/mod.rs` 统一 `link_dir`：Unix symlink、非 Unix 递归复制，三处测试迁入；顺带修复 affix phony 后缀误用上下文候选导致 `nie【结束】` 的 preedit 问题，`affix_segmentor_shows_tips_and_closing_tips` 通过）
-- [x] W0.7 建立“已知差异账本”，每条包含复现输入、Rust/C++ 输出、关联工作项；P0 完成标准是对应套件无未解释差异。（`tools/oracle/known-diffs.json` seed 2 条；各分层套件 `tools/oracle-fixtures/ledgers/*.json` 共 1600 条（含 seed）；`update_ledger.py` 生成，严格匹配输入/输出/用例/step/字段，未登记或过期均失败；全部套件本地实跑 0 未解释差异）
+- [x] W0.7 建立“已知差异账本”，每条包含复现输入、Rust/C++ 输出、关联工作项；P0 完成标准是对应套件无未解释差异。（`tools/oracle/known-diffs.json` seed 2 条；各分层套件 `tools/oracle-fixtures/ledgers/*.json` 当前共 1289 条（seed 2 + wubi 87 + wanxiang 543 + t9_real 642 + t9_real_live 15；synthetic 0）；`update_ledger.py` 生成，严格匹配输入/输出/用例/step/字段，未登记或过期均失败；全部套件本地实跑 0 未解释差异）
 
 **验收：** 一条命令得到逐步骤差异报告；至少覆盖 `baidu/baidusileba` 等句候选、部分确认、用户词学习和每个插件的最小用例。
 
@@ -85,7 +85,7 @@
   - [x] 2026-12-18：补齐 property/delete 通知链路——C API `set_property`/`get_property` 原先是全局空壳（不进 Context、不发通知），改为写会话 `Context` 并发 property 通知；API 层 `delete_candidate` 原先绕过 `Context::DeleteCandidate`（不发 delete 通知），改为删除成功后发 delete 通知；Lua 侧补 `__xime_fire_property`/`__xime_fire_delete` 与 `runtime.fire_property`/`fire_delete`，宿主在选项/属性/删除/上下文更新时同步 Lua（C++ `Context` 七类 notifier 全覆盖，abort 按 librime 口径不暴露给 Lua）；通知前用 `__xime_update_context` 同步 Lua ctx，避免 Lua 看到上一轮输入。新增 `api/tests/notification_lifecycle_test.rs` 3 条 + `plugin-lua` 2 条；合成差分 54 cases 0 差异
   - [x] 2026-12-18：按段真实类型上屏（`commit_type` 取候选真实类型）与学习触发、预测/历史同源事件已具备（预测与历史均在 commit 路径触发，Lua commit 历史由 `sync_commit_history` 同步）
   - [x] 2026-12-18：Session 侧影子管线与 Engine 通知的统一随 W1.7 increment 1–6 迁移完成（translators/filters 入引擎组件链，提交历史/选项以 Context 为唯一来源，挂起提交统一结算）
-- [x] W1.7 将 Session 收缩为宿主协议适配层：只负责 IPC/TSF/UI 状态、预算时间与宿主动作，不再手动重排候选、模拟分段或维护影子提交。
+- [ ] W1.7 将 Session 收缩为宿主协议适配层：只负责 IPC/TSF/UI 状态、预算时间与宿主动作，不再手动重排候选、模拟分段或维护影子提交。（2026-12-29 复查：`shadow_path` 及 Session 平行翻译器/过滤器/预测器仍保留，尚未收口）
   - [x] 2026-12-17：候选选择已改走 Engine 原生选择/提交链路（部分候选仍由 Session 续接余下输入重组）；保留学习/Lua/预测/提交历史语义
   - [x] 2026-12-18：反查翻译器迁入引擎组件链（`reverse_lookup_translator` 作为 Translator 逐段翻译，按 tag 门控产出候选，Session 不再手工插入）
   - [x] 2026-12-18（increment 1）：schema_list/switch/lua_translator@*/correction/t9_date 五类迁入引擎组件链——部署期 `register_translator` 注册适配壳（新 `session/translators.rs`），correction 本体由 Session 持 `Arc<Mutex<..>>` 经适配壳借用（宿主侧供 taps/通道参数）；`set_input` 删除手工拼装块，改为搬运引擎链接并分类（`genuine_type` 剥 `'t9` 后缀，phrase/completion 入脚本合并组，其余按链序入 collected；末段段菜单优先、整串兜底菜单回退）；合成差分 74 cases 0 未解释（账本 142 条 / 0 过期），全量 1019 passed（D-012）
@@ -135,7 +135,7 @@
   - [x] 2026-12-18：增量 grammar 路径——新增 `Poet::make_sentence_incremental_with_context_and_grammar`（带 preceding）；grammar 为 `Some` 时按当前 grammar 对象/preceding/句尾长度重新求值全长 BeamSearch（不沿用 DP 缓存，避免 grammar 或句尾状态陈旧），`make_sentence_incremental_with_grammar` 委派该入口；无 grammar 保留原 DP 增量缓存；新增 `poet_test::incremental_grammar_matches_full_and_tracks_preceding_and_grammar_object`（前缀→扩展、换 grammar 对象/前文文本均与全长结果一致）；全量 102 cases 0 未解释 / 85 条已登记 / 0 过期，golden 不变
   - [x] 2026-12-18：增量 BeamSearch lattice 复用——`Poet` 新增 `beam_incremental_{graph,total,states,preceding,grammar}` 缓存（`BeamStates = BTreeMap<usize,BTreeMap<last_word,BeamLine>>`）；抽出 `beam_top`/`expand_beam_edge`/`extract_best_beam_line` 共用；缓存有效条件为 `total > old_total`、旧图仍为新图子集（旧桶全部保留且条目相同）、preceding 与 grammar 对象身份一致且有边指向旧终点；复用时先清空旧终点并仅以 `is_rear=false` 重算所有 `→old_total` 入边，再展开 `end >= old_total+1` 新桶（`is_rear = end==total`、排除整句单词边），最后取最优；任何条件失效回退全量重建缓存；新增 `poet_test::incremental_grammar_lattice_reuse_matches_full_across_growth`（多组随机图逐长度增长与 fresh Poet 全长结果一致）；全量 1043 passed / 0 failed / 17 ignored，fmt/clippy 通过；合成差分 104 cases / 0 未解释 / 85 条已登记 / 0 过期，golden 不变
   - [x] 2026-12-18：增量入口支持 `CompareStyle`——`Poet` 增 `beam_incremental_compare` 缓存键（变化时重建），新增公开 `make_sentence_incremental_with_context_and_compare(graph,total,preceding,grammar,compare)`；grammar 为 Some 时将 compare 透传到 BeamSearch 的 top7/替换/终态/缓存复用各环节（`Weight` 与 `LeftAssociate` 均可用，Table 码表增量可走 LeftAssociate）；grammar 为 None 且非 `Weight` 时回退全长 DP（Weight 仍走原 DP 增量缓存）；`poet_test::incremental_grammar_lattice_reuse_matches_full_across_growth` 扩展为两种 CompareStyle 均与 fresh Poet 全长结果一致；全量 1043 passed / 0 failed / 17 ignored，fmt/clippy 通过；合成差分 104 cases / 0 未解释 / 85 条已登记 / 0 过期，golden 不变
-- [x] W2.4 完整 `TableTranslator` 与码表语义：系统/用户词按码长与权重交错、`table/user_table`、unity/encoder 标记、注释与 preedit、惰性扩容、独立配置。
+- [x] W2.4 完整 `TableTranslator` 与码表语义：系统/用户词按码长与权重交错、`table/user_table`、unity/encoder 标记、注释与 preedit、惰性扩容、独立配置。（2026-12-29：修复 `DictEntryIterator` chunk 消费顺序（首个 chunk 只先消费头一条，其余按堆序弹出），wubi 87 条差异清零、seed 2 条清零；`ledgers/wubi.json` 与 `known-diffs.json` 均为空）
   - [x] 2026-12-21：关账盘点——独立配置（`enable_sentence`/`sentence_over_completion`/`enable_charset_filter`/`max_phrase_length`/`enable_user_dict`/`enable_encoder` 等）逐项读取消费（`crates/dict/src/translator.rs`）；惰性扩容对齐 C++ `LazyTableTranslation`（`fetch`/`fetch_user` 按需取数、`exhausted` 语义、精确先行再补全）；unity/encoder 与 user_table 见 D-123/D-126；交错/注释/preedit 由 382 例合成差分全字段覆盖。**382 cases / 0 差异 / 23 条已登记 / 0 过期**。
   - [x] 2026-12-17：回退造句按 C++ `TableTranslator::Query` 收敛（`enable_sentence` 仅在主翻译器无候选时生成句候选并带前缀词条，`sentence_over_completion` 才插队）；`Session` 仅统计码表候选，脚本回退路径不受影响；新增回归测试，合成账本 W2.4 37 条清零
   - [x] 2026-12-19：Switcher `menu/alternative_select_keys`——`SwitcherSettings` 读 `alternative_select_keys`；`switcher_selector_key` 非空且非 ctrl 时只按该串字符位置选择（数字不生效），空时保留 1..9/0 与 KP 数字；新增 `w2_7_switcher_test::switcher_alternative_select_keys_replace_digits`（asdf 配置下 F4→数字2不选仍 .default，f=下标3选中 third）；全量 **1066 passed / 0 failed / 17 ignored**。
@@ -274,7 +274,7 @@
   - [x] 2026-12-22（D-137）：**Reverse/OpenCC/Regex/UserDb/TableDb/DbAccessor 对齐 C++ `types.cc`/`types_ext.cc`/`opencc.cc`**。① 反查：新增 native 路径解析（`__xime_user_dir`/`__xime_shared_dir`，未配置回退 `data_dirs()`）：`ReverseLookup(name)` 先查 runtime 注册表再按 `artifact_path` 的 user/shared `{name}.reverse.bin` 加载，失败 nil（`reverses` 值改 `Arc<ReverseDb>`）；`ReverseDb(file)` 按 user/shared 原路径解析、文件缺失/损坏仍返回对象且 `lookup` 空串；`lookup_stems` 走 `\x1fstem`；句柄注册表替代旧单函数。② OpenCC：按 `user_data_dir/opencc/filename` → `shared_data_dir/opencc/filename` 加载（移除内置配置回退与猜名），失败 eprintln 后 nil；全局正名 `Opencc` 并保留 `OpenCC` 别名；`convert_text/convert` 未变化返回原串、`convert_word` 返回 Lua 数组或 nil、新增 `random_convert_text`（`Opencc::random_convert_text`，未变化原串）；C++ 空/损坏错误均不静默。③ Regex：非法 pattern 抛出带原因的 Lua error；`find/match` 取搜索首匹配，`is_match` 改整串匹配（对齐 `rime_api.regex_match`）。④ UserDb/TableDb/DbAccessor：新增 `LevelDbUserDb::open_read_only`（`create_if_missing=false`）与元数据仅缺失时创建；新增 `PlainUserDb`（C++ `plain_userdb` TSV：`# Rime user dictionary`、`#@` 元数据、`code\tphrase\tvalue`、加载补 code 尾空格、无效行跳过、元数据持久化），通用 `TextDb` 保持不变；native 支持 user 优先/shared 回退路径解析、`.userdb`/`.userdb.txt`、构造不打开、`open/open_read_only/close` 状态（LevelDb 失败保持 `read_only=true`、TextDb 失败为 false）、`_loaded/read_only/disabled/name/file_name` 属性、`disable/enable` 仅标志、未加载/只读写入拒绝；`query` 返回快照游标对象，`reset/jump/iter` 对齐 LevelDb（恒 true）与 TextDb（`lower_bound != end`）差异，`iter()` 返回 `(next_func, accessor)`，`\x01` 元数据查询去首字节；`UserDb` 缺 name/class 或未知 class 报错/返回 nil。⑤ 测试：plugin-lua 新增 5 条（反查路径/stems、OpenCC 路径与转换、Regex boost/错误、LevelDb 生命周期与只读、TableDb 格式与 accessor/共享回退）；api 更新 4 条旧影子脚本（`UserDb(name,class)` + `open/close`、OpenCC 用部署夹具链）。golden **382 cases / 0 差异 / 13 登记 / 0 过期**；全量 **1237 passed / 0 failed**；fmt/clippy 通过。边界：对象为影子表+原生状态；LevelDB 只读在封装层拦写（`rusty-leveldb` 4.0 无只读选项）；`DbAccessor` 为 query 时快照；`Regex` 是本仓扩展非上游 C++ 绑定；deployed staging 目录由 `storage::artifact_path` 近似。未提交 git。
 - [x] W3.7 重做调用协议：translator/filter 真惰性协程、filter 三参数 CandidateList、真实 Segment/tags/status、候选全字段保留、错误记录不吞错、Drop/fini/GC 生命周期。
 - [x] W3.8 接通通知器：option/property/update/select/commit/delete 与真实 Engine 状态双向同步；修正 `super` 位、上下文选项读取、候选菜单和选中项。
-- [x] W3.9 建立万象兼容清单：每个 `wanxiang.*` 脚本显示真实初始化错误；覆盖 key_binder 自定义键、super_sequence 排序、auto_phrase 自动造词、user_predict 学习与预测、super_lookup 辅助码、charset_filter 配置读取、super_tips/prompt、日期时区等。
+- [ ] W3.9 建立万象兼容清单：每个 `wanxiang.*` 脚本显示真实初始化错误；覆盖 key_binder 自定义键、super_sequence 排序、auto_phrase 自动造词、user_predict 学习与预测、super_lookup 辅助码、charset_filter 配置读取、super_tips/prompt、日期时区等。（2026-12-29 复查：`ledgers/wanxiang.json` 仍有 543 条已登记差异）
   - [x] 2026-12-22（D-140）：兼容清单与真实万象脚本回归落地（`tools/wanxiang-compat.md` + `tools/wanxiang_acceptance.sh`）。① `algo` 切 `fancy-regex` 支持 lookaround/反向引用，修复万象复杂 `erase`/recognizer 正则被拒；② 修正影子 Context：`Segment.prompt` 可写回真实 Context、`refresh_non_confirmed_composition`/`clear_non_confirmed_composition` 语义、空输入不再伪造组合段、`commit_history` 记录类型与 `iter()`（对齐反向迭代协议）、`engine:process_key` 合成键写回；③ 新增 `Composition:add_segment` 回写（空段预测 panel），Session 在写回导致组合变化时重组并同步段菜单，组件 init 期间 property/option 写入经 op 队列落到真实 Context；④ 补全 `Component.Processor/Segmentor/Filter/Translator/ScriptTranslator/TableTranslator` 与 `Switcher`/`commit_history` sample 接口面；⑤ 通知器回调错误不再被 pcall 静默吞掉，统一记录 `Context::Notifier error(2)`；⑥ 新增真实脚本测试：全模块 require/init 零隐藏错误、坏 init/缺失模块错误可见、auto_phrase 写用户词库、key_binder 自定义 match/send_sequence、super_sequence 手动排序持久化、super_lookup 辅助码过滤、charset_filter 配置读取、super_tips prompt、日期本地时区、user_predict 学习/预测 panel（v18.4+ 包）；非环境回归覆盖 Component 桥、property/panel/commit_history 与回调错误日志。验证：`tools/wanxiang_acceptance.sh` 通过、synthetic golden **382/0/0/0**、全 workspace 测试通过、fmt/clippy 通过。未提交 git。
 
 **验收：** 上游 `librime-lua/sample/lua` 能按参考运行；万象加载日志无被吞掉的初始化/回调错误；高级脚本的候选/通知/写入与 C++ 参考一致；关闭 pcall 掩码后差分套件仍通过。
@@ -365,7 +365,7 @@
   - [x] 2026-12-28（D-153）：新增 `apostrophe_strategy.rs`、`letter_buffer_strategy.rs`，补齐 `DigitSegmentStrategy::handle`；`T9RightCommitHandler` 重写为参考协调器（路线分类、消费计算、`RemoveConsumedSelections`、`RestorePrevState`、策略分发、undo 同步/全提交清空、`is_t9_user_word` 整段消费），`RightCommitContext` 携带 `undo_model`；`T9Processor` JNI 传入 `is_t9_user`；75 项右选处理器测试与 49 项撤销模型测试全过。
 - [x] W7.5 UndoModel：`delete_min_pos`、全拼/简拼阶段、TailConsume、删除位置比较、联动撤销防连击、删除操作栈同步；替换生产路径 `expect`。
   - [x] 2026-12-28（D-154）：`undo_model.rs` 按参考完整重写：`delete_min_pos`/`delete_mode`/`last_backspace_undid_commit`、`AbbrevBackspace`、`TryUndoLinkedCommit` 防连击、`LastUnassignedDigitFullPos`/`LastSeparatorFullPos`/`FullPos`、`DeleteLastActiveElement`、`UndoOp` 释放回收/merge_first/LC 栈移除/TailConsume 顺序恢复、`ResetDeletePhase`、`ToBuffer` 越界分隔符钳制与空段跳过；移除生产 `expect`。
-- [x] W7.6 T9Filter：默认值与 script translator 判定、全数字前置条件、真实 Phrase 单音节单汉字/非 completion 校验、惰性 100 项窗口、`'t9` 包装/genuine/码缓存。
+- [x] W7.6 T9Filter：默认值与 script translator 判定、全数字前置条件、真实 Phrase 单音节单汉字/非 completion 校验、惰性 100 项窗口、`'t9` 包装/genuine/码缓存。（2026-12-29：真实 T9 26 场景 + 实时 C++ 差分均 0 差异，`t9_real.json` 与 `t9_real_live.json` 已清空；`MergedTranslation` 耗尽子流的 uniquifier 合并补丁先取走再移除子流，修复首页末槽 `uniquified` 丢失）
   - [x] 2026-12-28（D-155）：新增 `is_promotable_single`（真实候选为 `PhraseCandidate`、`code` 单音节、文本单个汉字且 Unicode≥0x3400、非 completion、start=0），提权窗口与显式配置路径共用；`T9PreeditCandidate` 保持 `'t9` 类型后缀与 genuine 解包；`convert_candidate` 缓存 Phrase 真实码，API 候选查询在 `code()` 缺失时回退缓存；`T9EngineFilter` 全数字门控与默认每页上限保持。
   - [x] 本轮：默认 `promote_after=5`（有 script_translator）+ 数字门控 + 窗口首项/头部末项重叠提权，重复单字由 uniquifier 合并成 `uniquified`（消解合成账本 W7.3 51 条 cand4 差异）；共用 `promote_single_chars_window` 供影子管线与引擎 filter；新增 API 回归 `t9_default_promotion_marks_duplicate_single_as_uniquified`。剩余 W7.3 5 条为 nav-left/delete 状态机差异。
 - [x] W7.7 面板状态：unassigned 非空清零、selection digits/separator 多级回退、候选选中与 JNI 视图一致。
@@ -375,11 +375,11 @@
 
 - [x] W7.8 DateTranslator：完整 keyword/全拼数字码/简拼/声调分隔/中文触发/农历别名；真实 Translator 合并排序；去掉错误 `jt` 或改为参考规则。
   - [x] 2026-12-28（D-150）：中文触发词表对齐参考字段（preedit `j t`、digit_code `5468426`、short_code `518`、short_code_delim `5'8` 等）；本地 `pinyin_to_digit_code` 去除空格与 `'` 后按字母映射；API `T9DateTranslation` 携带 `idx` 并按参考 `Compare` 规则决定候选插入位置；`t9_date_translator_test` 4 项与 API `t9_date_translator_idx_controls_insert_position` 通过。
-- [x] W7.9 用户词闭环：候选捕获编码→Memory 优先 RIME userdb、不可解析才落 T9 数字库；Forget 回滚；数字库 lookup 真正参与召回/调频；正确事务、声调/规则编码/Prism 兜底。
+- [x] W7.9 用户词闭环：候选捕获编码→Memory 优先 RIME userdb、不可解析才落 T9 数字库；Forget 回滚；数字库 lookup 真正参与召回/调频；正确事务、声调/规则编码/Prism 兜底。（2026-12-29：真实 T9 与实时差分 0 差异，`t9_real.json`/`t9_real_live.json` 已清空）
   - [x] 2026-12-28（D-156）：API 新增 `Session::t9_memorize`/`t9_forget` 与门面封装：右选查询缓存 (text, code) 捕获栈；记忆优先按 Syllabifier+Prism 解析音节到词典原生音节码（带声调/规则派生兜底）写 RIME userdb 并持久化，不可解析返回 false 由 JNI 回退数字词库；Forget 先校验捕获 (text、音节数) 用捕获码回滚，再回退解析；JNI `nativeT9SelectCandidate` 不再无条件写数字库、透传 `is_t9_user`，`nativeT9Memorize/Forget` 先走 userdb 再回退。参考当前版本已移除 `t9_user_translator` 数字库召回，召回统一由 RIME userdb 承担；`T9DigitUserDict::lookup` 接口保留供外部查询。
 - [x] W7.10 组件注册：`t9_processor/t9_filter/t9_date_translator` 真实注册，按参考生成并维护 schema 补丁；JNI `nativeEnsureT9SchemaPatches` 不再假成功。
   - [x] 2026-12-28（D-151）：`crates/jni/src/lib.rs` 核对 `ensure_t9_schema_patches` 与参考 `DoEnsureT9SchemaPatches` 的 schema 解析、T9 判定、托管块迁移、packs 修复与 `EnsureT9PackDictFile`/`T9PackTableBinMissing` 返回值语义；补齐 schema 文件存在但内容为空时的扩展名探查差异；抽出可测的 `ensure_t9_schema_patches_in(schema, user_dir, shared_dir)` 并新增 6 项测试（非 T9 跳过、组件注入幂等、schema_id 字段与 preedit filter 判定、畸形 packs 修复与 dict/table 判定、旧补丁迁移、导入词库块修复落盘）。
-- [x] W7.11 将 C++ T9 全部场景迁移为参考差分（不仅镜像单测），补跨轮状态机序列与用户词持久化测试。
+- [x] W7.11 将 C++ T9 全部场景迁移为参考差分（不仅镜像单测），补跨轮状态机序列与用户词持久化测试。（2026-12-29：`t9_real` 26 cases 0 差异、`t9_real_live` 26 cases 0 差异，两本账本均已清空）
   - [x] 2026-12-28（D-157）：新增跨轮状态机序列测试 `t9_cross_round_state_sequence_stays_consistent`（输入→分词→退格→左选→面板态→撤销）、T9 用户词 userdb 持久化/重启召回/回滚测试 `t9_memorize_prefers_rime_userdb_and_forgets`，既有右选 75 项与撤销 49 项场景测试、pinyin_map/right_commit_utils 金文件与 C++ 实时差分保持通过；合成 golden 382 cases 0 差异。
   - [x] 2026-12-28（D-158）：真实 `t9_real` 26 场景接入 C++ oracle 实时差分脚本 `tools/oracle-fixtures/check_t9_live_diff.sh`（需 `T9_DATA_DIR` 与本地 C++ oracle）；修复 `dict::translator::syllabify_path` 在输出末尾已有分隔符时重复追加空格的真实差异（30 条 preedit 差异清零，新增回归单测）；剩余 15 条 `uniquified` 提前合并差异登记于 `ledgers/t9_real_live.json`，实时差分 0 未登记 / 0 过期。
 
@@ -431,9 +431,25 @@
   - [x] 2026-12-28（D-160）：`sync_context` 改为惰性菜单快照（Rust 按 runtime 保存候选指针，Lua 侧按需取候选 wire），消除每键全量序列化与全量 Lua 候选对象构造；wubi86 热键 p95 134ms→2.3ms、CPU/热键 54.6ms→2.7ms。其余 W8.2 子项待继续。
   - [x] 2026-12-29（D-161）：有界日志——`common::logging` 单文件 4 MiB 上限（超出截断重写，避免长期运行日志无限增长）；`luna-core` Lua `warn` 拼接缓冲 64 KiB、内存 `warn_log` 仅保留最近 256 条。新增大小上限与警告上限测试。其余 W8.2 子项待继续。
   - [x] 2026-12-29（D-162）：消除永久缓存——`LuaRuntime` 按 `runtime_id` 跟踪并计入 `Drop` 回收全部原生句柄（正则/OpenCC/反查/用户库/访问器/Projection/词典/菜单快照），配置 arena 改为每 runtime 独立持有随析构释放；`plugin-t9` 拼音码缓存加 4096 上限；C API `input_cache` 随会话销毁/清理移除。新增 `runtime_drop_releases_native_registries`、`pinyin_code_cache_is_bounded` 测试。其余 W8.2 子项待继续。
+  - [x] 2026-12-29：OpenCC `ocd2` 读取改用 `Trie::read` 消除 `Box::leak`；schema config 文件缓存加 64 条淘汰上限并支持部署清空。剩余：dict 进程级缓存与生产路径 `expect/unwrap` 清理。
 - [ ] W8.3 长稳/压力：大量用户词、多会话、方案反复切换、损坏数据库、大 grammar、连续 T9 撤销。
 - [ ] W8.4 更新 README、schema-coverage 等文档，只将已通过差分和真实回放的项标为完成。
 - [ ] W8.5 发布候选在 Windows 实机回归基本输入、已有修复与主要方案，再按正常部署流程安装。
+
+### 2026-12-29 审查修复记录
+
+- W5.1：`schema_name` 取 `schema/name`（缺配置为 `<id>?`），schema 通知使用真实显示名；补回归测试。
+- W2.6/W2.8：裸 `simplifier` 注册进引擎 filter 链，默认 `t2s.json`，按 `{ns}/option_name` 门控，读 `{ns}/*`；OpenCC 配置按 user→shared `opencc/` 解析，缺失不再回退内置配置；移除 legacy 强制开关。
+- W2.1/W2.7：裸 `script_translator`/`table_translator` 各自独立模式；`echo_translator@ns`、多实例 `history_translator@ns` 与 `correction_translator@ns` 按处方名全部注册。
+- W3.1：Lua `rime_api.get_sync_dir` 读取部署器当前值（installation_update 后同步活跃 runtime）；`get_time_ms` 对齐 `steady_clock` 绝对单调毫秒。
+- W4.1/W6.4：preset vocabulary 与 `.gram` 按 user→shared 解析；deploy 编译与 checksum 使用同一搜索顺序；补测试。
+- W5.3：C ABI `get_context/get_status/get_candidate_preview` 校验 `data_size`、失败清零，`free_status` 清全字段，`_hide_candidate` 不填 select_keys/labels。
+- W5.4/W5.7：配置/方案使用完整 `ConfigCompiler` + custom patch + `__build_info` + ConfigNeedsUpdate + TrashDeprecatedUserCopy；`schema_update` 不再拷贝源方案到 user；`workspace_update` 按 `schema_list`/依赖编译并同步 build 产物；移除 `.xime_deployed` 私有标记。
+- W5.5/W5.8：C API schema/config 修改进入共享 ConfigData 缓存并影响后续构造；`set_schema_page_size` 写回共享 schema 配置；Session UserConfig 读写前同步外部 user.yaml 变更；JNI 修正 `get_sync_dir`/空值语义、独立 bypass session 与 comment、T9 数字库 `t9_digit.userdb`、T9 活跃状态/返回值/异步 Flush、RimeComposition 布尔参数顺序。
+- W5.6：Levers `switcher_settings_init` 不再自动 Load，`save_settings` 返回语义、`restore_user_dict` 严格校验 userdb 元数据。
+- W4.8：C API Levers `restore_user_dict` 要求 `/db_type=userdb` 与 `/db_name`，不按文件名猜测。
+- W7.3/W7.9/W7.10：T9Processor 改为异步 pending/flush 模型（JNI flush 实际消费）；数字用户词典接入单事务写入；Forget 返回真实写入结果；JNI T9 入口检查活跃 processor 并移除无效提交/回退；补丁旧行清除按 `split_terminator` 对齐 C++。
+- 仍保留：W1.7 影子管线收口、W2.4/W3.9/W7.6/W7.9/W7.11 已登记真实差异、Lua 活对象语义、W8.3/W8.4/W8.5 与生产 `expect/unwrap` 清理。
 
 ## 6. 依赖关系与建议推进顺序
 

@@ -726,6 +726,16 @@ impl LevelDbUserDb {
 
     /// 原子写批次（`WriteBatch`）：全部成功或全部失败。
     pub fn write_batch(&mut self, puts: &[(String, String)], deletes: &[String]) -> bool {
+        self.write_batch_with_meta(puts, deletes, &[])
+    }
+
+    /// 带元数据更新的原子写批次（同 C++ `BeginTransaction` … `CommitTransaction`）。
+    pub fn write_batch_with_meta(
+        &mut self,
+        puts: &[(String, String)],
+        deletes: &[String],
+        meta: &[(String, String)],
+    ) -> bool {
         let Some(db) = self.db.as_mut() else {
             return false;
         };
@@ -735,6 +745,10 @@ impl LevelDbUserDb {
         }
         for key in deletes {
             batch.delete(key.as_bytes());
+        }
+        for (key, value) in meta {
+            let meta_key = format!("\u{1}{key}");
+            batch.put(meta_key.as_bytes(), value.as_bytes());
         }
         db.write(batch, false).is_ok()
     }

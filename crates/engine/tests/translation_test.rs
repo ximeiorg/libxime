@@ -5,6 +5,7 @@ use std::sync::Arc;
 use engine::candidate::{CandidatePtr, SimpleCandidate};
 use engine::translation::{
     CacheTranslation, DistinctTranslation, FifoTranslation, PrefetchTranslation, Translation,
+    UniquifiedTranslation,
 };
 
 fn candidate(text: &str) -> CandidatePtr {
@@ -156,6 +157,19 @@ impl Translation for PreviousAware {
             .unwrap_or_default();
         if self.text <= theirs.as_str() { -1 } else { 1 }
     }
+}
+
+#[test]
+fn uniquified_translation_keeps_merge_patch_when_source_exhausts_on_last_slot() {
+    let mut menu = engine::menu::Menu::new();
+    menu.add_translation(Box::new(UniquifiedTranslation::new(fifo(&[
+        "a", "b", "c", "d", "e", "e",
+    ]))));
+    assert_eq!(menu.prepare(5), 5);
+    let page = menu.create_page(5, 0).expect("page");
+    assert_eq!(page.candidates.len(), 5);
+    assert_eq!(page.candidates[4].text(), "e");
+    assert_eq!(page.candidates[4].candidate_type(), "uniquified");
 }
 
 #[test]

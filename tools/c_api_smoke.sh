@@ -21,6 +21,10 @@ sort: original
 ...
 你	ni	10
 YAML
+cat > "$dir/default.yaml" <<'YAML'
+schema_list:
+  - schema: smoke
+YAML
 
 case "$(uname -s)" in
   Darwin) lib="$CARGO_TARGET_DIR/debug/libxime_jni.dylib" ;;

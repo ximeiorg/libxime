@@ -135,38 +135,115 @@ impl Calculation for Transliteration {
     }
 }
 
-/// Rust regex 的 `$1on` 会被解析成组名 `1on`；Boost 语义是 `$1` + `on`。
-/// 把 `$<digits>` 统一改成 `${<digits>}`，避免替换结果为空。
-fn normalize_replacement(replacement: &str) -> String {
-    let mut result = String::with_capacity(replacement.len());
-    let mut chars = replacement.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch != '$' {
-            result.push(ch);
-            continue;
-        }
-        if chars.peek() == Some(&'{') {
-            result.push('$');
-            continue;
-        }
-        let mut digits = String::new();
-        while let Some(next) = chars.peek().copied() {
-            if next.is_ascii_digit() {
-                digits.push(next);
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        if digits.is_empty() {
-            result.push('$');
-        } else {
-            result.push_str("${");
-            result.push_str(&digits);
-            result.push('}');
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaseMode {
+    Keep,
+    Lower,
+    Upper,
+}
+
+fn map_case(text: &str, mode: CaseMode) -> String {
+    match mode {
+        CaseMode::Keep => text.to_string(),
+        CaseMode::Lower => text.to_lowercase(),
+        CaseMode::Upper => text.to_uppercase(),
+    }
+}
+
+fn map_first_case(text: &str, mode: CaseMode) -> String {
+    match mode {
+        CaseMode::Keep => text.to_string(),
+        CaseMode::Lower | CaseMode::Upper => {
+            let mut chars = text.chars();
+            let Some(first) = chars.next() else {
+                return String::new();
+            };
+            let mut result = map_case(&first.to_string(), mode);
+            result.push_str(chars.as_str());
+            result
         }
     }
-    result
+}
+
+/// 复刻 Boost.Regex 格式串：`$N`/`${N}` 捕获组、`$&` 全匹配，
+/// 以及 `\L`/`\U`/`\E` 区域大小写和 `\l`/`\u` 下一字符大小写。
+fn expand_replacement(replacement: &str, caps: &fancy_regex::Captures<'_>) -> String {
+    let mut out = String::new();
+    let mut mode = CaseMode::Keep;
+    let mut next = CaseMode::Keep;
+    let mut chars = replacement.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('L') => mode = CaseMode::Lower,
+                Some('U') => mode = CaseMode::Upper,
+                Some('E') => mode = CaseMode::Keep,
+                Some('l') => next = CaseMode::Lower,
+                Some('u') => next = CaseMode::Upper,
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+            continue;
+        }
+        if ch == '$' {
+            let group = match chars.peek().copied() {
+                Some('&') => {
+                    chars.next();
+                    Some(0usize)
+                }
+                Some('{') => {
+                    chars.next();
+                    let mut digits = String::new();
+                    while let Some(c) = chars.peek().copied() {
+                        chars.next();
+                        if c == '}' {
+                            break;
+                        }
+                        digits.push(c);
+                    }
+                    digits.parse::<usize>().ok()
+                }
+                Some(c) if c.is_ascii_digit() => {
+                    let mut digits = String::new();
+                    while let Some(next) = chars.peek().copied() {
+                        if next.is_ascii_digit() {
+                            digits.push(next);
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    digits.parse::<usize>().ok()
+                }
+                _ => None,
+            };
+            if let Some(index) = group
+                && let Some(matched) = caps.get(index)
+            {
+                let take = next;
+                next = CaseMode::Keep;
+                if take != CaseMode::Keep {
+                    out.push_str(&map_first_case(matched.as_str(), take));
+                } else {
+                    out.push_str(&map_case(matched.as_str(), mode));
+                }
+                continue;
+            }
+            if group.is_none() {
+                out.push('$');
+            }
+            continue;
+        }
+        let take = next;
+        next = CaseMode::Keep;
+        let effective = if take != CaseMode::Keep { take } else { mode };
+        out.push_str(&map_case(&ch.to_string(), effective));
+    }
+    out
 }
 
 /// `xform/pattern/replacement/`
@@ -183,7 +260,7 @@ impl Transformation {
         }
         Some(Self {
             pattern: compile_pattern(pattern)?,
-            replacement: normalize_replacement(replacement),
+            replacement: replacement.to_string(),
         })
     }
 
@@ -200,9 +277,12 @@ impl Calculation for Transformation {
         if spelling.str.is_empty() {
             return false;
         }
-        let Ok(replaced) = self
-            .pattern
-            .try_replacen(&spelling.str, 0, self.replacement.as_str())
+        let replacement = &self.replacement;
+        let Ok(replaced) =
+            self.pattern
+                .try_replacen(&spelling.str, 0, |caps: &fancy_regex::Captures<'_>| {
+                    expand_replacement(replacement, caps)
+                })
         else {
             return false;
         };

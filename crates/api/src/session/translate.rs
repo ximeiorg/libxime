@@ -670,50 +670,37 @@ impl Session {
         self.reverse = storage::reverse::ReverseDb::load(path).ok();
     }
 
-    pub fn attach_simplifier(&mut self, option: &str, data_dir: &Path, config: &str) {
-        let mut converter = gears::opencc::Opencc::from_named(config, data_dir.join("opencc"))
-            .or_else(|| gears::opencc::Opencc::from_named(config, data_dir));
-        if converter.is_none() {
-            let fallback = if config.contains("s2tw") {
-                Some("s2tw.json")
-            } else if config.contains("s2hk") {
-                Some("s2hk.json")
-            } else if config.contains("s2t") {
-                Some("s2t.json")
-            } else {
-                None
-            };
-            if let Some(fallback) = fallback {
-                converter = gears::opencc::Opencc::from_named(fallback, data_dir);
-            }
-        }
-        if let Some(converter) = converter {
-            let schema_config = self.engine.schema().config();
-            let tags = schema_config
-                .get_list(&format!("{option}/tags"))
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            let simplifier_config =
-                gears::simplifier::SimplifierConfig::from_schema(schema_config, option);
-            // C++ `Simplifier` 用 `{ns}/option_name` 门控（缺省 `simplification`）；
-            // `legacy` 是 Rust 侧旧接入路径的既有开关名，保留兼容。
-            let gate = if option == "legacy" {
-                "legacy".to_string()
-            } else if simplifier_config.option_name.is_empty() {
-                "simplification".to_string()
-            } else {
-                simplifier_config.option_name.clone()
-            };
-            self.simplifiers.push((
-                gate,
-                tags,
-                gears::simplifier::Simplifier::new(converter).with_config(simplifier_config),
-            ));
-        }
+    pub fn attach_simplifier(
+        &mut self,
+        namespace: &str,
+        user_dir: &Path,
+        shared_dir: &Path,
+        config: &str,
+    ) {
+        let Some(path) = gears::opencc::Opencc::resolve_config_path(config, user_dir, shared_dir)
+        else {
+            return;
+        };
+        let Some(converter) = gears::opencc::Opencc::from_file(path) else {
+            return;
+        };
+        let schema_config = self.engine.schema().config();
+        let tags = schema_config
+            .get_list(&format!("{namespace}/tags"))
+            .map(|list| {
+                list.iter()
+                    .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let simplifier_config =
+            gears::simplifier::SimplifierConfig::from_schema(schema_config, namespace);
+        let gate = simplifier_config.option_name.clone();
+        self.simplifiers.push((
+            gate,
+            tags,
+            gears::simplifier::Simplifier::new(converter).with_config(simplifier_config),
+        ));
     }
 
     pub fn attach_dictionary(&mut self, data_dir: &Path, name: &str) {

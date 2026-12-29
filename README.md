@@ -7,7 +7,7 @@ T9 九宫格、Lua 插件、预测、纠错与语法模型，不依赖 C/C++ 运
 
 | 项目 | 结果 |
 |---|---|
-| Rust 工作区测试 | 864 passed |
+| Rust 工作区测试 | 1329 passed / 32 ignored |
 | Clippy | 0 warning |
 | 格式检查 | `cargo fmt --check` 通过 |
 | Android 目标 | `aarch64-linux-android`、`x86_64-linux-android` |

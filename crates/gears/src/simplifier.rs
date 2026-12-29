@@ -75,11 +75,13 @@ impl SimplifierConfig {
                 let Some(rule) = item.as_value().map(|value| value.to_string_value()) else {
                     continue;
                 };
-                let Some(body) = rule.strip_prefix("xform/") else {
+                let Some(body) = rule
+                    .strip_prefix("xform/")
+                    .and_then(|body| body.strip_suffix('/'))
+                else {
                     continue;
                 };
-                let Some((pattern, replacement)) = body.trim_end_matches('/').split_once('/')
-                else {
+                let Some((pattern, replacement)) = body.split_once('/') else {
                     continue;
                 };
                 if let Ok(pattern) = Regex::new(pattern) {
@@ -121,6 +123,10 @@ impl<C: Converter> Simplifier<C> {
     pub fn with_config(mut self, config: SimplifierConfig) -> Self {
         self.config = config;
         self
+    }
+
+    pub fn option_name(&self) -> &str {
+        &self.config.option_name
     }
 
     fn show_tips(&self, text: &str) -> Option<String> {
@@ -201,5 +207,134 @@ impl<C: Converter> Simplifier<C> {
             return true;
         }
         false
+    }
+}
+
+/// 引擎级 `simplifier` 过滤器：按 `{namespace}/option_name` 门控，
+/// 逐候选懒转换（对应 C++ `Simplifier::Apply` + `SimplifiedTranslation`）。
+pub struct SimplifierEngineFilter {
+    simplifier: std::sync::Arc<std::sync::Mutex<Simplifier<crate::opencc::Opencc>>>,
+    option_name: String,
+    tags: Vec<String>,
+}
+
+impl SimplifierEngineFilter {
+    pub fn new(simplifier: Simplifier<crate::opencc::Opencc>, tags: Vec<String>) -> Self {
+        let option_name = simplifier.option_name().to_string();
+        Self {
+            simplifier: std::sync::Arc::new(std::sync::Mutex::new(simplifier)),
+            option_name,
+            tags,
+        }
+    }
+}
+
+impl engine::filter::Filter for SimplifierEngineFilter {
+    fn apply(
+        &mut self,
+        translation: Box<dyn engine::translation::Translation>,
+        _candidates: &mut Vec<CandidatePtr>,
+    ) -> Box<dyn engine::translation::Translation> {
+        translation
+    }
+
+    fn apply_with_context(
+        &mut self,
+        translation: Box<dyn engine::translation::Translation>,
+        _candidates: &mut Vec<CandidatePtr>,
+        _input: &str,
+        context: &engine::context::Context,
+    ) -> Box<dyn engine::translation::Translation> {
+        if !context.get_option(&self.option_name) {
+            return translation;
+        }
+        Box::new(SimplifiedTranslation {
+            source: translation,
+            simplifier: std::sync::Arc::clone(&self.simplifier),
+            cache: std::collections::VecDeque::new(),
+            exhausted: false,
+        })
+    }
+
+    fn applies_to_segment(&self, segment: &engine::segmentation::Segment) -> bool {
+        self.tags.is_empty()
+            || segment.has_any_tag_in(&self.tags.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+}
+
+struct SimplifiedTranslation {
+    source: Box<dyn engine::translation::Translation>,
+    simplifier: std::sync::Arc<std::sync::Mutex<Simplifier<crate::opencc::Opencc>>>,
+    cache: std::collections::VecDeque<CandidatePtr>,
+    exhausted: bool,
+}
+
+impl SimplifiedTranslation {
+    fn replenish(&mut self) -> bool {
+        if self.source.exhausted() {
+            return false;
+        }
+        let next = self.source.peek();
+        self.source.next();
+        let Some(candidate) = next else {
+            return false;
+        };
+        let mut forms = Vec::new();
+        let converted = match self.simplifier.lock() {
+            Ok(mut simplifier) => simplifier.convert(&candidate, &mut forms),
+            Err(poisoned) => poisoned.into_inner().convert(&candidate, &mut forms),
+        };
+        if !converted {
+            forms.push(candidate);
+        }
+        self.cache.extend(forms);
+        !self.cache.is_empty()
+    }
+
+    fn fill(&mut self) -> bool {
+        while self.cache.is_empty() {
+            if !self.replenish() {
+                self.exhausted = true;
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl engine::translation::Translation for SimplifiedTranslation {
+    fn next(&mut self) -> bool {
+        if self.exhausted {
+            return false;
+        }
+        if !self.fill() {
+            return false;
+        }
+        self.cache.pop_front();
+        if self.cache.is_empty() && self.source.exhausted() {
+            self.exhausted = true;
+        }
+        true
+    }
+
+    fn peek(&mut self) -> Option<CandidatePtr> {
+        if self.exhausted {
+            return None;
+        }
+        if !self.fill() {
+            return None;
+        }
+        self.cache.front().cloned()
+    }
+
+    fn exhausted(&self) -> bool {
+        self.exhausted || (self.cache.is_empty() && self.source.exhausted())
+    }
+
+    fn set_exhausted(&mut self, exhausted: bool) {
+        self.exhausted = exhausted;
+        if exhausted {
+            self.source.set_exhausted(true);
+        }
     }
 }

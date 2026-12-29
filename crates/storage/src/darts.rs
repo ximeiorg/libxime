@@ -287,6 +287,11 @@ fn assign_node(
         .map(|(label, child)| (*label, *child))
         .collect();
 
+    let node_pos = nodes[index].pos;
+    let offset_encodable = |base: usize| {
+        let offset = node_pos ^ base;
+        offset < (1 << 21) || (offset < (1 << 29) && offset & 0xFF == 0)
+    };
     let start = (*base_hint).max(1);
     let mut base = start;
     loop {
@@ -295,11 +300,11 @@ fn assign_node(
             let position = base ^ usize::from(*label);
             used.get(position).is_none_or(|used| !used)
         });
-        if base_free && children_free {
+        if base_free && children_free && offset_encodable(base) {
             break;
         }
         base += 1;
-        if base > 1 << 22 {
+        if base > 1 << 28 {
             // Wrap to reuse holes below the hint.
             base = 1;
             while base < start {
@@ -308,7 +313,7 @@ fn assign_node(
                     let position = base ^ usize::from(*label);
                     used.get(position).is_none_or(|used| !used)
                 });
-                if base_free && children_free {
+                if base_free && children_free && offset_encodable(base) {
                     break;
                 }
                 base += 1;
@@ -322,13 +327,14 @@ fn assign_node(
     *base_hint = base + 1;
 
     nodes[index].base = base;
-    let node_pos = nodes[index].pos;
     let offset = node_pos ^ base;
-    if offset >= 1 << 21 {
-        return Err(DartsError::Empty);
-    }
+    let encoded_offset = if offset < (1 << 21) {
+        (offset as u32) << 10
+    } else {
+        ((offset as u32) << 2) | OFFSET_BIT
+    };
     ensure_units(units, used, node_pos);
-    units[node_pos] = (offset as u32) << 10 | u32::from(has_leaf) << 8 | u32::from(label);
+    units[node_pos] = encoded_offset | u32::from(has_leaf) << 8 | u32::from(label);
     ensure_units(units, used, base);
     used[base] = true;
     if has_leaf {

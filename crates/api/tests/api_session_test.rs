@@ -107,7 +107,7 @@ fn deploy_scans_schemas_and_writes_manifest() {
     let manifest = std::fs::read_to_string(dir.join("xime_deploy_manifest.txt")).unwrap();
     assert!(manifest.contains("xime"));
     assert!(manifest.contains("t9"));
-    assert!(dir.join(".xime_deployed").is_file());
+    assert!(!dir.join(".xime_deployed").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1158,12 +1158,32 @@ fn deploy_warns_about_empty_auto_encoded_table() {
 }
 
 #[test]
+fn switch_schema_status_uses_schema_name() {
+    let dir = std::env::temp_dir().join(format!("xime-schema-name-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\n  name: 曦码\n",
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&dir);
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    let status = api.get_status(id).unwrap();
+    assert_eq!(status.schema_id, "xime");
+    assert_eq!(status.schema_name, "曦码");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn switch_schema_updates_status() {
     let mut api = api::XimeApi::new();
     let id = api.create_session();
     assert!(api.switch_schema(id, "xime"));
     assert_eq!(api.get_status(id).unwrap().schema_id, "xime");
-    assert_eq!(api.get_status(id).unwrap().schema_name, "xime");
+    assert_eq!(api.get_status(id).unwrap().schema_name, "xime?");
 }
 
 #[test]
@@ -1224,9 +1244,10 @@ fn switched_schema_applies_opencc_simplifier() {
     let dir = std::env::temp_dir().join(format!("xime-simplify-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    install_opencc(&dir);
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\ntranslator:\n  dictionary: test\nsimplifier:\n  opencc_config: s2t.json\n",
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - script_translator\n  filters:\n    - simplifier\ntranslator:\n  dictionary: test\nsimplifier:\n  opencc_config: s2t.json\n",
     )
     .unwrap();
     let dict_yaml = dir.join("test.dict.yaml");
@@ -1245,10 +1266,19 @@ fn switched_schema_applies_opencc_simplifier() {
     api.set_data_dir(&dir);
     let id = api.create_session();
     assert!(api.switch_schema(id, "xime"));
+    api.set_option("simplification", true);
     api.set_input(id, "li");
     let candidates = api.get_context(id).unwrap().candidates;
     assert!(candidates.iter().any(|text| text == "裏"), "{candidates:?}");
-    let _ = std::fs::remove_dir_all(dir);
+    api.set_option("simplification", false);
+    api.set_input(id, "li");
+    let candidates = api.get_context(id).unwrap().candidates;
+    assert!(candidates.iter().any(|text| text == "里"), "{candidates:?}");
+    assert!(
+        !candidates.iter().any(|text| text == "裏"),
+        "{candidates:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2103,6 +2133,38 @@ fn schema_loads_grammar_database() {
     let score = api.grammar_query(id, "你好", "世界", true).unwrap();
     assert!(score > -20.0, "score={score}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn schema_loads_grammar_database_from_shared_dir() {
+    let root = std::env::temp_dir().join(format!("xime-grammar-shared-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let user = root.join("user");
+    let shared = root.join("shared");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(
+        user.join("xime.schema.yaml"),
+        "schema:\n  schema_id: xime\ngrammar:\n  language: zh\ntranslator:\n  dictionary: test\n",
+    )
+    .unwrap();
+    write_gram_db(&shared, "你好", "世界");
+    std::fs::write(
+        user.join("test.dict.yaml"),
+        "---\nname: test\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n",
+    )
+    .unwrap();
+    let mut api = api::XimeApi::new();
+    api.set_data_dir(&user);
+    api.configure_traits(&api::TraitsConfig {
+        shared_data_dir: Some(shared.to_string_lossy().into_owned()),
+        ..Default::default()
+    });
+    let id = api.create_session();
+    assert!(api.switch_schema(id, "xime"));
+    let score = api.grammar_query(id, "你好", "世界", true).unwrap();
+    assert!(score > -20.0, "score={score}");
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -4085,9 +4147,10 @@ fn named_simplifier_applies_when_option_enabled() {
     let dir = std::env::temp_dir().join(format!("xime-named-simplifier-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    install_opencc(&dir);
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  filters:\n    - simplifier@s2t\ntranslator:\n  dictionary: test\ns2t:\n  option_name: s2t\n  opencc_config: s2t.json\n",
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - script_translator\n  filters:\n    - simplifier@s2t\ntranslator:\n  dictionary: test\ns2t:\n  option_name: s2t\n  opencc_config: s2t.json\n",
     )
     .unwrap();
     std::fs::write(
@@ -4116,13 +4179,13 @@ fn named_simplifier_applies_when_option_enabled() {
 }
 
 #[test]
-fn named_simplifier_falls_back_to_builtin_config() {
+fn named_simplifier_missing_config_does_not_convert() {
     let dir = std::env::temp_dir().join(format!("xime-simplifier-fallback-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("xime.schema.yaml"),
-        "schema:\n  schema_id: xime\nengine:\n  filters:\n    - simplifier@s2t\ntranslator:\n  dictionary: test\ns2t:\n  option_name: s2t\n  opencc_config: wanxiang_s2t.json\n",
+        "schema:\n  schema_id: xime\nengine:\n  translators:\n    - script_translator\n  filters:\n    - simplifier@s2t\ntranslator:\n  dictionary: test\ns2t:\n  option_name: s2t\n  opencc_config: wanxiang_s2t.json\n",
     )
     .unwrap();
     std::fs::write(
@@ -4144,10 +4207,26 @@ fn named_simplifier_falls_back_to_builtin_config() {
     api.set_input(id, "hanyu");
     let candidates = api.get_context(id).unwrap().candidates;
     assert!(
-        candidates.iter().any(|text| text == "漢語"),
+        candidates.iter().any(|text| text == "汉语"),
+        "{candidates:?}"
+    );
+    assert!(
+        !candidates.iter().any(|text| text == "漢語"),
         "{candidates:?}"
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+fn install_opencc(dir: &std::path::Path) {
+    let src =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/oracle-fixtures/opencc");
+    std::fs::create_dir_all(dir.join("opencc")).unwrap();
+    for entry in std::fs::read_dir(src).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            std::fs::copy(&path, dir.join("opencc").join(entry.file_name())).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -4621,14 +4700,19 @@ engine:
     let id = api.create_session();
     assert!(api.switch_schema(id, "xime"));
     assert!(api.process_key(id, u32::from(b'5'), 0));
+    api.t9_flush_rime_input(id);
     assert!(api.process_key(id, u32::from(b'4'), 0));
+    api.t9_flush_rime_input(id);
     assert_eq!(api.get_context(id).unwrap().composition, "54");
     assert!(api.process_key(id, u32::from(b'1'), 0));
+    api.t9_flush_rime_input(id);
     assert_eq!(api.get_context(id).unwrap().composition, "54'");
     // 末尾分隔符作为位置元素先删，数字保留。
     assert!(api.process_key(id, 0xff08, 0));
+    api.t9_flush_rime_input(id);
     assert_eq!(api.get_context(id).unwrap().composition, "54");
     assert!(api.process_key(id, 0xff08, 0));
+    api.t9_flush_rime_input(id);
     assert_eq!(api.get_context(id).unwrap().composition, "5");
     let _ = std::fs::remove_dir_all(dir);
 }

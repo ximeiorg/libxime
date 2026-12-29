@@ -138,23 +138,14 @@ pub struct T9EngineFilter {
     display_original: bool,
     promote_after: usize,
     promote_max: usize,
-    /// 链上有 uniquifier 时，提权窗口重叠产生的重复单字主动合并为
-    /// `uniquified`（同影子路径的首页槽位语义）。
-    uniquify: bool,
 }
 
 impl T9EngineFilter {
-    pub fn new(
-        display_original: bool,
-        promote_after: usize,
-        promote_max: usize,
-        uniquify: bool,
-    ) -> Self {
+    pub fn new(display_original: bool, promote_after: usize, promote_max: usize) -> Self {
         Self {
             display_original,
             promote_after,
             promote_max,
-            uniquify,
         }
     }
 }
@@ -188,9 +179,8 @@ impl engine::filter::Filter for T9EngineFilter {
         let all_digits = !input.is_empty() && input.bytes().all(|byte| byte.is_ascii_digit());
         let promote_after = if all_digits { self.promote_after } else { 0 };
         pulled = promote_single_chars_window(pulled, promote_after, self.promote_max);
-        if self.uniquify && all_digits {
-            pulled = engine::candidate::uniquify_candidates(pulled);
-        }
+        // 去重交给链尾的 uniquifier（C++ T9Filter 不做 eager 合并，
+        // 否则深层重复文本会在首页就把候选改成 `uniquified`）。
         let mut fifo = engine::translation::FifoTranslation::new();
         for candidate in pulled {
             fifo.append(candidate);

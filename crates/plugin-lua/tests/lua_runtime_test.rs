@@ -917,6 +917,11 @@ fn rime_api_defaults_match_cpp_deployer() {
         .unwrap(),
         format!("{}#{}", dir.display(), dir.display())
     );
+    lua.set_sync_dir("/tmp/xime-sync");
+    assert_eq!(
+        lua.eval_text("return rime_api.get_sync_dir()").unwrap(),
+        "/tmp/xime-sync"
+    );
 }
 
 // W3.1：get_time_ms 是单调钟（C++ steady_clock），两次调用不回退。

@@ -864,6 +864,7 @@ dependencies = [
  "dict",
  "engine",
  "gears",
+ "libc",
  "luna-core",
  "regex",
  "storage",

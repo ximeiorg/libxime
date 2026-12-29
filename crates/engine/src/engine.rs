@@ -428,6 +428,11 @@ impl Engine {
         false
     }
 
+    /// 宿主在宿主路径补发 update 后同步组合序号，避免下一键误触发重组合。
+    pub fn mark_composed_update_serial(&mut self) {
+        self.composed_update_serial = self.context.update_serial();
+    }
+
     /// 最近一次 `process_key` 是否重组过组合。
     pub fn last_key_recomposed(&self) -> bool {
         self.last_key_recomposed

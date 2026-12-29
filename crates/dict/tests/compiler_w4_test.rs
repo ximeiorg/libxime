@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use algo::syllabifier::Syllabifier;
 use common::crc32::Crc32;
-use dict::dictionary::{DictCompiler, Dictionary, LOG_WEIGHT_OFFSET, expected_dict_checksum};
+use dict::dictionary::{
+    DictCompiler, Dictionary, LOG_WEIGHT_OFFSET, expected_dict_checksum, expected_dict_checksum_in,
+};
 use engine::syllable::SyllableGraph;
 use storage::reverse::ReverseDb;
 
@@ -116,6 +118,55 @@ fn preset_vocabulary_and_percent_weights_use_resolved_weights() {
     // preset 中的多字词通过脚本编码加入：甲(a) 乙(b) -> a b
     assert!(approx(weight_of("ab", "甲乙"), 100.0));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn preset_vocabulary_resolves_user_then_shared_dirs() {
+    let root = temp_dir("preset-shared");
+    let user = root.join("user");
+    let shared = root.join("shared");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::create_dir_all(&shared).unwrap();
+    write_file(&shared, "vocab.txt", "甲乙\t100\n");
+    let dict = write_file(
+        &user,
+        "main.dict.yaml",
+        "---\nname: main\nversion: \"1\"\nvocabulary: vocab\n...\n甲\ta\t10\n乙\tb\t10\n",
+    );
+    let table = user.join("main.table.bin");
+    let prism = user.join("main.prism.bin");
+    dict::dictionary::DictCompiler::compile_with_schema_checksum_in(
+        &[&dict],
+        &table,
+        &prism,
+        &std::collections::BTreeMap::new(),
+        None,
+        0,
+        &[user.clone(), shared.clone()],
+    )
+    .unwrap();
+    let dictionary = Dictionary::open(&table, &prism).unwrap();
+    assert!(lookup_in_graph(&dictionary, "ab", "甲乙").is_some());
+    assert_eq!(
+        dictionary.table().dict_file_checksum(),
+        expected_dict_checksum_in(&[&dict], &[user.clone(), shared.clone()])
+    );
+    // 用户目录优先：覆盖 shared 同名词表。
+    write_file(&user, "vocab.txt", "甲乙\t100\n乙丙\t100\n");
+    write_file(&shared, "vocab.txt", "甲乙\t100\n");
+    let table2 = user.join("main2.table.bin");
+    let prism2 = user.join("main2.prism.bin");
+    dict::dictionary::DictCompiler::compile_with_schema_checksum_in(
+        &[&dict],
+        &table2,
+        &prism2,
+        &std::collections::BTreeMap::new(),
+        None,
+        0,
+        &[user.clone(), shared],
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

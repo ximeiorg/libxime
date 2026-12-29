@@ -22,12 +22,16 @@ fn digits_accumulate_and_separator_inserts_delimiter() {
             processor.process_key(&KeyEvent::new(u32::from(digit), 0), &mut context, &config),
             engine::processor::ProcessResult::Accepted
         );
+        assert!(plugin_t9::processor::flush_rime_input(&mut context));
+        assert!(!plugin_t9::processor::flush_rime_input(&mut context));
     }
+    // 先 flush 后 Context 才收到 set_input（异步 flush 模型）。
     assert_eq!(context.input(), "54");
     assert_eq!(
         processor.process_key(&KeyEvent::new(u32::from(b'1'), 0), &mut context, &config),
         engine::processor::ProcessResult::Accepted
     );
+    plugin_t9::processor::flush_rime_input(&mut context);
     assert_eq!(context.input(), "54'");
 }
 
@@ -40,13 +44,16 @@ fn backspace_removes_last_digit() {
     let mut processor = T9Processor::new();
     for digit in *b"54" {
         processor.process_key(&KeyEvent::new(u32::from(digit), 0), &mut context, &config);
+        plugin_t9::processor::flush_rime_input(&mut context);
     }
     assert_eq!(
         processor.process_key(&KeyEvent::new(0xff08, 0), &mut context, &config),
         engine::processor::ProcessResult::Accepted
     );
+    plugin_t9::processor::flush_rime_input(&mut context);
     assert_eq!(context.input(), "5");
     processor.process_key(&KeyEvent::new(0xff08, 0), &mut context, &config);
+    plugin_t9::processor::flush_rime_input(&mut context);
     assert_eq!(context.input(), "");
 }
 
@@ -76,7 +83,7 @@ fn direct_selection_consumes_leading_digits() {
     }
     let input = plugin_t9::processor::select_pinyin_direct("ji", 2).expect("selection");
     assert!(input.contains("ji"), "{input}");
-    assert_eq!(plugin_t9::processor::remaining_digits(), "6");
+    assert_eq!(plugin_t9::processor::remaining_digits(), "ji'6");
 }
 
 #[test]
@@ -104,7 +111,7 @@ fn backspace_undoes_left_selection_before_digits() {
         processor.process_key(&KeyEvent::new(u32::from(digit), 0), &mut context, &config);
     }
     plugin_t9::processor::select_pinyin_direct("ji", 2).expect("selection");
-    assert_eq!(plugin_t9::processor::remaining_digits(), "6");
+    assert_eq!(plugin_t9::processor::remaining_digits(), "ji'6");
     assert_eq!(
         processor.process_key(&KeyEvent::new(0xff08, 0), &mut context, &config),
         engine::processor::ProcessResult::Accepted
@@ -125,25 +132,29 @@ fn cross_round_state_sequence_stays_consistent() {
             processor.process_key(&KeyEvent::new(u32::from(digit), 0), &mut context, &config),
             engine::processor::ProcessResult::Accepted
         );
+        plugin_t9::processor::flush_rime_input(&mut context);
     }
     assert_eq!(context.input(), "546");
     assert_eq!(
         processor.process_key(&KeyEvent::new(u32::from(b'1'), 0), &mut context, &config),
         engine::processor::ProcessResult::Accepted
     );
+    plugin_t9::processor::flush_rime_input(&mut context);
     assert_eq!(context.input(), "546'");
     assert_eq!(
         processor.process_key(&KeyEvent::new(0xff08, 0), &mut context, &config),
         engine::processor::ProcessResult::Accepted
     );
+    plugin_t9::processor::flush_rime_input(&mut context);
     assert_eq!(context.input(), "546");
     let input = plugin_t9::processor::select_pinyin_direct("ji", 2).expect("左选");
     assert_eq!(input, "ji'6");
-    assert_eq!(plugin_t9::processor::remaining_digits(), "6");
+    assert_eq!(plugin_t9::processor::remaining_digits(), "ji'6");
     assert!(plugin_t9::processor::panel_state_string().starts_with("SELECTION"));
     assert_eq!(
         processor.process_key(&KeyEvent::new(0xff08, 0), &mut context, &config),
         engine::processor::ProcessResult::Accepted
     );
+    plugin_t9::processor::flush_rime_input(&mut context);
     assert_eq!(plugin_t9::processor::remaining_digits(), "546");
 }

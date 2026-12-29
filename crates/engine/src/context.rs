@@ -151,6 +151,9 @@ pub struct Context {
     update_notifier: UpdateNotifier,
     /// 每次 `notify_update` 递增；Engine 用它判断是否需要原生 `Compose`。
     update_serial: u64,
+    /// 暂缓派发 update 监听者（输入变更后的组合/Lua 写入先完成再通知）。
+    update_defer_depth: usize,
+    pending_update_notifications: usize,
     select_notifier: SimpleNotifier,
     /// 每次 `notify_select` 递增（C++ `select_notifier` 的序号镜像，供
     /// `Navigator` 这类在构造时无法连接通知器的组件做 `OnSelect` 失效判断）。
@@ -217,11 +220,44 @@ impl Context {
             self.set_option_without_refresh("ascii_mode", false);
         }
         self.update_serial = self.update_serial.wrapping_add(1);
+        if self.update_defer_depth > 0 {
+            self.pending_update_notifications += 1;
+            return;
+        }
+        self.run_update_notifiers();
+    }
+
+    fn run_update_notifiers(&mut self) {
         let notifier = std::mem::take(&mut self.update_notifier);
         for (_, callback) in &notifier.callbacks {
             callback(self);
         }
         self.update_notifier = notifier;
+    }
+
+    /// 暂缓 update 监听者派发（按键处理期间组合/Lua 现场写入完成后再发）。
+    pub fn begin_defer_updates(&mut self) {
+        self.update_defer_depth += 1;
+    }
+
+    pub fn end_defer_updates(&mut self) {
+        self.update_defer_depth = self.update_defer_depth.saturating_sub(1);
+        if self.update_defer_depth == 0 {
+            let pending = std::mem::take(&mut self.pending_update_notifications);
+            for _ in 0..pending {
+                self.run_update_notifiers();
+            }
+        }
+    }
+
+    /// 非 property 通知前先补发暂存的 update，保持「输入更新在前」的宿主可见顺序。
+    fn flush_deferred_updates(&mut self) {
+        if self.update_defer_depth > 0 {
+            let pending = std::mem::take(&mut self.pending_update_notifications);
+            for _ in 0..pending {
+                self.run_update_notifiers();
+            }
+        }
     }
 
     /// 组合更新计数：每次 `notify_update` 递增。
@@ -242,6 +278,7 @@ impl Context {
     }
 
     pub fn notify_select(&mut self) {
+        self.flush_deferred_updates();
         self.select_serial = self.select_serial.wrapping_add(1);
         let notifier = std::mem::take(&mut self.select_notifier);
         for (_, callback) in &notifier.callbacks {
@@ -271,6 +308,7 @@ impl Context {
     }
 
     pub fn notify_commit(&mut self) {
+        self.flush_deferred_updates();
         let notifier = std::mem::take(&mut self.commit_notifier);
         for (_, callback) in &notifier.callbacks {
             callback(self);
@@ -288,6 +326,7 @@ impl Context {
     }
 
     pub fn notify_delete(&mut self) {
+        self.flush_deferred_updates();
         let notifier = std::mem::take(&mut self.delete_notifier);
         for (_, callback) in &notifier.callbacks {
             callback(self);
@@ -304,6 +343,7 @@ impl Context {
     }
 
     pub fn notify_abort(&mut self) {
+        self.flush_deferred_updates();
         let notifier = std::mem::take(&mut self.abort_notifier);
         for (_, callback) in &notifier.callbacks {
             callback(self);
@@ -320,6 +360,7 @@ impl Context {
     }
 
     pub fn notify_option(&mut self, option: &str) {
+        self.flush_deferred_updates();
         let notifier = std::mem::take(&mut self.option_notifier);
         for (_, callback) in &notifier.callbacks {
             callback(self, option);
@@ -441,6 +482,7 @@ impl Context {
     }
 
     pub fn notify_unhandled_key(&mut self, key: &KeyEvent) {
+        self.flush_deferred_updates();
         let notifier = std::mem::take(&mut self.unhandled_key_notifier);
         for (_, callback) in &notifier.callbacks {
             callback(self, key);
@@ -454,17 +496,28 @@ impl Context {
     }
 
     pub fn set_input(&mut self, input: impl Into<String>) {
+        let changed = self.set_input_deferred(input);
+        if changed {
+            self.notify_update();
+        }
+    }
+
+    /// 写入输入但延后 update 通知，返回输入是否变化。
+    /// 供 `Session` 在组合/翻译（Lua 现场写入属性等）完成后再发 update，
+    /// 对齐参考实现 Engine 的 update 回调先于宿主通知者的顺序。
+    pub fn set_input_deferred(&mut self, input: impl Into<String>) -> bool {
         let input = input.into();
         // 严格追加不算合成失效。
         if input.len() <= self.input.len() || !input.starts_with(self.input.as_str()) {
             self.bump_composition_epoch();
         }
         // 真正变化才通知；Session 重建时回写同值不重复触发。
-        if input != self.input {
+        let changed = input != self.input;
+        if changed {
             self.input = input;
-            self.notify_update();
         }
         self.caret_pos = self.input.len();
+        changed
     }
 
     /// 与 C++ `Context::set_input` 同口径：无论值是否变化都发一次 update。

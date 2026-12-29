@@ -436,6 +436,11 @@ impl LuaRuntime {
     /// 注入部署器身份（C++ `traits.distribution_*` → `Deployer` 字段 →
     /// lua `rime_api.get_distribution_*`/`get_user_id`）。`user_id` 为空
     /// 时保持 `Deployer` 构造默认 "unknown"。
+    /// 注入当前部署器 `sync_dir`（`rime_api.get_sync_dir()` 返回值）。
+    pub fn set_sync_dir(&self, dir: &str) {
+        let _ = self.eval(&format!("__xime_sync_dir = {}", lua_string(dir)));
+    }
+
     pub fn set_rime_api_identity(&self, name: &str, code: &str, version: &str, user_id: &str) {
         let user_id = if user_id.is_empty() {
             "unknown"

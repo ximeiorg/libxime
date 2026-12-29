@@ -183,6 +183,8 @@ impl LuaFilter {
             buffer: VecDeque::new(),
             finished: false,
             error_logged: false,
+            stalled_inputs: 0,
+            eager_batch: 1,
         };
         // C++ `LuaFilter::Apply` 返回 `New<LuaTranslation>`，其构造先 `Next()`
         // 预取首个候选；后续候选仍按菜单需求逐次推进。
@@ -203,6 +205,10 @@ struct LuaFilterTranslation {
     buffer: VecDeque<CandidatePtr>,
     finished: bool,
     error_logged: bool,
+    /// 连续“只吃输入不出候选”的数量：过滤器在全量收集（如排序/整表改写）
+    /// 时据此增大向上游批量拉取的尺寸，避免每个候选一次 Lua 往返。
+    stalled_inputs: usize,
+    eager_batch: usize,
 }
 
 impl LuaFilterTranslation {
@@ -247,19 +253,36 @@ impl LuaFilterTranslation {
             };
             let mut inputs = 0usize;
             let mut eof = false;
+            let mut partial = Vec::new();
             if step.needs_input && step.error.is_none() && !step.done {
-                let (chunk, source_eof) = self.pull_source(need.max(1));
+                // `FILTER_NEED_INPUT` 之前脚本可能已经 yield 了若干候选，不能丢。
+                partial = std::mem::take(&mut step.output);
+                let remaining = need.saturating_sub(partial.len()).max(1);
+                let batch = remaining.max(self.eager_batch);
+                let (chunk, source_eof) = self.pull_source(batch);
                 inputs = chunk.len();
                 eof = source_eof;
                 step = match self.runtime.lock() {
-                    Ok(runtime) => runtime.filter_step(self.id, need, &chunk, eof),
+                    Ok(runtime) => runtime.filter_step(self.id, remaining, &chunk, eof),
                     Err(_) => {
                         self.finished = true;
                         break;
                     }
                 };
+                if inputs > 0 && step.output.is_empty() && !step.done {
+                    self.stalled_inputs = self.stalled_inputs.saturating_add(inputs);
+                    if self.stalled_inputs >= 4 {
+                        self.eager_batch = (self.eager_batch.saturating_mul(8)).min(4096);
+                    }
+                } else if !step.output.is_empty() || inputs == 0 {
+                    self.eager_batch = 1;
+                    self.stalled_inputs = 0;
+                }
             }
-            let out = step.output.len();
+            let out = partial.len() + step.output.len();
+            for candidate in partial {
+                self.buffer.push_back(candidate);
+            }
             for candidate in step.output {
                 self.buffer.push_back(candidate);
             }

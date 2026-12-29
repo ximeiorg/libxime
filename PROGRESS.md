@@ -1131,3 +1131,27 @@
 - [x] **测试**：`plugin-lua` 单测 `runtime_drop_releases_native_registries`（runtime 存活时正则/反查/Projection/配置存在，drop 后计数回落到基线）；`plugin-t9` 单测 `pinyin_code_cache_is_bounded`。
 - [x] **实测**：`tools/oracle-bench/run.sh` synthetic 热 p95 793us / 冷 p95 350us / CPU 212us / 峰值 41.6MB / 会话增长 0.134MB；t9_real 热 p95 22us / 冷 p95 6433us / CPU 10.3us / 峰值 386.5MB / 会话增长 0.619MB；两套场景均达到预算（会话增长指标为并发存活会话口径，低于 1MB/会话预算）。
 - [x] **验证**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet`（0 failed）；合成 golden **382 cases / 0 差异 / 0 登记 / 0 过期**；真实 T9 实时差分 **26 cases / 0 未登记 / 15 已登记 / 0 过期**。未提交 git（分支 `w7-t9`）。
+
+### 本轮（2026-12-29：按 plan-alignment-review 逐项修复）
+
+- [x] **W5.1**：`Session::switch_schema` 接收 `schema/name`（无配置为 `<id>?`），status/schema 通知使用真实显示名；新增回归测试。
+- [x] **W2.6/W2.8**：注册裸 `simplifier` 到引擎 filter 链（默认 `t2s.json`，`{ns}/option_name` 门控、`{ns}/*` 配置）；OpenCC 配置 user→shared `opencc/` 解析、缺失不再回退内置配置/名称猜测；删除 legacy 强制开关路径。
+- [x] **W2.1/W2.7**：`script_translator`/`table_translator` 独立模式；`echo_translator@ns`、多实例 `history_translator@ns`、`correction_translator@ns` 全量按处方注册。
+- [x] **W3.1**：`rime_api.get_sync_dir` 动态注入（installation_update 同步 runtime）；`get_time_ms` 对齐 C++ steady_clock 绝对单调毫秒（macOS CLOCK_MONOTONIC_RAW）。
+- [x] **W4.1/W6.4**：preset vocabulary 与 `.gram` user→shared 解析并在 deploy checksum 复用；补 shared 测试。
+- [x] **W4.8/W5.6**：Levers restore 严格 userdb 元数据；switcher init 不自动 Load；save_settings 返回语义对齐。
+- [x] **W5.3**：C ABI context/status/candidate preview 数据大小与清零、hide_candidate 不填 select_keys/labels。
+- [x] **W5.4/W5.7**：ConfigCompiler 编译配置/方案 + custom patch + `__build_info`/ConfigNeedsUpdate/TrashDeprecatedUserCopy；schema_update 不复制源方案；workspace_update 按 schema_list/依赖编译并同步 build 产物；移除 `.xime_deployed`。
+- [x] **W5.5/W5.8**：schema/config 共享 ConfigData 缓存与 page_size 写回；UserConfig 外部文件同步；JNI 空值语义、bypass 独立会话+comment、T9 路径 `t9_digit.userdb`、T9 活跃检查/返回值/异步 flush、RimeComposition 参数顺序；更新 jni smoke/c api smoke。
+- [x] **W7.3/W7.9/W7.10**：T9 异步 pending/flush 模型、数字词库事务写、Forget 真实返回、JNI T9 入口语义、strip legacy 换行。
+- [x] **W8.2 部分**：OpenCC ocd2 去 `Box::leak`（Trie::read）；schema config 缓存 64 条淘汰与部署清理。
+- [x] **文档**：plan.md 更新参考 hash/账本计数/20 处状态与修复记录，审查文档追加修复进展。
+- 验证：`cargo test --workspace --quiet` 全过；合成 golden 382/0/0/0；`c_api_smoke.sh`、`jni_smoke.sh` 通过；fmt/clippy 通过。未提交 git（分支 `w7-t9`）。
+- 未闭环：W1.7 影子路径、W2.4/W3.9/W7.6/W7.9/W7.11 已登记真实差异、Lua 活对象模型、W8.2 expect/unwrap 清理、W8.3/W8.4/W8.5。
+
+### 本轮（2026-12-29：真实套件差异清零与引擎翻译流修复）
+
+- [x] **W2.4 五笔码表顺序**：`crates/dict/src/dictionary.rs` 修复 `syllable[code.len()..]` 非字符边界 panic；`drain_first_then_heap` 对齐 C++ `DictEntryIterator::FindNextEntry`（首个 chunk 只先出头一条，随后所有 chunk 按堆序弹出），wubi 87 条差异清零、seed 2 条清零，`ledgers/wubi.json` 与 `known-diffs.json` 清空；同步 `lookup_uses_single_priority_queue_across_packs` 的 `lookup_words` 期望为堆序。
+- [x] **W7.6/W7.9/W7.11 T9 真实套件清零**：T9 引擎链路惰性搬运 + 跳过脚本 eager 文本去重交由菜单懒 uniquifier；`MergedTranslation` 移除耗尽子流前先取走 `take_replacements` 合并补丁（修复首页末槽 `uniquified` 丢失，补 `translation_test` 回归）；真实 T9 `t9_real` 26 cases 0 差异、实时 C++ 差分 `t9_real_live` 26 cases 0 差异，两本账本均已清空。
+- [x] **T9 候选查询**：`Session::t9_query_rime_candidate` 优先遍历 context 菜单完整候选流（逐页惰性 `get_candidate_at` 拉取），再回退段菜单已预备候选；修复 `t9_query_rime_candidate_uses_candidate_end_and_derived_spelling` 在惰性菜单下找不到非首页候选。
+- [x] **验证**：`cargo test --workspace --quiet` 全过、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`tools/c_api_smoke.sh`、`tools/jni_smoke.sh` 通过；合成 golden **382/0/0/0**；`T9_DATA_DIR=... check_optional.sh` **26 cases / 0 差异 / 0 过期**；`check_t9_live_diff.sh` **26 cases / 0 差异 / 0 过期**。未提交 git（分支 `w7-t9`）。
