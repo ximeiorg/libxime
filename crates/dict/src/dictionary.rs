@@ -1830,7 +1830,9 @@ impl Dictionary {
         matching_code_size: Option<usize>,
         credibility: f64,
     ) -> DictEntry {
-        let entry = accessor.entry().expect("entry");
+        let Some(entry) = accessor.entry() else {
+            return DictEntry::default();
+        };
         let code = accessor.code();
         // `DictEntryIterator::Peek`：
         //   weight = table_weight - log(1e8) + credibility

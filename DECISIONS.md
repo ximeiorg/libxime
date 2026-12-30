@@ -1158,3 +1158,22 @@
   4. `plugin-t9::pinyin_map` 字符码缓存上限 4096（超限清空）；C API `input_cache` 在会话销毁与批量清理时移除/清空。
 - 验证：新增 `runtime_drop_releases_native_registries`（存活时条目增加、drop 后回到基线）与 `pinyin_code_cache_is_bounded`；fmt/clippy/test 0 failed；合成 golden 382/0/0/0；真实 T9 实时差分 26 cases 0 未登记 / 15 已登记 / 0 过期；`tools/oracle-bench/run.sh` 两套预算场景仍达标（synthetic 热 p95 793us、t9_real 22us，会话增长 0.134/0.619 MB 均 < 1MB 预算）。
 - 边界：`dict::dictionary::{open_shared, open_shared_prism}` 的进程级字典/prism 共享缓存与 `api::settings` 的方案配置缓存仍按设计跨会话复用（分别由部署清理与文件签名失效控制），不计入本轮会话级永久泄漏；wubi 冷键首次翻译开销与 W8.2 其余子项（重复映射/整表克隆、全局锁）待继续。未提交 git（分支 `w7-t9`）。
+
+## D-163 W8.2.4：生产 expect/unwrap 清零与全局锁收窄（2026-12-30）
+
+- 背景：生产路径仍有 251 处 `expect/unwrap`（锁中毒、JNI 构造失败、外部镜像字节解析等会 panic/跨 FFI 崩溃）；`plugin-lua` 原生注册表持全局 `Mutex` 执行正则匹配、OpenCC 转换、反查查询、词典/用户库查询与文件 I/O，导致不同 Lua 运行时互相串行阻塞。
+- 决定：
+  1. 锁统一用 `unwrap_or_else(|poisoned| poisoned.into_inner())` 恢复毒锁（对齐 C++ `std::mutex` 无 poison 语义）；不再用 `expect`。外部输入/文件解析路径改为 `let ... else` 返回错误或降级默认值；JNI 层 `find_class/new_string/new_object_array/new_object` 失败返回 null/跳过（不 panic 跨 FFI）。
+  2. 原生注册表的值改 `Arc<Mutex<...>>` 或 `Arc<...>`：`dictionaries`/`user_dbs`/`accessors`/`projections` 先全局锁查出句柄再释放，业务操作在句柄锁内完成；`regex`/`opencc`/`reverse_handles`/`menu` 克隆句柄后在锁外做匹配/转换/查询/编码。
+  3. 保留：C API/JNI `XimeApi` 单例锁、日志写入锁、配置/字典共享缓存锁（加载在锁外，临界区为查找/clone/insert）；`luna-core` 为 vendored 上游代码与 `tools/oracle-diff` 测试工具不在清理范围。
+- 验证：生产 `expect/unwrap` 0 处；fmt/clippy/test 0 failed；合成 golden 382/0/0/0；真实 T9 实时差分 26 cases 0 差异；`oracle-bench` 两套预算均达标（synthetic 热 p95 784us、t9_real 14us）。未提交 git（分支 `w7-t9`）。
+
+## D-164 W8.2.5：重复映射与整表克隆审计（2026-12-30）
+
+- 背景：T9 存在三份重复的拼音→数字键映射；用户词典每次选择学习开启事务时克隆整张 `entries` 表（回滚时还额外克隆两次）；标点按键每次克隆整份 schema `Config`；提交历史编码、全量候选读取、`UserConfig` 读取存在整表/整列表克隆。
+- 决定：
+  1. 映射收口：`pinyin_map::letter_to_digit` 提升为 `pub(crate)`，`digit_userdict_core` 与 `date_translator` 复用；日期触发词保留“跳过空格/撇号、非字母原样保留”的包装语义。
+  2. 事务改增量：`Transaction` 保存 `changes: BTreeMap<String, Option<StoredEntry>>` 与起止 tick；三处写入路径先记录首次旧值；回滚仅遍历变更键恢复 entries 并同步 dirty；`new_transaction` 保持“清空上一事务即提交”的原语义。
+  3. 借用替代克隆：新增 `Engine::with_context_and_config`；`Menu::all_candidates_slice` / `candidates_slice` 替代全量候选复制；提交历史编码先借用收集短语再编码；`UserConfig` 读取直接匹配借用/磁盘配置。
+- 审计边界：分页复制、部署/C API 配置快照、`CorrectionConfig` 扁平结构克隆、T9 有界状态历史属于必要或可忽略复制；`dict::dictionary::{open_shared, open_shared_prism}` 的进程级共享缓存策略留待单独确认。
+- 验证：新增用户词典事务回滚回归测试；fmt/clippy/test 0 failed；合成 golden 382/0/0/0；真实 T9 26 cases 0 差异；oracle-bench 两套预算达标。未提交 git（分支 `w7-t9`）。

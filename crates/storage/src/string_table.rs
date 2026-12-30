@@ -124,10 +124,10 @@ impl StringTable {
     /// 把当前 trie 序列化成 MARISA 镜像。
     pub fn image(&self) -> Vec<u8> {
         let mut writer = Writer::from_vec(Vec::new());
-        self.trie
-            .write(&mut writer)
-            .expect("in-memory writer should accept trie");
-        writer.into_inner().expect("in-memory writer")
+        if self.trie.write(&mut writer).is_err() {
+            return Vec::new();
+        }
+        writer.into_inner().unwrap_or_default()
     }
 }
 
@@ -156,9 +156,7 @@ impl StringTableBuilder {
     pub fn build(&mut self) -> Vec<u32> {
         let mut keyset = Keyset::new();
         for (key, weight) in &self.keys {
-            keyset
-                .push_back_bytes(key, *weight)
-                .expect("in-memory keyset should accept bytes");
+            let _ = keyset.push_back_bytes(key, *weight);
         }
         let mut trie = Trie::new();
         trie.build(&mut keyset, 0);
@@ -170,11 +168,14 @@ impl StringTableBuilder {
     }
 
     pub fn dump(&self) -> Vec<u8> {
-        let trie = self.trie.as_ref().expect("build() must be called first");
+        let Some(trie) = self.trie.as_ref() else {
+            return Vec::new();
+        };
         let mut writer = Writer::from_vec(Vec::new());
-        trie.write(&mut writer)
-            .expect("in-memory writer should accept trie");
-        writer.into_inner().expect("in-memory writer")
+        if trie.write(&mut writer).is_err() {
+            return Vec::new();
+        }
+        writer.into_inner().unwrap_or_default()
     }
 
     pub fn binary_size(&self) -> usize {

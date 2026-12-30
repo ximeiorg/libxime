@@ -6,6 +6,8 @@
 use chrono::{DateTime, Datelike, Local};
 use config::Config;
 
+use crate::pinyin_map::letter_to_digit;
+
 /// 日期触发词自己的数字码：跳过空格/分隔符，其余字符按字母映射（非字母原样保留）。
 fn pinyin_to_digit_code(pinyin: &str) -> String {
     let mut code = String::with_capacity(pinyin.len());
@@ -13,18 +15,7 @@ fn pinyin_to_digit_code(pinyin: &str) -> String {
         if ch == ' ' || ch == '\'' {
             continue;
         }
-        let digit = match ch.to_ascii_lowercase() {
-            'a'..='c' => '2',
-            'd'..='f' => '3',
-            'g'..='i' => '4',
-            'j'..='l' => '5',
-            'm'..='o' => '6',
-            'p'..='s' => '7',
-            't'..='v' => '8',
-            'w'..='z' => '9',
-            _ => ch,
-        };
-        code.push(digit);
+        code.push(letter_to_digit(ch).unwrap_or(ch));
     }
     code
 }

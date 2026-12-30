@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::pinyin_map::letter_to_digit;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StorageOpKind {
     Update,
@@ -31,20 +33,6 @@ pub struct T9DigitUserDictCore {
     entries_by_code: BTreeMap<String, Vec<Entry>>,
     digit_to_code: BTreeMap<String, Vec<String>>,
     tick: u64,
-}
-
-fn letter_to_digit(letter: char) -> Option<char> {
-    match letter.to_ascii_lowercase() {
-        'a'..='c' => Some('2'),
-        'd'..='f' => Some('3'),
-        'g'..='i' => Some('4'),
-        'j'..='l' => Some('5'),
-        'm'..='o' => Some('6'),
-        'p'..='s' => Some('7'),
-        't'..='v' => Some('8'),
-        'w'..='z' => Some('9'),
-        _ => None,
-    }
 }
 
 impl T9DigitUserDictCore {

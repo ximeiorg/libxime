@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use luna_core::runtime::value::Value;
 use luna_core::vm::{LuaError, Vm};
@@ -9,7 +9,7 @@ use crate::native::resources;
 
 pub(crate) struct ProjectionRegistry {
     next: u64,
-    items: HashMap<u64, algo::algebra::Projection>,
+    items: HashMap<u64, Arc<Mutex<algo::algebra::Projection>>>,
 }
 
 pub(crate) fn projections() -> &'static Mutex<ProjectionRegistry> {
@@ -25,10 +25,14 @@ pub(crate) fn projections() -> &'static Mutex<ProjectionRegistry> {
 pub(crate) fn native_projection_new(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
     let _ = nargs;
     let id = {
-        let mut registry = projections().lock().expect("projection registry");
+        let mut registry = projections()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let id = registry.next;
         registry.next += 1;
-        registry.items.insert(id, algo::algebra::Projection::new());
+        registry
+            .items
+            .insert(id, Arc::new(Mutex::new(algo::algebra::Projection::new())));
         id
     };
     let runtime_id = vm.host_id();
@@ -54,12 +58,18 @@ pub(crate) fn native_projection_load(vm: &mut Vm, fs: u32, nargs: u32) -> Result
     };
     let rules = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
     let formulae = algo::algebra::formulae(rules.lines().filter(|line| !line.is_empty()));
-    let loaded = projections()
+    let projection = projections()
         .lock()
-        .expect("projection registry")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .items
-        .get_mut(&id)
-        .is_some_and(|projection| projection.load(&formulae));
+        .get(&id)
+        .cloned();
+    let loaded = projection.is_some_and(|projection| {
+        projection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .load(&formulae)
+    });
     Ok(vm.nat_return(fs, &[Value::Bool(loaded)]))
 }
 
@@ -73,12 +83,18 @@ pub(crate) fn native_projection_apply(vm: &mut Vm, fs: u32, nargs: u32) -> Resul
     };
     let keep_original = !matches!(vm.nat_arg(fs, nargs, 2), Value::Nil | Value::Bool(false));
     let original = text.clone();
-    let modified = projections()
+    let projection = projections()
         .lock()
-        .expect("projection registry")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .items
-        .get_mut(&id)
-        .is_some_and(|projection| projection.apply_str(&mut text));
+        .get(&id)
+        .cloned();
+    let modified = projection.is_some_and(|projection| {
+        projection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .apply_str(&mut text)
+    });
     let value = if modified {
         text
     } else if keep_original {

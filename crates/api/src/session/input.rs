@@ -907,9 +907,9 @@ impl Session {
                 return true;
             }
             if let Some(key) = punctuator_key {
-                let config = self.engine.schema().config().clone();
-                let action =
-                    gears::punctuator_post_action(self.engine.context_mut(), &config, &key);
+                let action = self.engine.with_context_and_config(|context, config| {
+                    gears::punctuator_post_action(context, config, &key)
+                });
                 self.apply_punctuator_action(action);
                 self.append_commit_buffer(&appended_commit);
                 return true;
@@ -974,9 +974,9 @@ impl Session {
                 self.apply_punctuator_action(action);
             }
             if let Some(key) = punctuator_key {
-                let config = self.engine.schema().config().clone();
-                let action =
-                    gears::punctuator_post_action(self.engine.context_mut(), &config, &key);
+                let action = self.engine.with_context_and_config(|context, config| {
+                    gears::punctuator_post_action(context, config, &key)
+                });
                 self.apply_punctuator_action(action);
             }
         }
@@ -1204,13 +1204,13 @@ impl Session {
                     }
                     return (!links.is_empty()).then_some(links);
                 }
-                let candidates = borrowed.all_candidates();
-                if candidates.is_empty() {
+                borrowed.prepare_all();
+                if borrowed.candidates_slice().is_empty() {
                     return None;
                 }
                 let mut fifo = engine::translation::FifoTranslation::new();
-                for candidate in candidates {
-                    fifo.append(candidate);
+                for candidate in borrowed.candidates_slice() {
+                    fifo.append(candidate.clone());
                 }
                 Some(vec![Box::new(fifo) as Box<dyn Translation>])
             })

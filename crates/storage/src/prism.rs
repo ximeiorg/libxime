@@ -373,7 +373,7 @@ impl PrismBuilder {
             .collect();
         let image = match crate::darts::DartsBuilder::build(&darts_keys) {
             Ok(image) => image,
-            Err(_) => crate::darts::DartsBuilder::build(&[]).expect("darts empty build"),
+            Err(_) => crate::darts::DartsBuilder::build(&[]).unwrap_or_default(),
         };
         let array_size = image.len() / 4;
         let max_key_length = sorted.iter().map(String::len).max().unwrap_or(0);

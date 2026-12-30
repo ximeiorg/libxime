@@ -54,7 +54,7 @@ pub(crate) fn native_schema_source(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u
     let name = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
     let path = data_dirs()
         .lock()
-        .expect("data dirs")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&id)
         .map(|dir| dir.join(format!("{name}.schema.yaml")));
     let compiled = path.filter(|path| path.is_file()).and_then(|path| {
@@ -87,7 +87,7 @@ pub(crate) fn native_reverse_lookup_new(vm: &mut Vm, fs: u32, nargs: u32) -> Res
     let name = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
     let registered = reverses()
         .lock()
-        .expect("reverse registry")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&memory_id)
         .and_then(|dbs| dbs.get(&name))
         .cloned();
@@ -114,7 +114,7 @@ pub(crate) fn native_reverse_lookup_new(vm: &mut Vm, fs: u32, nargs: u32) -> Res
                 if memory_id != 0 {
                     reverses()
                         .lock()
-                        .expect("reverse registry")
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .entry(memory_id)
                         .or_default()
                         .insert(name.clone(), loaded.clone());
@@ -130,7 +130,7 @@ pub(crate) fn native_reverse_lookup_new(vm: &mut Vm, fs: u32, nargs: u32) -> Res
     let id = next_reverse_handle();
     reverse_handles()
         .lock()
-        .expect("reverse handles")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(id, ReverseHandle { db: Some(db) });
     let runtime_id = vm.host_id();
     resources::record(runtime_id, |resources| resources.reverse_handle(id));
@@ -159,7 +159,7 @@ pub(crate) fn native_reverse_db_new(vm: &mut Vm, fs: u32, nargs: u32) -> Result<
     let id = next_reverse_handle();
     reverse_handles()
         .lock()
-        .expect("reverse handles")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(id, ReverseHandle { db });
     let runtime_id = vm.host_id();
     resources::record(runtime_id, |resources| resources.reverse_handle(id));
@@ -203,19 +203,18 @@ pub(crate) fn native_reverse_lookup_db(vm: &mut Vm, fs: u32, nargs: u32) -> Resu
     };
     let text = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
     let stems = !matches!(vm.nat_arg(fs, nargs, 2), Value::Nil | Value::Bool(false));
-    let result = {
-        let handles = reverse_handles().lock().expect("reverse handles");
-        handles
-            .get(&id)
-            .and_then(|handle| handle.db.as_ref())
-            .and_then(|db| {
-                if stems {
-                    db.lookup_stems(&text)
-                } else {
-                    db.lookup(&text)
-                }
-            })
-    };
+    let db = reverse_handles()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&id)
+        .and_then(|handle| handle.db.clone());
+    let result = db.and_then(|db| {
+        if stems {
+            db.lookup_stems(&text)
+        } else {
+            db.lookup(&text)
+        }
+    });
     let value = result.unwrap_or_default();
     let value = Value::Str(vm.heap.intern(value.as_bytes()));
     Ok(vm.nat_return(fs, &[value]))

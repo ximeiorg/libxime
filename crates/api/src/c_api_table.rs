@@ -397,14 +397,17 @@ fn runtime() -> &'static Mutex<RuntimeState> {
     static STATE: OnceLock<Mutex<RuntimeState>> = OnceLock::new();
     STATE.get_or_init(|| {
         Mutex::new(RuntimeState {
-            dir: CString::new("").expect("cstring"),
+            dir: CString::default(),
             ..RuntimeState::default()
         })
     })
 }
 
 fn dir_string() -> String {
-    user_data_dir().lock().expect("dir").clone()
+    user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 unsafe fn text<'a>(ptr: *const c_char) -> Option<&'a str> {
@@ -469,7 +472,7 @@ unsafe fn set_cached_input(session_id: usize) {
     if let Ok(text) = CString::new(context.composition) {
         runtime()
             .lock()
-            .expect("runtime")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .input_cache
             .insert(session_id, text);
     }
@@ -518,9 +521,14 @@ unsafe extern "C" fn initialize(traits: *mut XimeTraits) {
             let _ = api.load_user_config(config_path);
         }
     });
-    *user_data_dir().lock().expect("dir") = user.to_string();
+    *user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = user.to_string();
     if let Ok(dir) = CString::new(user) {
-        runtime().lock().expect("runtime").dir = dir;
+        runtime()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .dir = dir;
     }
 }
 
@@ -555,7 +563,9 @@ pub(crate) fn notify_global(message_type: &str, message_value: &str) {
 
 unsafe fn notify(session_id: usize, message_type: &str, message_value: &str) {
     let target = {
-        let state = runtime().lock().expect("runtime");
+        let state = runtime()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.notification
     };
     let Some((Some(handler), context)) = target else {
@@ -1444,7 +1454,9 @@ fn deployer_value(kind: &str) -> String {
 unsafe fn dir_pointer(kind: &str) -> *const c_char {
     let value = deployer_value(kind);
     let text = CString::new(value).unwrap_or_default();
-    let mut state = runtime().lock().expect("runtime");
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let slot = match kind {
         "shared" => &mut state.shared_dir,
         "user" => &mut state.user_dir,
@@ -1612,7 +1624,9 @@ unsafe extern "C" fn get_input(session_id: usize) -> *const c_char {
     let Some(input) = input else {
         return std::ptr::null();
     };
-    let mut state = runtime().lock().expect("runtime");
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     match CString::new(input) {
         Ok(text) => {
             state.input_cache.insert(session_id, text);
@@ -1672,8 +1686,8 @@ unsafe extern "C" fn candidate_list_begin(
     };
     let state = Box::new(CandidateIterState {
         items,
-        text: CString::new("").expect("cstring"),
-        comment: CString::new("").expect("cstring"),
+        text: CString::default(),
+        comment: CString::default(),
     });
     unsafe {
         (*iterator).ptr = Box::into_raw(state).cast();
@@ -1769,7 +1783,9 @@ unsafe extern "C" fn get_state_label(
     let Some(label) = label else {
         return std::ptr::null();
     };
-    let mut runtime = runtime().lock().expect("runtime");
+    let mut runtime = runtime()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     runtime.label = CString::new(label).unwrap_or_default();
     runtime.label.as_ptr()
 }
@@ -1814,7 +1830,9 @@ unsafe extern "C" fn get_state_label_abbreviated(
         };
     };
     let length = label.len();
-    let mut runtime = runtime().lock().expect("runtime");
+    let mut runtime = runtime()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     runtime.label = CString::new(label).unwrap_or_default();
     XimeStringSlice {
         length,
@@ -1939,7 +1957,10 @@ unsafe extern "C" fn set_notification_handler(
     handler: NotificationHandler,
     context_object: *mut c_void,
 ) {
-    runtime().lock().expect("runtime").notification = Some((handler, context_object as usize));
+    runtime()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .notification = Some((handler, context_object as usize));
 }
 
 unsafe extern "C" fn register_module(module: *mut c_void) -> c_int {
@@ -1955,7 +1976,7 @@ unsafe extern "C" fn register_module(module: *mut c_void) -> c_int {
     };
     module_registry()
         .lock()
-        .expect("module registry")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(name.to_string(), module as usize);
     1
 }
@@ -1966,7 +1987,7 @@ unsafe extern "C" fn find_module(name: *const c_char) -> *mut c_void {
     };
     module_registry()
         .lock()
-        .expect("module registry")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(name)
         .map_or(std::ptr::null_mut(), |pointer| *pointer as *mut c_void)
 }
@@ -1993,8 +2014,8 @@ fn begin_config_iter(
     };
     let state = Box::new(ConfigIterState {
         keys,
-        key: CString::new("").expect("cstring"),
-        path: CString::new("").expect("cstring"),
+        key: CString::default(),
+        path: CString::default(),
         prefix,
     });
     unsafe {

@@ -16,9 +16,17 @@ pub(crate) struct DictionaryState {
     pub(crate) named: HashMap<String, Arc<Dictionary>>,
 }
 
-pub(crate) fn dictionaries() -> &'static Mutex<HashMap<u64, DictionaryState>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<u64, DictionaryState>>> = OnceLock::new();
+pub(crate) fn dictionaries() -> &'static Mutex<HashMap<u64, Arc<Mutex<DictionaryState>>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<u64, Arc<Mutex<DictionaryState>>>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn dictionary_handle(id: u64) -> Option<Arc<Mutex<DictionaryState>>> {
+    dictionaries()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&id)
+        .cloned()
 }
 
 pub(crate) fn remove_dictionaries(ids: &[u64]) {
@@ -101,12 +109,14 @@ pub(crate) fn native_dict_lookup(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         Value::Int(limit) if limit > 0 => limit as usize,
         _ => 0,
     };
-    let (count, entries) = {
-        let registry = dictionaries().lock().expect("dictionary registry");
-        registry
-            .get(&id)
-            .map(|state| state.dict.lookup_words_iter(&code, predictive, limit))
-            .unwrap_or_default()
+    let (count, entries) = match dictionary_handle(id) {
+        Some(handle) => {
+            let state = handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.dict.lookup_words_iter(&code, predictive, limit)
+        }
+        None => (0, Vec::new()),
     };
     let encoded = encode_entries(&entries);
     let blob = str_value(vm, &encoded);
@@ -125,12 +135,14 @@ pub(crate) fn native_dict_entries(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u3
         Value::Int(limit) if limit > 0 => limit as usize,
         _ => 0,
     };
-    let entries = {
-        let registry = dictionaries().lock().expect("dictionary registry");
-        registry
-            .get(&id)
-            .map(|state| state.dict.lookup_words_iter(&code, predictive, limit).1)
-            .unwrap_or_default()
+    let entries = match dictionary_handle(id) {
+        Some(handle) => {
+            let state = handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.dict.lookup_words_iter(&code, predictive, limit).1
+        }
+        None => Vec::new(),
     };
     let encoded = encode_entries(&entries);
     let blob = str_value(vm, &encoded);
@@ -149,37 +161,41 @@ pub(crate) fn native_named_dict_entries(vm: &mut Vm, fs: u32, nargs: u32) -> Res
         Value::Int(limit) if limit > 0 => limit as usize,
         _ => 0,
     };
-    let entries = {
-        let mut registry = dictionaries().lock().expect("dictionary registry");
-        let Some(state) = registry.get_mut(&id) else {
-            return Ok(vm.nat_return(fs, &[Value::Nil]));
-        };
-        if namespace.is_empty() {
-            state.dict.lookup_words_iter(&code, predictive, limit).1
-        } else {
-            if !state.named.contains_key(&namespace) {
-                let data_dir = data_dirs().lock().expect("data dirs").get(&id).cloned();
-                if let Some(dir) = data_dir {
-                    let table = dir.join(format!("{namespace}.table.bin"));
-                    let prism = dir.join(format!("{namespace}.prism.bin"));
-                    match Dictionary::open(&table, &prism) {
-                        Ok(dict) => {
-                            state.named.insert(namespace.clone(), Arc::new(dict));
-                        }
-                        Err(error) => {
-                            eprintln!(
-                                "lua named dictionary {namespace} {}: {error}",
-                                table.display()
-                            );
-                        }
+    let Some(handle) = dictionary_handle(id) else {
+        return Ok(vm.nat_return(fs, &[Value::Nil]));
+    };
+    let mut state = handle
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entries = if namespace.is_empty() {
+        state.dict.lookup_words_iter(&code, predictive, limit).1
+    } else {
+        if !state.named.contains_key(&namespace) {
+            let data_dir = data_dirs()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(&id)
+                .cloned();
+            if let Some(dir) = data_dir {
+                let table = dir.join(format!("{namespace}.table.bin"));
+                let prism = dir.join(format!("{namespace}.prism.bin"));
+                match Dictionary::open(&table, &prism) {
+                    Ok(dict) => {
+                        state.named.insert(namespace.clone(), Arc::new(dict));
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "lua named dictionary {namespace} {}: {error}",
+                            table.display()
+                        );
                     }
                 }
             }
-            let Some(dict) = state.named.get(&namespace) else {
-                return Ok(vm.nat_return(fs, &[Value::Nil]));
-            };
-            dict.lookup_words_iter(&code, predictive, limit).1
         }
+        let Some(dict) = state.named.get(&namespace) else {
+            return Ok(vm.nat_return(fs, &[Value::Nil]));
+        };
+        dict.lookup_words_iter(&code, predictive, limit).1
     };
     let encoded = encode_entries(&entries);
     let blob = str_value(vm, &encoded);
@@ -203,13 +219,18 @@ pub(crate) fn native_user_lookup(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         Value::Int(limit) if limit > 0 => limit as usize,
         _ => 0,
     };
-    let entries = {
-        let registry = dictionaries().lock().expect("dictionary registry");
-        registry
-            .get(&id)
-            .and_then(|state| state.user.as_ref())
-            .map(|user| user.lookup_words_cpp(&code, predictive, limit))
-            .unwrap_or_default()
+    let entries = match dictionary_handle(id) {
+        Some(handle) => {
+            let state = handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state
+                .user
+                .as_ref()
+                .map(|user| user.lookup_words_cpp(&code, predictive, limit))
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
     };
     let encoded = encode_entries(&entries);
     let blob = str_value(vm, &encoded);
@@ -240,12 +261,17 @@ pub(crate) fn native_user_update(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         code,
         ..dict::user_dictionary::DictEntry::default()
     };
-    let updated = {
-        let mut registry = dictionaries().lock().expect("dictionary registry");
-        registry
-            .get_mut(&id)
-            .and_then(|state| state.user.as_mut())
-            .is_some_and(|user| user.update_entry_with_prefix(&entry, commits, &prefix))
+    let updated = match dictionary_handle(id) {
+        Some(handle) => {
+            let mut state = handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state
+                .user
+                .as_mut()
+                .is_some_and(|user| user.update_entry_with_prefix(&entry, commits, &prefix))
+        }
+        None => false,
     };
     Ok(vm.nat_return(fs, &[Value::Bool(updated)]))
 }
@@ -257,17 +283,22 @@ pub(crate) fn native_user_transaction(vm: &mut Vm, fs: u32, nargs: u32) -> Resul
         _ => return Ok(vm.nat_return(fs, &[Value::Bool(false)])),
     };
     let op = byte_string(&vm.nat_arg(fs, nargs, 1));
-    let result = {
-        let mut registry = dictionaries().lock().expect("dictionary registry");
-        let Some(user) = registry.get_mut(&id).and_then(|state| state.user.as_mut()) else {
-            return Ok(vm.nat_return(fs, &[Value::Bool(false)]));
-        };
-        match op.as_str() {
-            "start" => user.new_transaction(),
-            "finish" => user.commit_pending_transaction(),
-            "discard" => user.revert_recent_transaction(),
-            _ => false,
+    let result = match dictionary_handle(id) {
+        Some(handle) => {
+            let mut state = handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(user) = state.user.as_mut() else {
+                return Ok(vm.nat_return(fs, &[Value::Bool(false)]));
+            };
+            match op.as_str() {
+                "start" => user.new_transaction(),
+                "finish" => user.commit_pending_transaction(),
+                "discard" => user.revert_recent_transaction(),
+                _ => false,
+            }
         }
+        None => false,
     };
     Ok(vm.nat_return(fs, &[Value::Bool(result)]))
 }
@@ -281,12 +312,12 @@ pub(crate) fn native_dict_info(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, 
             return Ok(vm.nat_return(fs, &[Value::Bool(false), empty, Value::Bool(false)]));
         }
     };
-    let info = {
-        let registry = dictionaries().lock().expect("dictionary registry");
-        registry
-            .get(&id)
-            .map(|state| (state.dict_name.clone(), state.dict.loaded()))
-    };
+    let info = dictionary_handle(id).map(|handle| {
+        let state = handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (state.dict_name.clone(), state.dict.loaded())
+    });
     match info {
         Some((name, loaded)) => {
             let name = str_value(vm, &name);
@@ -311,15 +342,15 @@ pub(crate) fn native_user_info(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, 
             ));
         }
     };
-    let info = {
-        let registry = dictionaries().lock().expect("dictionary registry");
-        registry.get(&id).and_then(|state| {
-            state
-                .user
-                .as_ref()
-                .map(|user| (state.user_name.clone(), user.loaded(), user.tick() as i64))
-        })
-    };
+    let info = dictionary_handle(id).and_then(|handle| {
+        let state = handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state
+            .user
+            .as_ref()
+            .map(|user| (state.user_name.clone(), user.loaded(), user.tick() as i64))
+    });
     match info {
         Some((name, loaded, tick)) => {
             let name = str_value(vm, &name);
@@ -356,16 +387,16 @@ pub(crate) fn native_dict_decode(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
     };
     let code = parse_code_csv(&byte_string(&vm.nat_arg(fs, nargs, 1)));
     let mut out = String::new();
-    {
-        let registry = dictionaries().lock().expect("dictionary registry");
-        if let Some(state) = registry.get(&id) {
-            for syllable_id in code {
-                let syllable = state.dict.table().get_syllable_by_id(syllable_id);
-                if syllable.is_empty() {
-                    break;
-                }
-                push_token(&mut out, &syllable);
+    if let Some(handle) = dictionary_handle(id) {
+        let state = handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for syllable_id in code {
+            let syllable = state.dict.table().get_syllable_by_id(syllable_id);
+            if syllable.is_empty() {
+                break;
             }
+            push_token(&mut out, &syllable);
         }
     }
     let blob = str_value(vm, &out);

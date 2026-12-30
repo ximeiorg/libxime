@@ -44,21 +44,24 @@ impl UserConfig {
     }
 
     pub fn get_bool(&self, key: &str) -> Option<bool> {
-        self.disk_config()
-            .unwrap_or_else(|| self.config.clone())
-            .get_bool(key)
+        match self.disk_config() {
+            Some(config) => config.get_bool(key),
+            None => self.config.get_bool(key),
+        }
     }
 
     pub fn get_int(&self, key: &str) -> Option<i64> {
-        self.disk_config()
-            .unwrap_or_else(|| self.config.clone())
-            .get_int(key)
+        match self.disk_config() {
+            Some(config) => config.get_int(key),
+            None => self.config.get_int(key),
+        }
     }
 
     pub fn get_string(&self, key: &str) -> Option<String> {
-        self.disk_config()
-            .unwrap_or_else(|| self.config.clone())
-            .get_string(key)
+        match self.disk_config() {
+            Some(config) => config.get_string(key),
+            None => self.config.get_string(key),
+        }
     }
 
     pub fn set_bool(&mut self, key: &str, value: bool) {

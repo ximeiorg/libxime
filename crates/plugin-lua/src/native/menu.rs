@@ -40,11 +40,14 @@ pub(crate) fn native_lua_menu_candidate(vm: &mut Vm, fs: u32, nargs: u32) -> Res
     let Ok(guard) = registry.lock() else {
         return Ok(vm.nat_return(fs, &[Value::Nil]));
     };
-    let blob = guard
+    let candidate = guard
         .get(&runtime_id)
         .and_then(|slots| slots.get(&slot))
         .and_then(|candidates| candidates.get(index as usize))
-        .map(encode_candidate_blob)
+        .cloned();
+    drop(guard);
+    let blob = candidate
+        .map(|candidate| encode_candidate_blob(&candidate))
         .unwrap_or_default();
     let value = Value::Str(vm.heap.intern(blob.as_bytes()));
     Ok(vm.nat_return(fs, &[value]))

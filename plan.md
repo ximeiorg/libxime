@@ -432,6 +432,8 @@
   - [x] 2026-12-29（D-161）：有界日志——`common::logging` 单文件 4 MiB 上限（超出截断重写，避免长期运行日志无限增长）；`luna-core` Lua `warn` 拼接缓冲 64 KiB、内存 `warn_log` 仅保留最近 256 条。新增大小上限与警告上限测试。其余 W8.2 子项待继续。
   - [x] 2026-12-29（D-162）：消除永久缓存——`LuaRuntime` 按 `runtime_id` 跟踪并计入 `Drop` 回收全部原生句柄（正则/OpenCC/反查/用户库/访问器/Projection/词典/菜单快照），配置 arena 改为每 runtime 独立持有随析构释放；`plugin-t9` 拼音码缓存加 4096 上限；C API `input_cache` 随会话销毁/清理移除。新增 `runtime_drop_releases_native_registries`、`pinyin_code_cache_is_bounded` 测试。其余 W8.2 子项待继续。
   - [x] 2026-12-29：OpenCC `ocd2` 读取改用 `Trie::read` 消除 `Box::leak`；schema config 文件缓存加 64 条淘汰上限并支持部署清空。剩余：dict 进程级缓存与生产路径 `expect/unwrap` 清理。
+  - [x] 2026-12-30（D-163）：清理生产路径 `expect/unwrap`（`crates/*/src` 除 vendored `luna-core` 外为 0）：193 处锁中毒恢复为 `into_inner`，引擎/JNI/字节解析/字符串表全部改为安全降级或显式错误；收窄 Lua 原生注册表全局锁（词典/用户库/访问器/Projection 改 `Arc<Mutex<..>>` 按句柄加锁，正则/OpenCC/反查/菜单快照在锁外匹配与编码）。其余 W8.2 子项（dict 共享缓存策略、重复映射/整表克隆）待继续。
+  - [x] 2026-12-30（D-164）：重复映射与整表克隆审计——T9 三处拼音→数字映射收口到 `pinyin_map::letter_to_digit`；`UserDictionary` 事务由整表快照改为变更键撤销日志；标点按键/切换菜单不再克隆整份 schema 配置；提交历史与全量菜单候选改为借用/切片遍历；`UserConfig` 读取不再克隆整份内存配置。剩：`dict` 进程级共享缓存策略确认。
 - [ ] W8.3 长稳/压力：大量用户词、多会话、方案反复切换、损坏数据库、大 grammar、连续 T9 撤销。
 - [ ] W8.4 更新 README、schema-coverage 等文档，只将已通过差分和真实回放的项标为完成。
 - [ ] W8.5 发布候选在 Windows 实机回归基本输入、已有修复与主要方案，再按正常部署流程安装。

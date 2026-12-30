@@ -742,14 +742,14 @@ impl Session {
                         .switcher
                         .context
                         .menu_mut()?
-                        .all_candidates()
+                        .all_candidates_slice()
                         .iter()
                         .map(|c| (c.text().to_string(), c.comment()))
                         .collect::<Vec<_>>()
                         .into();
                 };
                 let mut menu = cell.borrow_mut();
-                menu.all_candidates()
+                menu.all_candidates_slice()
                     .iter()
                     .map(|c| (c.text().to_string(), c.comment()))
                     .collect()
@@ -761,7 +761,7 @@ impl Session {
                 .switcher
                 .context
                 .menu_mut()?
-                .all_candidates()
+                .all_candidates_slice()
                 .iter()
                 .map(|c| (c.text().to_string(), c.comment()))
                 .collect();
@@ -776,7 +776,7 @@ impl Session {
         {
             let mut menu = cell.borrow_mut();
             let items: Vec<(String, String)> = menu
-                .all_candidates()
+                .all_candidates_slice()
                 .iter()
                 .map(|c| (c.text().to_string(), c.comment()))
                 .collect();
@@ -788,7 +788,7 @@ impl Session {
             .engine
             .context_mut()
             .menu_mut()?
-            .all_candidates()
+            .all_candidates_slice()
             .iter()
             .map(|c| (c.text().to_string(), c.comment()))
             .collect();

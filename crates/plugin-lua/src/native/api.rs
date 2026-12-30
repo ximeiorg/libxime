@@ -80,8 +80,8 @@ pub(crate) fn native_api_regex_match(vm: &mut Vm, fs: u32, nargs: u32) -> Result
     let pattern = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
     let re = compile_pattern(&pattern)?;
     let whole = re.captures(&text).is_some_and(|caps| {
-        let m = caps.get(0).expect("capture group 0");
-        m.start() == 0 && m.end() == text.len()
+        caps.get(0)
+            .is_some_and(|m| m.start() == 0 && m.end() == text.len())
     });
     Ok(vm.nat_return(fs, &[Value::Bool(whole)]))
 }

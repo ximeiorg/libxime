@@ -27,7 +27,10 @@ impl Registry {
     where
         C: Any + Send + Sync,
     {
-        let mut components = self.components.lock().expect("registry poisoned");
+        let mut components = self
+            .components
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         components.insert(name.to_string(), component);
     }
 
@@ -36,7 +39,10 @@ impl Registry {
     where
         C: Any + Send + Sync,
     {
-        let components = self.components.lock().expect("registry poisoned");
+        let components = self
+            .components
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         components
             .get(name)
             .cloned()
@@ -44,12 +50,18 @@ impl Registry {
     }
 
     pub fn unregister(&self, name: &str) {
-        let mut components = self.components.lock().expect("registry poisoned");
+        let mut components = self
+            .components
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         components.remove(name);
     }
 
     pub fn contains(&self, name: &str) -> bool {
-        let components = self.components.lock().expect("registry poisoned");
+        let components = self
+            .components
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         components.contains_key(name)
     }
 }

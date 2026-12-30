@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use config::ConfigItem;
+use config::{Config, ConfigItem};
 
 use crate::candidate::CandidatePtr;
 use crate::condition::condition_matches;
@@ -115,6 +115,11 @@ impl Engine {
 
     pub fn context_mut(&mut self) -> &mut Context {
         &mut self.context
+    }
+
+    /// 同时借用真实上下文与方案配置，避免调用方为拆借用而整份克隆配置。
+    pub fn with_context_and_config<R>(&mut self, f: impl FnOnce(&mut Context, &Config) -> R) -> R {
+        f(&mut self.context, self.schema.config())
     }
 
     /// 引擎实际装配的翻译器里是否有指定类。
@@ -322,9 +327,9 @@ impl Engine {
                 if self.segmentor_instances[index].is_none() {
                     self.segmentor_instances[index] = Some(factory());
                 }
-                let segmentor = self.segmentor_instances[index]
-                    .as_mut()
-                    .expect("segmentor instance");
+                let Some(segmentor) = self.segmentor_instances[index].as_mut() else {
+                    continue;
+                };
                 if !segmentor.proceed(segmentation, &self.context) {
                     break;
                 }
@@ -401,9 +406,9 @@ impl Engine {
                 if self.filter_instances[f_index].is_none() {
                     self.filter_instances[f_index] = Some(factory());
                 }
-                let filter = self.filter_instances[f_index]
-                    .as_mut()
-                    .expect("filter instance");
+                let Some(filter) = self.filter_instances[f_index].as_mut() else {
+                    continue;
+                };
                 if filter.applies_to_segment(&segmentation.segments()[index]) {
                     menu.add_filter(filter.as_mut(), &input, &self.context);
                 }
@@ -659,9 +664,9 @@ impl Engine {
                     if self.filter_instances[f_index].is_none() {
                         self.filter_instances[f_index] = Some(factory());
                     }
-                    let filter = self.filter_instances[f_index]
-                        .as_mut()
-                        .expect("filter instance");
+                    let Some(filter) = self.filter_instances[f_index].as_mut() else {
+                        continue;
+                    };
                     current =
                         filter.apply_with_context(current, &mut candidates, &input, &self.context);
                 }
@@ -728,10 +733,10 @@ impl Engine {
                 };
                 processor_instances[index] = Some(factory());
             }
-            let result = processor_instances[index]
-                .as_mut()
-                .expect("processor instance")
-                .process_key(key, context, config);
+            let Some(processor) = processor_instances[index].as_mut() else {
+                continue;
+            };
+            let result = processor.process_key(key, context, config);
             match result {
                 // 只跳出 processor 链，仍会跑 post_processors 并通知未处理键。
                 ProcessResult::Rejected => break,
@@ -750,10 +755,10 @@ impl Engine {
                 };
                 post_processor_instances[index] = Some(factory());
             }
-            let result = post_processor_instances[index]
-                .as_mut()
-                .expect("processor instance")
-                .process_key(key, context, config);
+            let Some(processor) = post_processor_instances[index].as_mut() else {
+                continue;
+            };
+            let result = processor.process_key(key, context, config);
             match result {
                 ProcessResult::Rejected => break,
                 ProcessResult::Accepted => return true,

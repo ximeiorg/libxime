@@ -62,7 +62,9 @@ fn state() -> &'static Mutex<LoggerState> {
 }
 
 pub fn initialize(app_name: &str, min_log_level: i32, log_dir: Option<&Path>) {
-    let mut state = state().lock().expect("logger");
+    let mut state = state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if state.initialized {
         return;
     }
@@ -87,7 +89,9 @@ pub fn initialize(app_name: &str, min_log_level: i32, log_dir: Option<&Path>) {
 }
 
 pub fn shutdown() {
-    let mut state = state().lock().expect("logger");
+    let mut state = state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     state.initialized = false;
     state.log_dirs.clear();
     state.files = [None, None, None, None];
@@ -95,16 +99,23 @@ pub fn shutdown() {
 }
 
 pub fn is_initialized() -> bool {
-    state().lock().expect("logger").initialized
+    state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .initialized
 }
 
 pub fn is_log_to_stderr() -> bool {
-    let state = state().lock().expect("logger");
+    let state = state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     state.log_dirs.is_empty()
 }
 
 pub fn logging_directories() -> Vec<String> {
-    let state = state().lock().expect("logger");
+    let state = state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     state
         .log_dirs
         .iter()
@@ -149,7 +160,9 @@ pub fn log_every_n(
 }
 
 pub fn log_message(severity: LogSeverity, file: &str, line: i32, message: &str) {
-    let mut state = state().lock().expect("logger");
+    let mut state = state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if !state.initialized || severity < state.min_level {
         return;
     }

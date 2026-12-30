@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use dict::dictionary::Dictionary;
 use engine::candidate::CandidatePtr;
@@ -116,16 +116,19 @@ impl LuaRuntime {
     ) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        dictionaries().lock().expect("dictionary registry").insert(
-            id,
-            DictionaryState {
-                dict: dictionary,
-                dict_name: dict_name.into(),
-                user,
-                user_name: user_name.into(),
-                named: HashMap::new(),
-            },
-        );
+        dictionaries()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                id,
+                Arc::new(Mutex::new(DictionaryState {
+                    dict: dictionary,
+                    dict_name: dict_name.into(),
+                    user,
+                    user_name: user_name.into(),
+                    named: HashMap::new(),
+                })),
+            );
         let runtime_id = self.runtime_id;
         crate::native::resources::record(runtime_id, |resources| resources.dictionary(id));
         self.dictionary_id.store(id, Ordering::Relaxed);
@@ -428,7 +431,7 @@ impl LuaRuntime {
         if id != 0 {
             data_dirs()
                 .lock()
-                .expect("data dirs")
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .insert(id, dir.into());
         }
     }
@@ -462,7 +465,7 @@ impl LuaRuntime {
         if id != 0 {
             reverses()
                 .lock()
-                .expect("reverse registry")
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .entry(id)
                 .or_default()
                 .insert(name.to_string(), Arc::new(db));

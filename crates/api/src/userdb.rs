@@ -58,14 +58,18 @@ impl UserDbWriter {
                 };
             loop {
                 let batch: Vec<UserDbOp> = {
-                    let mut queue = worker_queue.lock().expect("user db queue");
+                    let mut queue = worker_queue
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     std::mem::take(&mut *queue)
                 };
                 apply(&mut db, batch, dirty_owner.as_ref());
                 if worker_stop.load(std::sync::atomic::Ordering::SeqCst) {
                     // 收尾：把退出前又投递进来的写完再走。
                     let rest: Vec<UserDbOp> = {
-                        let mut queue = worker_queue.lock().expect("user db queue");
+                        let mut queue = worker_queue
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
                         std::mem::take(&mut *queue)
                     };
                     if rest.is_empty() {

@@ -47,7 +47,7 @@ const PINYIN_LIST: &[&str] = &[
 
 const MAX_PINYIN_LEN: usize = 6;
 
-fn letter_to_digit(ch: char) -> Option<char> {
+pub(crate) fn letter_to_digit(ch: char) -> Option<char> {
     match ch.to_ascii_lowercase() {
         'a'..='c' => Some('2'),
         'd'..='f' => Some('3'),

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use dict::user_db::{LevelDbUserDb, PlainUserDb};
 use luna_core::runtime::value::Value;
@@ -76,9 +76,17 @@ impl LuaUserDb {
     }
 }
 
-fn user_dbs() -> &'static Mutex<HashMap<u64, LuaUserDb>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<u64, LuaUserDb>>> = OnceLock::new();
+fn user_dbs() -> &'static Mutex<HashMap<u64, Arc<Mutex<LuaUserDb>>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<u64, Arc<Mutex<LuaUserDb>>>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn user_db_handle(id: u64) -> Option<Arc<Mutex<LuaUserDb>>> {
+    user_dbs()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&id)
+        .cloned()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -137,9 +145,17 @@ impl LuaDbAccessor {
     }
 }
 
-fn accessors() -> &'static Mutex<HashMap<u64, LuaDbAccessor>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<u64, LuaDbAccessor>>> = OnceLock::new();
+fn accessors() -> &'static Mutex<HashMap<u64, Arc<Mutex<LuaDbAccessor>>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<u64, Arc<Mutex<LuaDbAccessor>>>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn accessor_handle(id: u64) -> Option<Arc<Mutex<LuaDbAccessor>>> {
+    accessors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&id)
+        .cloned()
 }
 
 pub(crate) fn remove_entries(user_db_ids: &[u64], accessor_ids: &[u64]) {
@@ -220,16 +236,19 @@ pub(crate) fn native_userdb_new(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32,
         _ => return Ok(vm.nat_return(fs, &[Value::Int(0)])),
     };
     let id = next_userdb_id();
-    user_dbs().lock().expect("userdb registry").insert(
-        id,
-        LuaUserDb {
-            name,
-            file_path,
-            backend,
-            read_only: false,
-            disabled: false,
-        },
-    );
+    user_dbs()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            id,
+            Arc::new(Mutex::new(LuaUserDb {
+                name,
+                file_path,
+                backend,
+                read_only: false,
+                disabled: false,
+            })),
+        );
     let runtime_id = vm.host_id();
     resources::record(runtime_id, |resources| resources.user_db(id));
     Ok(vm.nat_return(fs, &[Value::Int(id as i64)]))
@@ -239,10 +258,12 @@ pub(crate) fn native_userdb_open(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
     let Some(id) = arg_id(vm, fs, nargs, 0) else {
         return Ok(vm.nat_return(fs, &[bool_value(false)]));
     };
-    let mut registry = user_dbs().lock().expect("userdb registry");
-    let Some(db) = registry.get_mut(&id) else {
+    let Some(handle) = user_db_handle(id) else {
         return Ok(vm.nat_return(fs, &[bool_value(false)]));
     };
+    let mut db = handle
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if db.loaded() {
         return Ok(vm.nat_return(fs, &[bool_value(false)]));
     }
@@ -267,10 +288,12 @@ pub(crate) fn native_userdb_open_read_only(
     let Some(id) = arg_id(vm, fs, nargs, 0) else {
         return Ok(vm.nat_return(fs, &[bool_value(false)]));
     };
-    let mut registry = user_dbs().lock().expect("userdb registry");
-    let Some(db) = registry.get_mut(&id) else {
+    let Some(handle) = user_db_handle(id) else {
         return Ok(vm.nat_return(fs, &[bool_value(false)]));
     };
+    let mut db = handle
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if db.loaded() {
         return Ok(vm.nat_return(fs, &[bool_value(false)]));
     }
@@ -291,10 +314,12 @@ pub(crate) fn native_userdb_close(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u3
     let Some(id) = arg_id(vm, fs, nargs, 0) else {
         return Ok(vm.nat_return(fs, &[bool_value(false)]));
     };
-    let mut registry = user_dbs().lock().expect("userdb registry");
-    let Some(db) = registry.get_mut(&id) else {
+    let Some(handle) = user_db_handle(id) else {
         return Ok(vm.nat_return(fs, &[bool_value(false)]));
     };
+    let mut db = handle
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let ok = match &mut db.backend {
         Backend::Level(level) => level.close(),
         Backend::Plain(plain) => plain.close(),
@@ -311,11 +336,12 @@ pub(crate) fn native_userdb_update(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u
     };
     let key = arg_text(vm, fs, nargs, 1);
     let value = arg_text(vm, fs, nargs, 2);
-    let ok = user_dbs()
-        .lock()
-        .expect("userdb registry")
-        .get_mut(&id)
-        .is_some_and(|db| db.update(&key, &value));
+    let ok = user_db_handle(id).is_some_and(|handle| {
+        handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .update(&key, &value)
+    });
     Ok(vm.nat_return(fs, &[bool_value(ok)]))
 }
 
@@ -324,11 +350,12 @@ pub(crate) fn native_userdb_erase(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u3
         return Ok(vm.nat_return(fs, &[bool_value(false)]));
     };
     let key = arg_text(vm, fs, nargs, 1);
-    let ok = user_dbs()
-        .lock()
-        .expect("userdb registry")
-        .get_mut(&id)
-        .is_some_and(|db| db.erase(&key));
+    let ok = user_db_handle(id).is_some_and(|handle| {
+        handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .erase(&key)
+    });
     Ok(vm.nat_return(fs, &[bool_value(ok)]))
 }
 
@@ -337,11 +364,12 @@ pub(crate) fn native_userdb_fetch(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u3
         return Ok(vm.nat_return(fs, &[Value::Nil]));
     };
     let key = arg_text(vm, fs, nargs, 1);
-    let value = user_dbs()
-        .lock()
-        .expect("userdb registry")
-        .get_mut(&id)
-        .and_then(|db| db.fetch(&key));
+    let value = user_db_handle(id).and_then(|handle| {
+        handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .fetch(&key)
+    });
     match value {
         Some(value) => {
             let value = Value::Str(vm.heap.intern(value.as_bytes()));
@@ -355,19 +383,23 @@ pub(crate) fn native_userdb_loaded(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u
     let Some(id) = arg_id(vm, fs, nargs, 0) else {
         return Ok(vm.nat_return(fs, &[bool_value(false)]));
     };
-    let loaded = user_dbs()
-        .lock()
-        .expect("userdb registry")
-        .get(&id)
-        .is_some_and(LuaUserDb::loaded);
+    let loaded = user_db_handle(id).is_some_and(|handle| {
+        handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .loaded()
+    });
     Ok(vm.nat_return(fs, &[bool_value(loaded)]))
 }
 
 fn set_disabled(vm: &mut Vm, fs: u32, nargs: u32, disabled: bool) -> Result<u32, LuaError> {
     if let Some(id) = arg_id(vm, fs, nargs, 0)
-        && let Some(db) = user_dbs().lock().expect("userdb registry").get_mut(&id)
+        && let Some(handle) = user_db_handle(id)
     {
-        db.disabled = disabled;
+        handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .disabled = disabled;
     }
     Ok(vm.nat_return(fs, &[]))
 }
@@ -382,9 +414,12 @@ pub(crate) fn native_userdb_enable(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u
 
 /// `(name, file_name, loaded, read_only, disabled)`。
 pub(crate) fn native_userdb_info(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, LuaError> {
-    let info = arg_id(vm, fs, nargs, 0).and_then(|id| {
-        let registry = user_dbs().lock().expect("userdb registry");
-        registry.get(&id).map(|db| {
+    let info = arg_id(vm, fs, nargs, 0)
+        .and_then(user_db_handle)
+        .map(|handle| {
+            let db = handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             (
                 db.name.clone(),
                 db.file_path.to_string_lossy().to_string(),
@@ -392,8 +427,7 @@ pub(crate) fn native_userdb_info(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
                 db.read_only,
                 db.disabled,
             )
-        })
-    });
+        });
     let Some((name, file_name, loaded, read_only, disabled)) = info else {
         let empty = Value::Str(vm.heap.intern(b""));
         return Ok(vm.nat_return(
@@ -428,32 +462,35 @@ pub(crate) fn native_userdb_query(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u3
         return Ok(vm.nat_return(fs, &[Value::Int(0)]));
     };
     let prefix = arg_text(vm, fs, nargs, 1);
-    let rows = {
-        let mut registry = user_dbs().lock().expect("userdb registry");
-        let Some(db) = registry.get_mut(&id) else {
-            return Ok(vm.nat_return(fs, &[Value::Int(0)]));
-        };
+    let Some(handle) = user_db_handle(id) else {
+        return Ok(vm.nat_return(fs, &[Value::Int(0)]));
+    };
+    let (kind, mut rows) = {
+        let mut db = handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !db.loaded() {
             return Ok(vm.nat_return(fs, &[Value::Int(0)]));
         }
-        let (kind, mut rows) = db.rows();
-        // LevelDB 的迭代顺序为字节序；TextDb 的 BTreeMap 按 Rust `str`
-        // 字典序（两者对 UTF-8 均为字节序）。
-        rows.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-        (kind, rows)
+        db.rows()
     };
-    let (kind, rows) = rows;
+    // LevelDB 的迭代顺序为字节序；TextDb 的 BTreeMap 按 Rust `str`
+    // 字典序（两者对 UTF-8 均为字节序）。
+    rows.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     let cursor = rows.partition_point(|(key, _)| key.as_str() < prefix.as_str());
     let accessor_id = next_userdb_id();
-    accessors().lock().expect("accessor registry").insert(
-        accessor_id,
-        LuaDbAccessor {
-            kind,
-            prefix,
-            rows,
-            cursor,
-        },
-    );
+    accessors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            accessor_id,
+            Arc::new(Mutex::new(LuaDbAccessor {
+                kind,
+                prefix,
+                rows,
+                cursor,
+            })),
+        );
     let runtime_id = vm.host_id();
     resources::record(runtime_id, |resources| resources.accessor(accessor_id));
     Ok(vm.nat_return(fs, &[Value::Int(accessor_id as i64)]))
@@ -467,11 +504,12 @@ pub(crate) fn native_userdb_accessor_reset(
     let Some(id) = arg_id(vm, fs, nargs, 0) else {
         return Ok(vm.nat_return(fs, &[bool_value(false)]));
     };
-    let ok = accessors()
-        .lock()
-        .expect("accessor registry")
-        .get_mut(&id)
-        .is_some_and(LuaDbAccessor::reset);
+    let ok = accessor_handle(id).is_some_and(|handle| {
+        handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .reset()
+    });
     Ok(vm.nat_return(fs, &[bool_value(ok)]))
 }
 
@@ -484,11 +522,12 @@ pub(crate) fn native_userdb_accessor_jump(
         return Ok(vm.nat_return(fs, &[bool_value(false)]));
     };
     let key = arg_text(vm, fs, nargs, 1);
-    let ok = accessors()
-        .lock()
-        .expect("accessor registry")
-        .get_mut(&id)
-        .is_some_and(|accessor| accessor.jump(&key));
+    let ok = accessor_handle(id).is_some_and(|handle| {
+        handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .jump(&key)
+    });
     Ok(vm.nat_return(fs, &[bool_value(ok)]))
 }
 
@@ -501,11 +540,12 @@ pub(crate) fn native_userdb_accessor_next(
     let Some(id) = arg_id(vm, fs, nargs, 0) else {
         return Ok(vm.nat_return(fs, &[]));
     };
-    let row = accessors()
-        .lock()
-        .expect("accessor registry")
-        .get_mut(&id)
-        .and_then(LuaDbAccessor::next);
+    let row = accessor_handle(id).and_then(|handle| {
+        handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .next()
+    });
     let Some((key, value)) = row else {
         return Ok(vm.nat_return(fs, &[]));
     };

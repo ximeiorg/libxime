@@ -36,10 +36,10 @@ impl PredictDb {
         if !format.starts_with(FORMAT_PREFIX) {
             return Err(std::io::Error::other("invalid predict metadata"));
         }
-        let key_offset = i32::from_le_bytes(bytes[36..40].try_into().unwrap());
-        let key_size = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
-        let value_offset = i32::from_le_bytes(bytes[44..48].try_into().unwrap());
-        let value_size = u32::from_le_bytes(bytes[48..52].try_into().unwrap()) as usize;
+        let key_offset = i32::from_le_bytes(bytes[36..40].try_into().unwrap_or([0; 4]));
+        let key_size = u32::from_le_bytes(bytes[40..44].try_into().unwrap_or([0; 4])) as usize;
+        let value_offset = i32::from_le_bytes(bytes[44..48].try_into().unwrap_or([0; 4]));
+        let value_size = u32::from_le_bytes(bytes[48..52].try_into().unwrap_or([0; 4])) as usize;
         let key_start = offset_base(36, key_offset)?;
         let key_end = key_start
             .checked_add(key_size * 4)
@@ -78,7 +78,10 @@ impl PredictDb {
         let Some(size_bytes) = self.bytes.get(offset..offset + 4) else {
             return Vec::new();
         };
-        let size = u32::from_le_bytes(size_bytes.try_into().unwrap()) as usize;
+        let Ok(size_bytes) = <[u8; 4]>::try_from(size_bytes) else {
+            return Vec::new();
+        };
+        let size = u32::from_le_bytes(size_bytes) as usize;
         let entries_start = offset + 4;
         let entries_end = entries_start.saturating_add(size * std::mem::size_of::<Entry>());
         let Some(entries) = self.bytes.get(entries_start..entries_end) else {
@@ -216,7 +219,7 @@ impl PredictBuilder {
             .iter()
             .map(|key| (key.as_bytes().to_vec(), 0))
             .collect();
-        let placeholder_image = DartsBuilder::build(&placeholder).expect("predict key trie");
+        let placeholder_image = DartsBuilder::build(&placeholder).unwrap_or_default();
         let key_start = align8(52);
         let value_start = align8(key_start + placeholder_image.len());
         let mut cursor = align8(value_start + value_image.len());
@@ -233,7 +236,7 @@ impl PredictBuilder {
             .zip(offsets.iter())
             .map(|(key, offset)| (key.as_bytes().to_vec(), *offset))
             .collect();
-        let key_image = DartsBuilder::build(&entries).expect("predict key trie");
+        let key_image = DartsBuilder::build(&entries).unwrap_or_default();
 
         let mut data = vec![0u8; 52];
         data[.."Rime::Predict/1.0".len()].copy_from_slice(b"Rime::Predict/1.0");
