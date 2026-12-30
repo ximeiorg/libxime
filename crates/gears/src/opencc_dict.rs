@@ -31,11 +31,11 @@ impl MarisaDict {
     fn open(path: &Path) -> Option<Self> {
         let bytes = std::fs::read(path).ok()?;
         let body = bytes.strip_prefix(OCD2_HEADER)?;
-        let leaked: &'static [u8] = Box::leak(body.to_vec().into_boxed_slice());
         let mut trie = Trie::new();
-        trie.map(leaked).ok()?;
+        let mut reader = rsmarisa::grimoire::io::Reader::from_bytes(body);
+        trie.read(&mut reader).ok()?;
         let trie_size = trie.io_size();
-        let values_data = leaked.get(trie_size..)?;
+        let values_data = body.get(trie_size..)?;
         let mut offset = 0usize;
         let num_items = read_u32(values_data, &mut offset)? as usize;
         let total_length = read_u32(values_data, &mut offset)? as usize;

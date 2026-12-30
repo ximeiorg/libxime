@@ -19,7 +19,10 @@ fn t9_dict() -> &'static Mutex<plugin_t9::digit_userdict::T9DigitUserDict> {
 }
 
 fn save_t9_dict() {
-    t9_dict().lock().expect("t9 dict").compact();
+    t9_dict()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .compact();
 }
 
 fn t9_digits(pinyin: &str) -> String {
@@ -42,7 +45,14 @@ fn session() -> &'static Mutex<Option<u64>> {
 }
 
 fn current_session_id() -> Option<u64> {
-    *session().lock().expect("session")
+    *session()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn bypass_state() -> &'static Mutex<Option<(u64, String)>> {
+    static BYPASS: OnceLock<Mutex<Option<(u64, String)>>> = OnceLock::new();
+    BYPASS.get_or_init(|| Mutex::new(None))
 }
 
 fn to_java_string(env: &mut JNIEnv<'_>, value: &str) -> jstring {
@@ -66,7 +76,9 @@ struct NativeSnapshot {
 }
 
 fn page_pairs(id: u64) -> Vec<(String, String)> {
-    let mut api = api().lock().expect("api");
+    let mut api = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     api.menu_snapshot(id)
         .filter(|menu| menu.has_menu)
         .map(|menu| menu.candidates)
@@ -89,7 +101,9 @@ fn take_snapshot() -> NativeSnapshot {
             t9_options: String::new(),
         };
     };
-    let mut api = api().lock().expect("api");
+    let mut api = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let committed = api.get_commit(id).unwrap_or_default();
     let input = api.get_input(id).unwrap_or_default();
     let preedit_info = api.preedit_info(id);
@@ -144,31 +158,45 @@ fn take_snapshot() -> NativeSnapshot {
 
 /// 关闭会话执行用户词库操作后再重建（避免 LevelDB 句柄冲突）。
 fn with_session_closed<R>(op: impl FnOnce(&mut XimeApi) -> R) -> R {
-    let old = session().lock().expect("session").take();
+    let old = session()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
     let schema_id = old.and_then(|id| {
-        let mut api = api().lock().expect("api");
+        let mut api = api()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let schema = api.get_current_schema(id).unwrap_or_default();
         let _ = api.destroy_session(id);
         (!schema.is_empty()).then_some(schema)
     });
     let result = {
-        let mut api = api().lock().expect("api");
+        let mut api = api()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         op(&mut api)
     };
     let new_id = {
-        let mut api = api().lock().expect("api");
+        let mut api = api()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let id = api.create_session();
         if let Some(schema_id) = schema_id {
             let _ = api.switch_schema(id, &schema_id);
         }
         id
     };
-    *session().lock().expect("session") = Some(new_id);
+    *session()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(new_id);
     result
 }
 
 fn user_yaml_path() -> Option<std::path::PathBuf> {
-    let dir = user_data_dir().lock().expect("user dir").clone();
+    let dir = user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     (!dir.is_empty()).then(|| std::path::Path::new(&dir).join("user.yaml"))
 }
 
@@ -209,7 +237,9 @@ fn cpp_bool_value(config: &config::Config, key: &str) -> Option<bool> {
 }
 
 fn schema_config_for_jni(schema_id: &str) -> Option<config::Config> {
-    let api = api().lock().expect("api");
+    let api = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     api.load_deployed_schema_config(schema_id)
 }
 
@@ -254,7 +284,7 @@ fn strip_legacy_t9_lines(text: &str) -> String {
     ];
     let mut out = String::new();
     let mut inside_block = false;
-    for line in text.split('\n') {
+    for line in text.split_terminator('\n') {
         let trimmed = line.trim_start_matches([' ', '\t', '\r']);
         if !inside_block && trimmed.starts_with("# >>> xime") {
             inside_block = true;
@@ -425,10 +455,16 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeInitializ
         .get_string(&shared_data_dir_arg)
         .map(String::from)
         .unwrap_or_default();
-    *user_data_dir().lock().expect("user dir") = dir.clone();
-    *shared_data_dir().lock().expect("shared dir") = shared.clone();
+    *user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = dir.clone();
+    *shared_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = shared.clone();
     {
-        let mut api = api().lock().expect("api");
+        let mut api = api()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         api.configure_traits(&TraitsConfig {
             shared_data_dir: (!shared.is_empty()).then(|| shared.clone()),
             user_data_dir: Some(dir.clone()),
@@ -450,9 +486,11 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeInitializ
             let _ = api.load_user_config(config_path);
         }
     }
-    let path = std::path::Path::new(&dir).join("t9_digit_user.userdb");
+    let path = std::path::Path::new(&dir).join("t9_digit.userdb");
     {
-        let mut dict = t9_dict().lock().expect("t9 dict");
+        let mut dict = t9_dict()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         dict.set_path(&path);
         let legacy = std::path::Path::new(&dir).join("t9_userdict.txt");
         if let Ok(text) = std::fs::read_to_string(&legacy) {
@@ -479,8 +517,13 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeCreateSes
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jboolean {
-    let id = api().lock().expect("api").create_session();
-    *session().lock().expect("session") = Some(id);
+    let id = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .create_session();
+    *session()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(id);
     JNI_TRUE
 }
 
@@ -496,7 +539,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeProcessKe
     };
     if api()
         .lock()
-        .expect("api")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .process_key(id, _keycode as u32, _mask)
     {
         JNI_TRUE
@@ -518,7 +561,11 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeSetInput(
         return JNI_FALSE;
     };
     let input: String = input.into();
-    if api().lock().expect("api").set_input(id, &input) {
+    if api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .set_input(id, &input)
+    {
         JNI_TRUE
     } else {
         JNI_FALSE
@@ -533,7 +580,11 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetInput(
     let Some(id) = current_session_id() else {
         return to_java_string(&mut env, "");
     };
-    let input = api().lock().expect("api").get_input(id).unwrap_or_default();
+    let input = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_input(id)
+        .unwrap_or_default();
     to_java_string(&mut env, &input)
 }
 
@@ -542,20 +593,10 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetCandid
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jni::sys::jobjectArray {
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let candidates: Vec<String> = page_pairs(id).into_iter().map(|(text, _)| text).collect();
-    let string_class = env.find_class("java/lang/String").expect("String class");
-    let array = env
-        .new_object_array(candidates.len() as i32, string_class, JObject::null())
-        .expect("candidate array");
-    for (index, candidate) in candidates.iter().enumerate() {
-        let string = env.new_string(candidate).expect("candidate");
-        env.set_object_array_element(&array, index as i32, string)
-            .expect("array element");
-    }
-    array.into_raw()
+    let candidates: Vec<String> = current_session_id()
+        .map(|id| page_pairs(id).into_iter().map(|(text, _)| text).collect())
+        .unwrap_or_default();
+    strings_array(&mut env, &candidates)
 }
 
 #[unsafe(no_mangle)]
@@ -575,7 +616,11 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativePageDown(
     let Some(id) = current_session_id() else {
         return JNI_FALSE;
     };
-    if api().lock().expect("api").process_key(id, 0xff56, 0) {
+    if api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .process_key(id, 0xff56, 0)
+    {
         JNI_TRUE
     } else {
         JNI_FALSE
@@ -590,7 +635,11 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativePageUp(
     let Some(id) = current_session_id() else {
         return JNI_FALSE;
     };
-    if api().lock().expect("api").process_key(id, 0xff55, 0) {
+    if api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .process_key(id, 0xff55, 0)
+    {
         JNI_TRUE
     } else {
         JNI_FALSE
@@ -607,7 +656,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeCommit(
     };
     let committed = api()
         .lock()
-        .expect("api")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_commit(id)
         .unwrap_or_default();
     to_java_string(&mut env, &committed)
@@ -618,13 +667,16 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetCurren
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let Some(status) = api().lock().expect("api").get_status(id) else {
-        return std::ptr::null_mut();
-    };
-    to_java_string(&mut env, &status.schema_id)
+    let schema = current_session_id()
+        .and_then(|id| {
+            api()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_status(id)
+        })
+        .map(|status| status.schema_id)
+        .unwrap_or_default();
+    to_java_string(&mut env, &schema)
 }
 
 #[unsafe(no_mangle)]
@@ -654,7 +706,9 @@ fn delete_candidate(index: jint, global: bool) -> jboolean {
     if index < 0 {
         return JNI_FALSE;
     }
-    let mut api = api().lock().expect("api");
+    let mut api = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let deleted = if global {
         api.delete_candidate(id, index as usize)
     } else {
@@ -670,7 +724,9 @@ fn select_candidate(index: jint, global: bool) -> jboolean {
     if index < 0 {
         return JNI_FALSE;
     }
-    let mut api = api().lock().expect("api");
+    let mut api = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let selected = if global {
         api.select_candidate(id, index as usize)
     } else {
@@ -679,23 +735,35 @@ fn select_candidate(index: jint, global: bool) -> jboolean {
     if selected { JNI_TRUE } else { JNI_FALSE }
 }
 
+fn new_string_object<'local>(env: &mut JNIEnv<'local>, value: &str) -> JObject<'local> {
+    match env.new_string(value) {
+        Ok(string) => JObject::from(string),
+        Err(_) => JObject::null(),
+    }
+}
+
 fn candidate_rows(env: &mut JNIEnv<'_>, rows: &[Vec<String>]) -> jni::sys::jobjectArray {
-    let string_class = env.find_class("java/lang/String").expect("String class");
-    let array_class = env.find_class("[Ljava/lang/String;").expect("array class");
-    let outer = env
-        .new_object_array(rows.len() as i32, &array_class, JObject::null())
-        .expect("outer array");
+    let Ok(string_class) = env.find_class("java/lang/String") else {
+        return std::ptr::null_mut();
+    };
+    let Ok(array_class) = env.find_class("[Ljava/lang/String;") else {
+        return std::ptr::null_mut();
+    };
+    let Ok(outer) = env.new_object_array(rows.len() as i32, &array_class, JObject::null()) else {
+        return std::ptr::null_mut();
+    };
     for (row_index, row) in rows.iter().enumerate() {
-        let inner = env
-            .new_object_array(row.len() as i32, &string_class, JObject::null())
-            .expect("inner array");
+        let Ok(inner) = env.new_object_array(row.len() as i32, &string_class, JObject::null())
+        else {
+            continue;
+        };
         for (column, value) in row.iter().enumerate() {
-            let string = env.new_string(value).expect("value");
-            env.set_object_array_element(&inner, column as i32, string)
-                .expect("inner set");
+            let string = env.new_string(value);
+            if let Ok(string) = string {
+                let _ = env.set_object_array_element(&inner, column as i32, string);
+            }
         }
-        env.set_object_array_element(&outer, row_index as i32, inner)
-            .expect("outer set");
+        let _ = env.set_object_array_element(&outer, row_index as i32, inner);
     }
     outer.into_raw()
 }
@@ -707,13 +775,14 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetCandid
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jni::sys::jobjectArray {
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let rows: Vec<Vec<String>> = page_pairs(id)
-        .into_iter()
-        .map(|(text, comment)| vec![text, comment])
-        .collect();
+    let rows: Vec<Vec<String>> = current_session_id()
+        .map(|id| {
+            page_pairs(id)
+                .into_iter()
+                .map(|(text, comment)| vec![text, comment])
+                .collect()
+        })
+        .unwrap_or_default();
     candidate_rows(&mut env, &rows)
 }
 
@@ -723,13 +792,13 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetAllCan
     _class: JClass<'local>,
     max_count: jint,
 ) -> jni::sys::jobjectArray {
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let items = api()
-        .lock()
-        .expect("api")
-        .all_menu_candidates(id)
+    let items = current_session_id()
+        .and_then(|id| {
+            api()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .all_menu_candidates(id)
+        })
         .unwrap_or_default();
     let mut rows: Vec<Vec<String>> = items
         .into_iter()
@@ -749,20 +818,51 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeBypassLoo
     max_count: jint,
 ) -> jni::sys::jobjectArray {
     let Ok(input) = env.get_string(&input) else {
-        return std::ptr::null_mut();
+        return candidate_rows(&mut env, &[]);
     };
     let input: String = input.into();
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let mut texts = api().lock().expect("api").lookup(id, &input);
-    if max_count > 0 {
-        texts.truncate(max_count as usize);
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    if !input.is_empty() {
+        let main_schema = current_session_id()
+            .and_then(|id| {
+                api()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .get_status(id)
+            })
+            .map(|status| status.schema_id)
+            .unwrap_or_default();
+        let mut api = api()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut bypass = bypass_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if bypass.is_none() {
+            let id = api.create_session();
+            if id != 0 {
+                *bypass = Some((id, String::new()));
+            }
+        }
+        if let Some((id, schema)) = bypass.as_mut() {
+            if !main_schema.is_empty() && main_schema != *schema {
+                api.switch_schema(*id, &main_schema);
+                *schema = main_schema;
+            }
+            if api.set_input(*id, &input) {
+                rows = api
+                    .all_menu_candidates(*id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(text, comment)| vec![text, comment])
+                    .collect();
+            }
+            api.clear_composition(*id);
+        }
     }
-    let rows: Vec<Vec<String>> = texts
-        .into_iter()
-        .map(|text| vec![text, String::new()])
-        .collect();
+    if max_count > 0 {
+        rows.truncate(max_count as usize);
+    }
     candidate_rows(&mut env, &rows)
 }
 
@@ -771,13 +871,13 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetCompos
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let text = api()
-        .lock()
-        .expect("api")
-        .composition_script_text(id)
+    let text = current_session_id()
+        .and_then(|id| {
+            api()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .composition_script_text(id)
+        })
         .unwrap_or_default();
     to_java_string(&mut env, &text)
 }
@@ -786,33 +886,32 @@ fn candidate_array<'local>(
     env: &mut JNIEnv<'local>,
     values: &[(String, String)],
 ) -> JObject<'local> {
-    let class = env
-        .find_class("com/kingzcheung/xime/rime/RimeCandidate")
-        .expect("RimeCandidate");
-    let array = env
-        .new_object_array(values.len() as i32, &class, JObject::null())
-        .expect("candidate array");
+    let Ok(class) = env.find_class("com/kingzcheung/xime/rime/RimeCandidate") else {
+        return JObject::null();
+    };
+    let Ok(array) = env.new_object_array(values.len() as i32, &class, JObject::null()) else {
+        return JObject::null();
+    };
     for (index, (value, comment)) in values.iter().enumerate() {
-        let text = JObject::from(env.new_string(value).expect("candidate text"));
-        let comment = JObject::from(env.new_string(comment).expect("candidate comment"));
-        let candidate = env
-            .new_object(
-                "com/kingzcheung/xime/rime/RimeCandidate",
-                "(Ljava/lang/String;Ljava/lang/String;)V",
-                &[JValue::Object(&text), JValue::Object(&comment)],
-            )
-            .expect("RimeCandidate");
-        env.set_object_array_element(&array, index as i32, candidate)
-            .expect("candidate element");
+        let text = new_string_object(env, value);
+        let comment = new_string_object(env, comment);
+        let Ok(candidate) = env.new_object(
+            "com/kingzcheung/xime/rime/RimeCandidate",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            &[JValue::Object(&text), JValue::Object(&comment)],
+        ) else {
+            continue;
+        };
+        let _ = env.set_object_array_element(&array, index as i32, candidate);
     }
     array.into()
 }
 
 fn new_rime_composition<'local>(env: &mut JNIEnv<'local>) -> JObject<'local> {
     let snapshot = take_snapshot();
-    let input = JObject::from(env.new_string(&snapshot.input).expect("input"));
-    let preedit = JObject::from(env.new_string(&snapshot.preedit).expect("preedit"));
-    let committed = JObject::from(env.new_string(&snapshot.committed).expect("committed"));
+    let input = new_string_object(env, &snapshot.input);
+    let preedit = new_string_object(env, &snapshot.preedit);
+    let committed = new_string_object(env, &snapshot.committed);
     let candidates = candidate_array(env, &snapshot.candidates);
     env.new_object(
         "com/kingzcheung/xime/rime/RimeComposition",
@@ -822,24 +921,24 @@ fn new_rime_composition<'local>(env: &mut JNIEnv<'local>) -> JObject<'local> {
             JValue::Object(&preedit),
             JValue::Object(&committed),
             JValue::Object(&candidates),
-            JValue::Bool(if snapshot.ascii { JNI_TRUE } else { JNI_FALSE }),
             JValue::Bool(if snapshot.has_next { JNI_TRUE } else { JNI_FALSE }),
             JValue::Bool(if snapshot.has_prev { JNI_TRUE } else { JNI_FALSE }),
+            JValue::Bool(if snapshot.ascii { JNI_TRUE } else { JNI_FALSE }),
             JValue::Int(snapshot.caret_pos),
             JValue::Int(snapshot.preedit_cursor_pos),
         ],
     )
-    .expect("RimeComposition")
+    .unwrap_or_else(|_| JObject::null())
 }
 
 fn new_rime_process_result<'local>(env: &mut JNIEnv<'local>, processed: bool) -> JObject<'local> {
     let snapshot = take_snapshot();
-    let committed = JObject::from(env.new_string(&snapshot.committed).expect("committed"));
-    let input = JObject::from(env.new_string(&snapshot.input).expect("input"));
-    let preedit = JObject::from(env.new_string(&snapshot.preedit).expect("preedit"));
+    let committed = new_string_object(env, &snapshot.committed);
+    let input = new_string_object(env, &snapshot.input);
+    let preedit = new_string_object(env, &snapshot.preedit);
     let candidates = candidate_array(env, &snapshot.candidates);
-    let panel = JObject::from(env.new_string(&snapshot.t9_panel).expect("panel"));
-    let syllables = JObject::from(env.new_string(&snapshot.t9_options).expect("syllables"));
+    let panel = new_string_object(env, &snapshot.t9_panel);
+    let syllables = new_string_object(env, &snapshot.t9_options);
     env.new_object(
         "com/kingzcheung/xime/rime/RimeProcessResult",
         "(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;[Lcom/kingzcheung/xime/rime/RimeCandidate;ZZZLjava/lang/String;Ljava/lang/String;II)V",
@@ -858,7 +957,7 @@ fn new_rime_process_result<'local>(env: &mut JNIEnv<'local>, processed: bool) ->
             JValue::Int(snapshot.preedit_cursor_pos),
         ],
     )
-    .expect("RimeProcessResult")
+    .unwrap_or_else(|_| JObject::null())
 }
 
 #[unsafe(no_mangle)]
@@ -906,7 +1005,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeHasNextPa
     };
     let has_next = api()
         .lock()
-        .expect("api")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .menu_snapshot(id)
         .is_some_and(|menu| menu.has_menu && !menu.is_last_page);
     if has_next { JNI_TRUE } else { JNI_FALSE }
@@ -922,7 +1021,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeHasPrevPa
     };
     let has_prev = api()
         .lock()
-        .expect("api")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .menu_snapshot(id)
         .is_some_and(|menu| menu.has_menu && menu.page_no > 0);
     if has_prev { JNI_TRUE } else { JNI_FALSE }
@@ -934,7 +1033,10 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeClearComp
     _class: JClass<'_>,
 ) {
     if let Some(id) = current_session_id() {
-        api().lock().expect("api").clear_composition(id);
+        api()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear_composition(id);
     }
 }
 
@@ -946,7 +1048,9 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeToggleAsc
     let Some(id) = current_session_id() else {
         return JNI_FALSE;
     };
-    let mut api = api().lock().expect("api");
+    let mut api = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let current = api.session_option(id, "ascii_mode").unwrap_or(false);
     let target = !current;
     let ok = api.set_session_option(id, "ascii_mode", target);
@@ -968,7 +1072,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeIsAsciiMo
     };
     if api()
         .lock()
-        .expect("api")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .session_option(id, "ascii_mode")
         .unwrap_or(false)
     {
@@ -992,7 +1096,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeSetOption
     if let Some(id) = current_session_id() {
         api()
             .lock()
-            .expect("api")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .set_session_option(id, &option, value != 0);
     }
 }
@@ -1012,7 +1116,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetOption
     };
     if api()
         .lock()
-        .expect("api")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .session_option(id, &option)
         .unwrap_or(false)
     {
@@ -1032,7 +1136,9 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeSwitchSch
         return JNI_FALSE;
     };
     let schema_id: String = schema_id.into();
-    let mut api = api().lock().expect("api");
+    let mut api = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if !api.switch_schema(id, &schema_id) {
         return JNI_FALSE;
     }
@@ -1069,15 +1175,31 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeSyncUserD
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jboolean {
-    let dir = user_data_dir().lock().expect("user dir").clone();
+    let dir = user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     if dir.is_empty() {
         return JNI_FALSE;
     }
-    if let Some(id) = session().lock().expect("session").take() {
-        let _ = api().lock().expect("api").destroy_session(id);
+    if let Some(id) = session()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+    {
+        let _ = api()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .destroy_session(id);
     }
-    t9_dict().lock().expect("t9 dict").compact();
-    let started = api().lock().expect("api").start_sync_user_data();
+    t9_dict()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .compact();
+    let started = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .start_sync_user_data();
     if !started {
         return JNI_FALSE;
     }
@@ -1085,9 +1207,17 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeSyncUserD
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     XimeApi::join_maintenance_thread();
-    t9_dict().lock().expect("t9 dict").compact();
-    let new_id = api().lock().expect("api").create_session();
-    *session().lock().expect("session") = Some(new_id);
+    t9_dict()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .compact();
+    let new_id = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .create_session();
+    *session()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(new_id);
     if new_id != 0 { JNI_TRUE } else { JNI_FALSE }
 }
 
@@ -1097,24 +1227,39 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeDeploy(
     _class: JClass<'_>,
     full_check: jboolean,
 ) -> jboolean {
-    let dir = user_data_dir().lock().expect("user dir").clone();
+    let dir = user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     if dir.is_empty() {
         return JNI_FALSE;
     }
-    if let Some(id) = session().lock().expect("session").take() {
-        let _ = api().lock().expect("api").destroy_session(id);
+    if let Some(id) = session()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+    {
+        let _ = api()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .destroy_session(id);
     }
     XimeApi::join_maintenance_thread();
     let _ = api()
         .lock()
-        .expect("api")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .start_maintenance(full_check != 0);
     while XimeApi::is_maintenance_mode() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     XimeApi::join_maintenance_thread();
-    let new_id = api().lock().expect("api").create_session();
-    *session().lock().expect("session") = Some(new_id);
+    let new_id = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .create_session();
+    *session()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(new_id);
     if new_id != 0 { JNI_TRUE } else { JNI_FALSE }
 }
 
@@ -1125,13 +1270,17 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeLookupTex
     text: JString<'_>,
 ) -> jstring {
     let Ok(text) = env.get_string(&text) else {
-        return std::ptr::null_mut();
+        return to_java_string(&mut env, "");
     };
     let text: String = text.into();
     let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
+        return to_java_string(&mut env, "");
     };
-    match api().lock().expect("api").lookup_text(id, &text) {
+    match api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .lookup_text(id, &text)
+    {
         Some(result) => to_java_string(&mut env, &result),
         None => to_java_string(&mut env, ""),
     }
@@ -1146,7 +1295,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetAvaila
 ) -> jni::sys::jobjectArray {
     let schemas: Vec<String> = api()
         .lock()
-        .expect("api")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .schema_list_entries()
         .into_iter()
         .map(|(id, _)| id)
@@ -1195,14 +1344,17 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetUserCo
 }
 
 fn strings_array<'local>(env: &mut JNIEnv<'local>, values: &[String]) -> jni::sys::jobjectArray {
-    let string_class = env.find_class("java/lang/String").expect("String class");
-    let array = env
-        .new_object_array(values.len() as i32, &string_class, JObject::null())
-        .expect("string array");
+    let Ok(string_class) = env.find_class("java/lang/String") else {
+        return std::ptr::null_mut();
+    };
+    let Ok(array) = env.new_object_array(values.len() as i32, &string_class, JObject::null())
+    else {
+        return std::ptr::null_mut();
+    };
     for (index, value) in values.iter().enumerate() {
-        let string = env.new_string(value).expect("string");
-        env.set_object_array_element(&array, index as i32, string)
-            .expect("set");
+        if let Ok(string) = env.new_string(value) {
+            let _ = env.set_object_array_element(&array, index as i32, string);
+        }
     }
     array.into_raw()
 }
@@ -1227,7 +1379,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeProcessKe
     let processed = current_session_id().is_some_and(|id| {
         api()
             .lock()
-            .expect("api")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .process_key(id, keycode as u32, mask)
     });
     new_rime_process_result(&mut env, processed).into_raw()
@@ -1252,7 +1404,11 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeValidateC
         return JNI_FALSE;
     };
     let path: String = path.into();
-    if api().lock().expect("api").validate_config_file(path) {
+    if api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .validate_config_file(path)
+    {
         JNI_TRUE
     } else {
         JNI_FALSE
@@ -1269,7 +1425,10 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeReadUserD
         return std::ptr::null_mut();
     };
     let name: String = name.into();
-    let dir = user_data_dir().lock().expect("user dir").clone();
+    let dir = user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     let text = with_session_closed(|_api| {
         let db_path = std::path::Path::new(&dir).join(format!("{name}.userdb"));
         if !db_path.exists() {
@@ -1306,7 +1465,10 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeExportUse
     };
     let name: String = name.into();
     let path: String = path.into();
-    let dir = user_data_dir().lock().expect("user dir").clone();
+    let dir = user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     with_session_closed(|_api| {
         let db_path = std::path::Path::new(&dir).join(format!("{name}.userdb"));
         if !db_path.exists() {
@@ -1341,7 +1503,10 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeImportUse
     };
     let name: String = name.into();
     let path: String = path.into();
-    let dir = user_data_dir().lock().expect("user dir").clone();
+    let dir = user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     with_session_closed(|api| {
         let db_path = std::path::Path::new(&dir).join(format!("{name}.userdb"));
         api.set_data_dir(&dir);
@@ -1379,7 +1544,10 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeRestoreUs
     let Some(name) = name.filter(|name| !name.is_empty()) else {
         return JNI_FALSE;
     };
-    let dir = user_data_dir().lock().expect("user dir").clone();
+    let dir = user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     with_session_closed(|api| {
         api.set_data_dir(&dir);
         api.restore_user_dict_file(&name, &path).is_ok()
@@ -1399,7 +1567,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeGetSchema
     let schema_id: String = schema_id.into();
     let key: String = key.into();
     let Some(config) = schema_config_for_jni(&schema_id) else {
-        return std::ptr::null_mut();
+        return strings_array(&mut env, &[]);
     };
     let values: Vec<String> = config
         .get_list(&key)
@@ -1532,7 +1700,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeSetPageSi
     let schema_id: String = schema_id.into();
     let _ = api()
         .lock()
-        .expect("api")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .set_schema_page_size(&schema_id, page_size as usize);
 }
 
@@ -1541,11 +1709,28 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeDestroy(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) {
-    t9_dict().lock().expect("t9 dict").compact();
-    if let Some(id) = session().lock().expect("session").take() {
-        let _ = api().lock().expect("api").destroy_session(id);
+    t9_dict()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .compact();
+    let mut api = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(id) = session()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+    {
+        let _ = api.destroy_session(id);
     }
-    api().lock().expect("api").finalize_service();
+    if let Some((id, _)) = bypass_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+    {
+        let _ = api.destroy_session(id);
+    }
+    api.finalize_service();
 }
 
 #[unsafe(no_mangle)]
@@ -1554,38 +1739,38 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9SelectC
     _class: JClass<'_>,
     pinyin: JString<'_>,
     text: JString<'_>,
-    _text_length: jint,
+    text_length: jint,
 ) -> jboolean {
+    if !plugin_t9::processor::processor_active() {
+        return JNI_FALSE;
+    }
     let Ok(pinyin) = env.get_string(&pinyin) else {
         return JNI_FALSE;
     };
     let pinyin: String = pinyin.into();
-    if text.is_null() {
-        return JNI_FALSE;
-    }
-    let Ok(text) = env.get_string(&text) else {
-        return JNI_FALSE;
-    };
-    let text: String = text.into();
-    if let Some(id) = current_session_id() {
-        let (rime_consumed, is_t9_user) = api()
-            .lock()
-            .expect("api")
-            .t9_query_rime_candidate(id, &pinyin, &text)
-            .map_or((-1, false), |info| (info.consumed_digits, info.is_t9_user));
-        let remaining = plugin_t9::processor::right_commit_with_user(
-            &pinyin,
-            text.chars().count(),
-            rime_consumed,
-            is_t9_user,
-        )
-        .and_then(|(_, remaining)| remaining);
-        let _ = api().lock().expect("api").commit_text(id, &text);
-        if let Some(remaining) = remaining {
-            let _ = api().lock().expect("api").set_input(id, &remaining);
+    let text = if text.is_null() {
+        String::new()
+    } else {
+        match env.get_string(&text) {
+            Ok(text) => text.into(),
+            Err(_) => return JNI_FALSE,
         }
-    }
-    JNI_TRUE
+    };
+    let (rime_consumed, is_t9_user) = current_session_id().map_or((-1, false), |id| {
+        api()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .t9_query_rime_candidate(id, &pinyin, &text)
+            .map_or((-1, false), |info| (info.consumed_digits, info.is_t9_user))
+    });
+    let fully = plugin_t9::processor::right_commit_with_user(
+        &pinyin,
+        text_length.max(0) as usize,
+        rime_consumed,
+        is_t9_user,
+    )
+    .is_none_or(|(fully, _)| fully);
+    if fully { JNI_TRUE } else { JNI_FALSE }
 }
 
 #[unsafe(no_mangle)]
@@ -1595,18 +1780,32 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9Memoriz
     text: JString<'_>,
     pinyin: JString<'_>,
 ) -> jboolean {
-    let (Ok(text), Ok(pinyin)) = (env.get_string(&text), env.get_string(&pinyin)) else {
+    if !plugin_t9::processor::processor_active() {
+        return JNI_FALSE;
+    }
+    let Ok(text) = env.get_string(&text) else {
         return JNI_FALSE;
     };
+    let pinyin = if pinyin.is_null() {
+        String::new()
+    } else {
+        match env.get_string(&pinyin) {
+            Ok(pinyin) => pinyin.into(),
+            Err(_) => return JNI_FALSE,
+        }
+    };
     let text: String = text.into();
-    let pinyin: String = pinyin.into();
-    let handled = current_session_id()
-        .is_some_and(|id| api().lock().expect("api").t9_memorize(id, &text, &pinyin));
+    let handled = current_session_id().is_some_and(|id| {
+        api()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .t9_memorize(id, &text, &pinyin)
+    });
     if !handled {
         let digits = t9_digits(&pinyin);
         let _ = t9_dict()
             .lock()
-            .expect("t9 dict")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .memorize(&digits, &text, &pinyin);
         save_t9_dict();
     }
@@ -1620,19 +1819,28 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9Forget(
     text: JString<'_>,
     pinyin: JString<'_>,
 ) -> jboolean {
-    let (Ok(text), Ok(pinyin)) = (env.get_string(&text), env.get_string(&pinyin)) else {
+    if !plugin_t9::processor::processor_active() {
+        return JNI_FALSE;
+    }
+    let Ok(text) = env.get_string(&text) else {
         return JNI_FALSE;
     };
+    let pinyin = if pinyin.is_null() {
+        String::new()
+    } else {
+        match env.get_string(&pinyin) {
+            Ok(pinyin) => pinyin.into(),
+            Err(_) => return JNI_FALSE,
+        }
+    };
     let text: String = text.into();
-    let pinyin: String = pinyin.into();
-    let handled = current_session_id()
-        .is_some_and(|id| api().lock().expect("api").t9_forget(id, &text, &pinyin));
-    if !handled {
-        let digits = t9_digits(&pinyin);
-        let _ = t9_dict().lock().expect("t9 dict").forget(&digits, &text);
-        save_t9_dict();
-    }
-    JNI_TRUE
+    let ok = current_session_id().is_some_and(|id| {
+        api()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .t9_forget(id, &text, &pinyin)
+    });
+    if ok { JNI_TRUE } else { JNI_FALSE }
 }
 
 #[unsafe(no_mangle)]
@@ -1642,20 +1850,15 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9SelectP
     pinyin: JString<'_>,
     digit_length: jint,
 ) -> jboolean {
+    if !plugin_t9::processor::processor_active() {
+        return JNI_FALSE;
+    }
     let Ok(pinyin) = env.get_string(&pinyin) else {
         return JNI_FALSE;
     };
     let pinyin: String = pinyin.into();
-    let Some(id) = current_session_id() else {
-        return JNI_FALSE;
-    };
-    let input = plugin_t9::processor::select_pinyin_direct(&pinyin, digit_length)
-        .unwrap_or_else(|| pinyin.clone());
-    if api().lock().expect("api").set_input(id, &input) {
-        JNI_TRUE
-    } else {
-        JNI_FALSE
-    }
+    let _ = plugin_t9::processor::select_pinyin_direct(&pinyin, digit_length);
+    JNI_TRUE
 }
 
 #[unsafe(no_mangle)]
@@ -1673,11 +1876,17 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9ClearCo
     _class: JClass<'_>,
     mode: jint,
 ) {
+    if !plugin_t9::processor::processor_active() {
+        return;
+    }
     if mode != 0 {
         plugin_t9::processor::reset_shared_state();
     }
     if let Some(id) = current_session_id() {
-        api().lock().expect("api").clear_composition(id);
+        api()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear_composition(id);
     }
 }
 
@@ -1686,7 +1895,12 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9FlushRi
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) {
-    // T9Processor 在按键内直接同步输入，无异步待发送动作。
+    if let Some(id) = current_session_id() {
+        api()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .t9_flush_rime_input(id);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1702,20 +1916,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9GetRema
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jstring {
-    let Some(id) = current_session_id() else {
-        return std::ptr::null_mut();
-    };
-    let input = api()
-        .lock()
-        .expect("api")
-        .get_context(id)
-        .map_or_else(String::new, |context| context.composition);
-    let shared = plugin_t9::processor::remaining_digits();
-    let digits: String = if shared.is_empty() {
-        input.chars().filter(char::is_ascii_digit).collect()
-    } else {
-        shared
-    };
+    let digits = plugin_t9::processor::remaining_digits();
     to_java_string(&mut env, &digits)
 }
 
@@ -1727,16 +1928,11 @@ pub extern "system" fn Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9GetFirs
     max_results: jint,
 ) -> jstring {
     let Ok(digits) = env.get_string(&digits) else {
-        return std::ptr::null_mut();
+        return to_java_string(&mut env, "");
     };
     let digits: String = digits.into();
     let limit = max_results.max(0) as usize;
-    let options = plugin_t9::pinyin_map::first_syllable_options(&digits, limit);
-    let text = options
-        .iter()
-        .map(|option| format!("{}|{}", option.pinyin, option.digit_length))
-        .collect::<Vec<_>>()
-        .join(",");
+    let text = plugin_t9::processor::first_syllable_options(&digits, limit).join(",");
     to_java_string(&mut env, &text)
 }
 
@@ -1792,7 +1988,10 @@ pub unsafe extern "C" fn correction_set_taps(
     let xs = (!off_x.is_null()).then(|| unsafe { std::slice::from_raw_parts(off_x, n as usize) });
     let ys = (!off_y.is_null()).then(|| unsafe { std::slice::from_raw_parts(off_y, n as usize) });
     let taps = build_taps(text, xs, ys, n as usize);
-    let _ = api().lock().expect("api").set_correction_taps(id, taps);
+    let _ = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .set_correction_taps(id, taps);
 }
 
 #[unsafe(no_mangle)]
@@ -1800,7 +1999,7 @@ pub extern "C" fn correction_set_enabled(enabled: std::ffi::c_int) {
     if let Some(id) = current_session_id() {
         let _ = api()
             .lock()
-            .expect("api")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .set_correction_enabled(id, enabled != 0);
     }
 }
@@ -1810,7 +2009,7 @@ pub extern "C" fn correction_clear_taps() {
     if let Some(id) = current_session_id() {
         let _ = api()
             .lock()
-            .expect("api")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .set_correction_taps(id, Vec::new());
     }
 }
@@ -1829,7 +2028,7 @@ pub extern "C" fn correction_set_channel_params(sigma_x: f32, sigma_y: f32) {
     if let Some(id) = current_session_id() {
         let _ = api()
             .lock()
-            .expect("api")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .set_correction_channel_params(id, sigma_x, sigma_y);
     }
 }
@@ -1882,7 +2081,10 @@ pub extern "system" fn Java_com_kingzcheung_xime_correction_CorrectionNative_nat
             has_offset: !xs.is_empty() && !ys.is_empty(),
         })
         .collect();
-    let _ = api().lock().expect("api").set_correction_taps(id, taps);
+    let _ = api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .set_correction_taps(id, taps);
 }
 
 #[unsafe(no_mangle)]
@@ -1893,7 +2095,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_correction_CorrectionNative_nat
     if let Some(id) = current_session_id() {
         let _ = api()
             .lock()
-            .expect("api")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .set_correction_taps(id, Vec::new());
     }
 }
@@ -1907,7 +2109,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_correction_CorrectionNative_nat
     if let Some(id) = current_session_id() {
         let _ = api()
             .lock()
-            .expect("api")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .set_correction_enabled(id, enabled != JNI_FALSE);
     }
 }
@@ -1922,7 +2124,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_correction_CorrectionNative_nat
     if let Some(id) = current_session_id() {
         let _ = api()
             .lock()
-            .expect("api")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .set_correction_channel_params(id, sigma_x, sigma_y);
     }
 }
@@ -1948,7 +2150,7 @@ pub extern "system" fn Java_com_kingzcheung_xime_correction_CorrectionNative_nat
         .map(std::path::PathBuf::from);
     api()
         .lock()
-        .expect("api")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .set_correction_model_paths(freq, channel);
 }
 

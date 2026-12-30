@@ -173,13 +173,14 @@ fn lookup_uses_single_priority_queue_across_packs() {
     let texts: Vec<&str> = buckets[&1].iter().map(|e| e.text.as_str()).collect();
     assert_eq!(texts, vec!["高", "中", "低"]);
 
-    // LookupWords 首个 chunk 不排序，保持主表整桶先出。
+    // LookupWords：首个 chunk 先出头一条，随后剩余 chunk 一并按堆序弹出
+    // （对齐 C++ DictEntryIterator::FindNextEntry 首次 Next 后的 Sort）。
     let words: Vec<String> = dictionary
         .lookup_words("a", false)
         .into_iter()
         .map(|entry| entry.text)
         .collect();
-    assert_eq!(words, vec!["高", "低", "中"]);
+    assert_eq!(words, vec!["高", "中", "低"]);
     let _ = std::fs::remove_dir_all(dir);
 }
 

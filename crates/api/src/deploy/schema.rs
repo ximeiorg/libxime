@@ -29,6 +29,14 @@ impl XimeApi {
             .as_ref()
             .and_then(|path| Self::load_schema_config_cached(path).ok());
         let data_dir = self.data_dir.clone();
+        let shared_data_dir = self.shared_data_path();
+        let sync_dir = self.deployer_sync_dir();
+        let schema_name = match loaded.as_ref() {
+            Some(config) => config
+                .get_string("schema/name")
+                .unwrap_or_else(|| schema_id.to_string()),
+            None => format!("{schema_id}?"),
+        };
         let user_dict_name = loaded
             .as_ref()
             .and_then(|config| config.get_string("translator/dictionary"));
@@ -67,7 +75,7 @@ impl XimeApi {
         self.session(session_id).is_some_and(|session| {
             session.disconnect_lua_notifiers();
             session.engine.context_mut().clear_unhandled_key_notifier();
-            session.switch_schema(schema_id);
+            session.switch_schema(schema_id, &schema_name);
             session.schema_list = schema_list.clone();
             // `schema_list_translator` 组件按当前方案 id 打 ✓，切方案时回写。
             if let Ok(mut current) = session.schema_list_current.lock() {
@@ -226,7 +234,7 @@ impl XimeApi {
                                             lookup,
                                         ),
                                     ) as Box<dyn engine::translator::Translator>,
-                                    None => Box::new(engine::translator::EchoTranslator),
+                                    None => Box::new(engine::translator::EmptyTranslator),
                                 }
                             }),
                         );
@@ -316,7 +324,8 @@ impl XimeApi {
                     runtime
                         .get_or_insert_with(|| {
                             let lua = plugin_lua::LuaRuntime::new();
-                            lua.configure_search_paths(dir, dir);
+                            lua.configure_search_paths(dir, &shared_data_dir);
+                            lua.set_sync_dir(&sync_dir);
                             std::sync::Arc::new(std::sync::Mutex::new(lua))
                         })
                         .clone()
@@ -330,6 +339,7 @@ impl XimeApi {
                         // 组件 init 期间对 ctx 属性/选项的写入要在切换完成后
                         // 回写到真实 Context（user_predict 依赖 session 属性）。
                         lua.mark_attached();
+                        lua.set_sync_dir(&sync_dir);
                         lua.set_rime_api_identity(
                             &identity.distribution_name,
                             &identity.distribution_code_name,
@@ -484,7 +494,7 @@ impl XimeApi {
                 // （Session 侧 `self.translators` 是影子管线，引擎看不到）。
                 // 注册名跟随 schema 列表里出现的每个规范名：列表可能混排
                 // t9_date_translator 等条目，只注册首个名字会漏掉 script_translator。
-                let translator_names: Vec<String> = session
+                let translator_names: Vec<(String, bool)> = session
                     .engine
                     .schema()
                     .config()
@@ -492,12 +502,14 @@ impl XimeApi {
                     .map(|list| {
                         list.iter()
                             .filter_map(|item| {
-                                item.as_value()
-                                    .and_then(|value| value.as_str())
-                                    .map(str::to_string)
-                            })
-                            .filter(|name| {
-                                name == "script_translator" || name == "table_translator"
+                                let name = item
+                                    .as_value()
+                                    .and_then(|value| value.as_str())?;
+                                match name {
+                                    "script_translator" => Some((name.to_string(), false)),
+                                    "table_translator" => Some((name.to_string(), true)),
+                                    _ => None,
+                                }
                             })
                             .collect()
                     })
@@ -521,32 +533,38 @@ impl XimeApi {
                         .map(|pack| artifact_path(dir, &format!("{pack}.table.bin")))
                         .filter(|path| path.is_file())
                         .collect();
-                    let table_mode = session.table_translator;
                     let translator_config = session.engine.schema().config().clone();
                     let resources = std::sync::Arc::clone(&session.resources);
-                    let factory = std::sync::Arc::new(move || {
-                        let opened = if table_mode {
-                            dict::translator::ScriptTranslator::open_table_with_packs(
-                                &table, &prism, &packs,
-                            )
-                        } else {
-                            dict::translator::ScriptTranslator::open_with_packs(
-                                &table, &prism, &packs,
-                            )
-                        };
-                        let mut translator = match opened {
-                            Ok(translator) => translator,
-                            Err(_) => {
-                                return Box::new(engine::translator::EchoTranslator)
-                                    as Box<dyn engine::translator::Translator>;
-                            }
-                        };
-                        translator.configure(&translator_config);
-                        translator.set_resources(std::sync::Arc::clone(&resources));
-                        Box::new(translator) as Box<dyn engine::translator::Translator>
-                    });
-                    for name in translator_names {
-                        session.engine.register_translator(name, factory.clone());
+                    for (name, table_mode) in translator_names {
+                        let table = table.clone();
+                        let prism = prism.clone();
+                        let packs = packs.clone();
+                        let translator_config = translator_config.clone();
+                        let resources = std::sync::Arc::clone(&resources);
+                        session.engine.register_translator(
+                            name,
+                            std::sync::Arc::new(move || {
+                                let opened = if table_mode {
+                                    dict::translator::ScriptTranslator::open_table_with_packs(
+                                        &table, &prism, &packs,
+                                    )
+                                } else {
+                                    dict::translator::ScriptTranslator::open_with_packs(
+                                        &table, &prism, &packs,
+                                    )
+                                };
+                                let mut translator = match opened {
+                                    Ok(translator) => translator,
+                                    Err(_) => {
+                                        return Box::new(engine::translator::EmptyTranslator)
+                                            as Box<dyn engine::translator::Translator>;
+                                    }
+                                };
+                                translator.configure(&translator_config);
+                                translator.set_resources(std::sync::Arc::clone(&resources));
+                                Box::new(translator) as Box<dyn engine::translator::Translator>
+                            }),
+                        );
                     }
                 }
                 // W2.1：按 `Ticket` 模型注册 namespace-aware 翻译器工厂。
@@ -629,7 +647,7 @@ impl XimeApi {
                                 let mut translator = match opened {
                                     Ok(translator) => translator,
                                     Err(_) => {
-                                        return Box::new(engine::translator::EchoTranslator)
+                                        return Box::new(engine::translator::EmptyTranslator)
                                             as Box<dyn engine::translator::Translator>;
                                     }
                                 };
@@ -695,24 +713,25 @@ impl XimeApi {
                             .collect()
                     })
                     .unwrap_or_default();
-                if translator_declarations
-                    .iter()
-                    .any(|name| name == "echo_translator")
-                {
-                    session.engine.register_translator(
-                        "echo_translator",
-                        std::sync::Arc::new(|| {
-                            Box::new(super::super::session::translators::EchoAdapter)
-                                as Box<dyn engine::translator::Translator>
-                        }),
-                    );
+                for name in &translator_declarations {
+                    if engine::ticket::prescription_parts(name, "translator").0 == "echo_translator"
+                    {
+                        session.engine.register_translator(
+                            name.clone(),
+                            std::sync::Arc::new(|| {
+                                Box::new(super::super::session::translators::EchoAdapter)
+                                    as Box<dyn engine::translator::Translator>
+                            }),
+                        );
+                    }
                 }
-                if let Some(name) = translator_declarations.iter().find_map(|name| {
-                    (name == "history_translator" || name.starts_with("history_translator@"))
-                        .then(|| name.clone())
-                }) {
-                    // 裸名 → namespace `translator` → 读 `history/*`；
-                    // `history_translator@ns` → 读 `{ns}/*`。
+                for name in &translator_declarations {
+                    if engine::ticket::prescription_parts(name, "translator").0
+                        != "history_translator"
+                    {
+                        continue;
+                    }
+                    // 裸名 → namespace `history`；`history_translator@ns` → `{ns}/*`。
                     let prefix = name.rsplit_once('@').map_or("history", |(_, ns)| ns);
                     let schema_config = session.engine.schema().config().clone();
                     let history_config = HistoryTranslatorConfig {
@@ -731,7 +750,7 @@ impl XimeApi {
                             .unwrap_or_else(|| "abc".to_string()),
                     };
                     session.engine.register_translator(
-                        name,
+                        name.clone(),
                         std::sync::Arc::new(move || {
                             Box::new(super::super::session::translators::HistoryAdapter::new(
                                 history_config.clone(),
@@ -912,7 +931,6 @@ impl XimeApi {
                                 10
                             }
                         });
-                    let session_uniquifier = session.uniquifier;
                     session.engine.register_filter(
                         "t9_filter",
                         std::sync::Arc::new(move || {
@@ -920,7 +938,6 @@ impl XimeApi {
                                 display_original,
                                 promote_after,
                                 promote_max,
-                                session_uniquifier,
                             )) as Box<dyn engine::filter::Filter>
                         }),
                     );
@@ -1003,26 +1020,68 @@ impl XimeApi {
                         );
                         continue;
                     }
-                    if let Some(option) = name.strip_prefix("simplifier@") {
-                        let key = format!("{option}/opencc_config");
-                        let config =
-                            session
-                                .engine
-                                .schema()
-                                .config()
-                                .get_string(&key)
-                                .or_else(|| {
-                                    session
-                                        .engine
-                                        .schema()
-                                        .config()
-                                        .get_map(option)
-                                        .and_then(|map| map.get_value("opencc_config"))
-                                        .and_then(|value| value.as_str())
-                                        .map(str::to_string)
-                                });
-                        if let Some(config) = config {
-                            session.attach_simplifier(option, dir, &config);
+                    if name == "simplifier" || name.starts_with("simplifier@") {
+                        // 裸名按参考 `Simplifier` 的 `filter`→`simplifier`
+                        // 命名空间映射；`@ns` 读 `ns/*`。
+                        let namespace = name
+                            .split_once('@')
+                            .map(|(_, ns)| ns.to_string())
+                            .unwrap_or_else(|| "simplifier".to_string());
+                        let config = session.engine.schema().config().clone();
+                        let opencc_config = config
+                            .get_string(&format!("{namespace}/opencc_config"))
+                            .filter(|value| !value.is_empty())
+                            .unwrap_or_else(|| "t2s.json".to_string());
+                        let tags = config
+                            .get_list(&format!("{namespace}/tags"))
+                            .map(|list| {
+                                list.iter()
+                                    .filter_map(|item| {
+                                        item.as_value().map(|value| value.to_string_value())
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        if let Some(path) = gears::opencc::Opencc::resolve_config_path(
+                            &opencc_config,
+                            dir,
+                            &shared_data_dir,
+                        ) {
+                            let filter_name = name.clone();
+                            let filter_config = config;
+                            let filter_namespace = namespace.clone();
+                            session.engine.register_filter(
+                                filter_name,
+                                std::sync::Arc::new(move || {
+                                    match gears::opencc::Opencc::from_file(&path) {
+                                        Some(converter) => {
+                                            let simplifier_config =
+                                                gears::simplifier::SimplifierConfig::from_schema(
+                                                    &filter_config,
+                                                    &filter_namespace,
+                                                );
+                                            Box::new(
+                                                gears::simplifier::SimplifierEngineFilter::new(
+                                                    gears::simplifier::Simplifier::new(converter)
+                                                        .with_config(simplifier_config),
+                                                    tags.clone(),
+                                                ),
+                                            )
+                                                as Box<dyn engine::filter::Filter>
+                                        }
+                                        None => Box::new(engine::filter::NoopFilter)
+                                            as Box<dyn engine::filter::Filter>,
+                                    }
+                                }),
+                            );
+                            // 影子路径（无 engine/translators 的方案）仍从
+                            // Session 侧转换链补装。
+                            session.attach_simplifier(
+                                &namespace,
+                                dir,
+                                &shared_data_dir,
+                                &opencc_config,
+                            );
                         }
                         continue;
                     }
@@ -1096,16 +1155,6 @@ impl XimeApi {
                         }),
                     );
                 }
-                if session.simplifiers.is_empty()
-                    && let Some(config) = session
-                        .engine
-                        .schema()
-                        .config()
-                        .get_string("simplifier/opencc_config")
-                {
-                    session.attach_simplifier("legacy", dir, &config);
-                    session.engine.context_mut().set_option("legacy", true);
-                }
                 if let Some(translators) = session
                     .engine
                     .schema()
@@ -1158,17 +1207,29 @@ impl XimeApi {
                     .config()
                     .get_list("engine/translators")
                 && translators.iter().any(|item| {
-                    item.as_value()
-                        .and_then(|value| value.as_str())
-                        .is_some_and(|name| name == "correction_translator" || name == "correction")
+                    item.as_value().and_then(|value| value.as_str()).is_some_and(|name| {
+                        matches!(
+                            engine::ticket::prescription_parts(name, "translator").0,
+                            "correction_translator" | "correction"
+                        )
+                    })
                 })
             {
-                // 声明的规范名（`correction_translator` 或 `correction`）即注册名。
-                let correction_name = translators
+                // 声明的全部纠错处方名（含 `@ns` 实例）都注册同一本体。
+                let correction_names: Vec<String> = translators
                     .iter()
-                    .filter_map(|item| item.as_value().and_then(|value| value.as_str()))
-                    .find(|name| *name == "correction_translator" || *name == "correction")
-                    .map(str::to_string);
+                    .filter_map(|item| {
+                        item.as_value()
+                            .and_then(|value| value.as_str())
+                            .filter(|name| {
+                                matches!(
+                                    engine::ticket::prescription_parts(name, "translator").0,
+                                    "correction_translator" | "correction"
+                                )
+                            })
+                            .map(str::to_string)
+                    })
+                    .collect();
                 let table = artifact_path(dir, &format!("{dictionary}.table.bin"));
                 let prism = artifact_path(dir, &format!("{dictionary}.prism.bin"));
                 if let Ok(dict) = dict::dictionary::open_shared(&table, &prism) {
@@ -1276,7 +1337,7 @@ impl XimeApi {
                     // Session 共享（宿主侧供 taps 与通道参数）。
                     let correction =
                         std::sync::Arc::new(std::sync::Mutex::new(translator));
-                    if let Some(correction_name) = correction_name {
+                    for correction_name in correction_names {
                         let shared = std::sync::Arc::clone(&correction);
                         session.engine.register_translator(
                             correction_name,
@@ -1335,11 +1396,17 @@ impl XimeApi {
             // 实例（无语言配置或模型打开失败时 db 为空，Query 返回默认惩罚）。
             {
                 let config = session.engine.schema().config();
-                let db = data_dir
-                    .as_ref()
-                    .and_then(|dir| {
-                        let language = config.get_string("grammar/language")?;
-                        Some(dir.join(format!("{language}.gram")))
+                let db = config
+                    .get_string("grammar/language")
+                    .and_then(|language| {
+                        let name = format!("{language}.gram");
+                        let user_path = data_dir.as_ref().map(|dir| dir.join(&name));
+                        user_path
+                            .filter(|path| path.is_file())
+                            .or_else(|| {
+                                let path = shared_data_dir.join(&name);
+                                path.is_file().then_some(path)
+                            })
                     })
                     .and_then(|path| GramDb::open_shared(path).ok());
                 let grammar = std::sync::Arc::new(Octagram::from_config(config, db));

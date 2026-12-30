@@ -1138,3 +1138,42 @@
   3. 语义等价：C++ `ctx.composition` 是活指针，Lua 侧旧菜单对象按同一 `(runtime_id, slot)` 读取最新快照；`__xime_context_lazy_menu` 在 `__xime_update_context` 中一次性消费，避免污染不经过 `sync_context` 的旧路径。
 - 验证：新增 `sync_context_lazy_menu_reads_deep_candidates`；fmt/clippy/test 0 failed；合成 golden 382 cases 0 差异；真实 T9 实时差分 26 cases 0 未登记 / 15 已登记 / 0 过期；wubi86 热键 p95 134ms→2.264ms、CPU/热键 54.6ms→2.744ms；synthetic 与 t9_real 达到预算。
 - 边界：wubi86 冷键首次词典翻译 35~75ms 与热键 2.3ms 属引擎侧开销，不在本项范围；W8.2 其余子项待继续。未提交 git（分支 `w7-t9`）。
+
+## D-161 W8.2.2：有界日志（2026-12-29）
+
+- 背景：`common::logging` 的日志文件只追加不回收，长期运行（尤其大量 INFO/ERROR）会无限增长；`luna-core` 的 `Vm::warn_log` 每次 `warn()` 都 push 到 `Vec`，生产路径从不清空，`warn_buf` 在只传 continuation 片段时也会无限累积。
+- 决定：
+  1. `common::logging`：单个日志文件上限 4 MiB；`LoggerState` 记录各 severity 文件当前大小，`ensure_file` 首次创建时用现有文件长度初始化；写入会使大小超过上限时以 `truncate(true)` 重写（保留同一路径与符号链接），不新增轮转文件，避免 `clean_old_log_files` 漏清理；`initialize`/`shutdown` 重置大小计数。
+  2. `luna-core`：`emit_warn` 拼接缓冲最多保留 64 KiB，超出部分丢弃；`warn_log` 只保留最近 256 条（仍供测试 `warn_log_take` 使用）。
+- 验证：新增 `truncates_log_file_after_size_cap`（6 MiB 写入后文件 ≤ 4 MiB+单行且保留最后消息）与 `warn_log_and_buffer_are_bounded`（2000 次 continuation 后缓冲封顶、264 条 warning 只保留最近 256 条）；fmt/clippy/test 全过；合成 golden 382 cases 0 差异；真实 T9 实时差分 26 cases 0 未登记 / 15 已登记 / 0 过期。
+- 边界：仅限制单文件/单 Vm 内存增长，不改变日志格式、阈值文件与清理任务语义；W8.2 其余子项（永久缓存、重复映射/整表克隆、全局锁、冷键首次翻译）待继续。未提交 git（分支 `w7-t9`）。
+
+## D-162 W8.2.3：消除永久缓存（2026-12-29）
+
+- 背景：`plugin-lua` 原生注册表（正则/OpenCC/反查/UserDb/访问器/Projection/词典/菜单快照）与配置 arena 都是进程级静态表，句柄按全局自增 id 插入后不随 `LuaRuntime` 销毁移除，配置节点数组与快照只增不减；每次创建/销毁会话都让进程常驻内存累积。另 `plugin-t9` 的拼音码缓存与 C API `input_cache` 也只增不减。
+- 决定：
+  1. `luna-core::Vm` 增加 `host_id`（`set_host_id`/`host_id`），`LuaRuntime::new` 写入 `runtime_id`，供原生绑定识别所属运行时。
+  2. `native/resources.rs` 记录每个 runtime 创建的原生句柄 id；`LuaRuntime` 实现 `Drop`，`clear_runtime(runtime_id)` 从各注册表移除对应条目、清空菜单快照并释放该 runtime 的配置 arena。删除 `LuaRuntime` 之外仍存活的 Arc 句柄不受影响（会话销毁即释放最后一个引用）。
+  3. 配置 arena 从单一全局 `ConfigStore` 改为 `HashMap<runtime_id, Arc<Mutex<ConfigStore>>>`；`import_config`/`new_detached_config`/`take_schema_update`/`snapshot_config` 增加 `runtime_id` 参数，Lua 侧 config/node id 仍按运行时自增。
+  4. `plugin-t9::pinyin_map` 字符码缓存上限 4096（超限清空）；C API `input_cache` 在会话销毁与批量清理时移除/清空。
+- 验证：新增 `runtime_drop_releases_native_registries`（存活时条目增加、drop 后回到基线）与 `pinyin_code_cache_is_bounded`；fmt/clippy/test 0 failed；合成 golden 382/0/0/0；真实 T9 实时差分 26 cases 0 未登记 / 15 已登记 / 0 过期；`tools/oracle-bench/run.sh` 两套预算场景仍达标（synthetic 热 p95 793us、t9_real 22us，会话增长 0.134/0.619 MB 均 < 1MB 预算）。
+- 边界：`dict::dictionary::{open_shared, open_shared_prism}` 的进程级字典/prism 共享缓存与 `api::settings` 的方案配置缓存仍按设计跨会话复用（分别由部署清理与文件签名失效控制），不计入本轮会话级永久泄漏；wubi 冷键首次翻译开销与 W8.2 其余子项（重复映射/整表克隆、全局锁）待继续。未提交 git（分支 `w7-t9`）。
+
+## D-163 W8.2.4：生产 expect/unwrap 清零与全局锁收窄（2026-12-30）
+
+- 背景：生产路径仍有 251 处 `expect/unwrap`（锁中毒、JNI 构造失败、外部镜像字节解析等会 panic/跨 FFI 崩溃）；`plugin-lua` 原生注册表持全局 `Mutex` 执行正则匹配、OpenCC 转换、反查查询、词典/用户库查询与文件 I/O，导致不同 Lua 运行时互相串行阻塞。
+- 决定：
+  1. 锁统一用 `unwrap_or_else(|poisoned| poisoned.into_inner())` 恢复毒锁（对齐 C++ `std::mutex` 无 poison 语义）；不再用 `expect`。外部输入/文件解析路径改为 `let ... else` 返回错误或降级默认值；JNI 层 `find_class/new_string/new_object_array/new_object` 失败返回 null/跳过（不 panic 跨 FFI）。
+  2. 原生注册表的值改 `Arc<Mutex<...>>` 或 `Arc<...>`：`dictionaries`/`user_dbs`/`accessors`/`projections` 先全局锁查出句柄再释放，业务操作在句柄锁内完成；`regex`/`opencc`/`reverse_handles`/`menu` 克隆句柄后在锁外做匹配/转换/查询/编码。
+  3. 保留：C API/JNI `XimeApi` 单例锁、日志写入锁、配置/字典共享缓存锁（加载在锁外，临界区为查找/clone/insert）；`luna-core` 为 vendored 上游代码与 `tools/oracle-diff` 测试工具不在清理范围。
+- 验证：生产 `expect/unwrap` 0 处；fmt/clippy/test 0 failed；合成 golden 382/0/0/0；真实 T9 实时差分 26 cases 0 差异；`oracle-bench` 两套预算均达标（synthetic 热 p95 784us、t9_real 14us）。未提交 git（分支 `w7-t9`）。
+
+## D-164 W8.2.5：重复映射与整表克隆审计（2026-12-30）
+
+- 背景：T9 存在三份重复的拼音→数字键映射；用户词典每次选择学习开启事务时克隆整张 `entries` 表（回滚时还额外克隆两次）；标点按键每次克隆整份 schema `Config`；提交历史编码、全量候选读取、`UserConfig` 读取存在整表/整列表克隆。
+- 决定：
+  1. 映射收口：`pinyin_map::letter_to_digit` 提升为 `pub(crate)`，`digit_userdict_core` 与 `date_translator` 复用；日期触发词保留“跳过空格/撇号、非字母原样保留”的包装语义。
+  2. 事务改增量：`Transaction` 保存 `changes: BTreeMap<String, Option<StoredEntry>>` 与起止 tick；三处写入路径先记录首次旧值；回滚仅遍历变更键恢复 entries 并同步 dirty；`new_transaction` 保持“清空上一事务即提交”的原语义。
+  3. 借用替代克隆：新增 `Engine::with_context_and_config`；`Menu::all_candidates_slice` / `candidates_slice` 替代全量候选复制；提交历史编码先借用收集短语再编码；`UserConfig` 读取直接匹配借用/磁盘配置。
+- 审计边界：分页复制、部署/C API 配置快照、`CorrectionConfig` 扁平结构克隆、T9 有界状态历史属于必要或可忽略复制；`dict::dictionary::{open_shared, open_shared_prism}` 的进程级共享缓存策略留待单独确认。
+- 验证：新增用户词典事务回滚回归测试；fmt/clippy/test 0 failed；合成 golden 382/0/0/0；真实 T9 26 cases 0 差异；oracle-bench 两套预算达标。未提交 git（分支 `w7-t9`）。

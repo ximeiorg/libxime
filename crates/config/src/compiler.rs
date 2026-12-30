@@ -79,6 +79,58 @@ impl<'a> ConfigCompiler<'a> {
         Ok(config)
     }
 
+    /// 编译普通配置并应用 `<name>.custom` 的 `patch` 节点。
+    pub fn compile_patched(
+        &mut self,
+        resource_id: &str,
+        patch_resource: &str,
+    ) -> Result<Config, ConfigError> {
+        let mut config = self.compile(resource_id)?;
+        self.apply_patch_resource(&mut config, patch_resource);
+        Ok(config)
+    }
+
+    /// 编译方案配置并应用 `<name>.custom` 的 `patch` 节点。
+    pub fn compile_schema_patched(
+        &mut self,
+        resource_id: &str,
+        patch_resource: &str,
+    ) -> Result<Config, ConfigError> {
+        let mut config = self.compile_schema(resource_id)?;
+        self.apply_patch_resource(&mut config, patch_resource);
+        Ok(config)
+    }
+
+    /// 对已编译配置应用 `patch_resource:/patch`（缺失时视为无补丁）。
+    ///
+    /// 直接读取 patch 原始节点，避免把 `+path` / `path/+` 这类路径键
+    /// 在普通 map 编译阶段当成字面量改写。
+    pub fn apply_patch_resource(&mut self, config: &mut Config, patch_resource: &str) {
+        if !self.ensure_raw(patch_resource) {
+            return;
+        }
+        let Some(patch) = self.raw_path(patch_resource, "patch") else {
+            return;
+        };
+        let mut root = config.root().clone();
+        self.apply_patch(&mut root, &patch, patch_resource);
+        *config = Config::from_root(root);
+    }
+
+    /// 直接应用已解析的 `patch:` 节点内容（调用方持有）。
+    pub fn apply_patch_item(&mut self, config: &mut Config, patch_root: &ConfigItem) {
+        let Some(patch) = patch_root
+            .as_map()
+            .and_then(|map| map.get("patch"))
+            .cloned()
+        else {
+            return;
+        };
+        let mut root = config.root().clone();
+        self.apply_patch(&mut root, &patch, "");
+        *config = Config::from_root(root);
+    }
+
     fn ensure_raw(&mut self, resource_id: &str) -> bool {
         if self.raw.contains_key(resource_id) {
             return true;
@@ -292,7 +344,9 @@ impl<'a> ConfigCompiler<'a> {
             self.merge_map(target, value, resource_id);
             return;
         }
-        let (path, appending, merging_op) = if let Some(path) = key.strip_suffix("/+") {
+        let (path, appending, merging_op) = if let Some(path) = key.strip_prefix('+') {
+            (path, true, false)
+        } else if let Some(path) = key.strip_suffix("/+") {
             (path, true, false)
         } else if let Some(path) = key.strip_suffix("/=") {
             (path, false, true)
@@ -625,6 +679,12 @@ fn slot_mut<'a>(mut node: &'a mut ConfigItem, path: &str) -> Option<&'a mut Conf
 }
 
 fn append_value(target: &mut ConfigItem, value: &ConfigItem) -> bool {
+    if let ConfigItem::List(list) = target
+        && let ConfigItem::Value(_) = value
+    {
+        list.push(value.clone());
+        return true;
+    }
     match value {
         ConfigItem::Value(ConfigValue::String(extra)) => {
             if let ConfigItem::Value(ConfigValue::String(existing)) = target {

@@ -1117,3 +1117,67 @@
 - [x] **惰性菜单**：`LuaRuntime` 新增 `runtime_id`；`sync_context` 仅保存 `Vec<CandidatePtr>` 快照（按 runtime 覆盖，替换即释放旧快照）并同步菜单规模，Lua 侧 `menu_methods` 按需通过 `__xime_lua_menu_candidate` 取单个候选 wire 并缓存；保留原 `__xime_make_static_menu` 路径兼容 `set_engine_segments` 等旧调用。新增 `plugin-lua` 单测 `sync_context_lazy_menu_reads_deep_candidates`（500 候选深处取值、越界、空判断与快照替换）。
 - [x] **实测**：`tools/oracle-bench/run.sh` 中 wubi86 诊断热 p95 134ms→2.264ms、CPU/热键 54.6ms→2.744ms（峰值 109.7MB→78.0MB）；synthetic 与 t9_real 仍达到预算（热 p95 844us/29us、CPU 229us/11us 每热键）。剩余 wubi 冷键首次词典翻译约 35~75ms 留 W8.2 后续项。
 - [x] **验证**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet`（0 failed）；合成 golden **382 cases / 0 差异 / 0 登记 / 0 过期**；真实 T9 实时差分 **26 cases / 0 差异（15 条已登记）/ 0 过期**。未提交 git（分支 `w7-t9`）。
+
+### 本轮（W8.2.2：有界日志，2026-12-29）
+
+- [x] **磁盘日志上限**：`crates/common/src/logging.rs` 为每个 severity 日志文件加 4 MiB 上限（`MAX_LOG_FILE_BYTES`），跟踪已写字节数，写入前若超过上限则截断重写并重置计数；`initialize` 时以现有文件大小初始化计数，`shutdown` 清零。新增 `truncates_log_file_after_size_cap` 集成测试（写入 6 MiB 后校验大小与最新消息保留）。
+- [x] **Lua 内存日志上限**：`crates/luna-core/src/vm/exec.rs` 的 `emit_warn` 将未闭合 `to_cont` 拼接缓冲限制为 64 KiB，`warn_log` 仅保留最近 256 条（`WARN_BUF_LIMIT` / `WARN_LOG_LIMIT`），避免长会话 `warn` 持续调用导致内存无限增长；新增 `warn_log_and_buffer_are_bounded` 单测。
+- [x] **验证**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet`（0 failed）；合成 golden **382 cases / 0 差异 / 0 登记 / 0 过期**；真实 T9 实时差分 **26 cases / 0 未登记 / 15 已登记 / 0 过期**。未提交 git（分支 `w7-t9`）。
+
+### 本轮（W8.2.3：消除永久缓存，2026-12-29）
+
+- [x] **Lua 原生资源随 runtime 回收**：`luna-core` `Vm` 新增宿主标识 `set_host_id`/`host_id`；`plugin-lua` 新增 `native/resources.rs` 按 `runtime_id` 记录正则/OpenCC/反查句柄/用户库/访问器/Projection/词典句柄，`LuaRuntime::drop` 调用 `clear_runtime` 逐表移除并清空菜单快照；配置 arena 由单一全局 `ConfigStore` 改为每 runtime 独立 `Arc<Mutex<ConfigStore>>`（`config_store(runtime_id)`/`release_runtime`），运行时销毁整份释放。
+- [x] **其余有界化**：`plugin-t9::pinyin_map` 拼音码缓存上限 4096（超限整体清空）；C API `runtime().input_cache` 在 `destroy_session`/`cleanup_all_sessions`/`cleanup_stale_sessions` 清理；`luna-core/VENDOR.md` 记录 `host_id` 补丁。
+- [x] **测试**：`plugin-lua` 单测 `runtime_drop_releases_native_registries`（runtime 存活时正则/反查/Projection/配置存在，drop 后计数回落到基线）；`plugin-t9` 单测 `pinyin_code_cache_is_bounded`。
+- [x] **实测**：`tools/oracle-bench/run.sh` synthetic 热 p95 793us / 冷 p95 350us / CPU 212us / 峰值 41.6MB / 会话增长 0.134MB；t9_real 热 p95 22us / 冷 p95 6433us / CPU 10.3us / 峰值 386.5MB / 会话增长 0.619MB；两套场景均达到预算（会话增长指标为并发存活会话口径，低于 1MB/会话预算）。
+- [x] **验证**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet`（0 failed）；合成 golden **382 cases / 0 差异 / 0 登记 / 0 过期**；真实 T9 实时差分 **26 cases / 0 未登记 / 15 已登记 / 0 过期**。未提交 git（分支 `w7-t9`）。
+
+### 本轮（2026-12-29：按 plan-alignment-review 逐项修复）
+
+- [x] **W5.1**：`Session::switch_schema` 接收 `schema/name`（无配置为 `<id>?`），status/schema 通知使用真实显示名；新增回归测试。
+- [x] **W2.6/W2.8**：注册裸 `simplifier` 到引擎 filter 链（默认 `t2s.json`，`{ns}/option_name` 门控、`{ns}/*` 配置）；OpenCC 配置 user→shared `opencc/` 解析、缺失不再回退内置配置/名称猜测；删除 legacy 强制开关路径。
+- [x] **W2.1/W2.7**：`script_translator`/`table_translator` 独立模式；`echo_translator@ns`、多实例 `history_translator@ns`、`correction_translator@ns` 全量按处方注册。
+- [x] **W3.1**：`rime_api.get_sync_dir` 动态注入（installation_update 同步 runtime）；`get_time_ms` 对齐 C++ steady_clock 绝对单调毫秒（macOS CLOCK_MONOTONIC_RAW）。
+- [x] **W4.1/W6.4**：preset vocabulary 与 `.gram` user→shared 解析并在 deploy checksum 复用；补 shared 测试。
+- [x] **W4.8/W5.6**：Levers restore 严格 userdb 元数据；switcher init 不自动 Load；save_settings 返回语义对齐。
+- [x] **W5.3**：C ABI context/status/candidate preview 数据大小与清零、hide_candidate 不填 select_keys/labels。
+- [x] **W5.4/W5.7**：ConfigCompiler 编译配置/方案 + custom patch + `__build_info`/ConfigNeedsUpdate/TrashDeprecatedUserCopy；schema_update 不复制源方案；workspace_update 按 schema_list/依赖编译并同步 build 产物；移除 `.xime_deployed`。
+- [x] **W5.5/W5.8**：schema/config 共享 ConfigData 缓存与 page_size 写回；UserConfig 外部文件同步；JNI 空值语义、bypass 独立会话+comment、T9 路径 `t9_digit.userdb`、T9 活跃检查/返回值/异步 flush、RimeComposition 参数顺序；更新 jni smoke/c api smoke。
+- [x] **W7.3/W7.9/W7.10**：T9 异步 pending/flush 模型、数字词库事务写、Forget 真实返回、JNI T9 入口语义、strip legacy 换行。
+- [x] **W8.2 部分**：OpenCC ocd2 去 `Box::leak`（Trie::read）；schema config 缓存 64 条淘汰与部署清理。
+- [x] **文档**：plan.md 更新参考 hash/账本计数/20 处状态与修复记录，审查文档追加修复进展。
+- 验证：`cargo test --workspace --quiet` 全过；合成 golden 382/0/0/0；`c_api_smoke.sh`、`jni_smoke.sh` 通过；fmt/clippy 通过。未提交 git（分支 `w7-t9`）。
+- 未闭环：W1.7 影子路径、W2.4/W3.9/W7.6/W7.9/W7.11 已登记真实差异、Lua 活对象模型、W8.2 expect/unwrap 清理、W8.3/W8.4/W8.5。
+
+### 本轮（2026-12-29：真实套件差异清零与引擎翻译流修复）
+
+- [x] **W2.4 五笔码表顺序**：`crates/dict/src/dictionary.rs` 修复 `syllable[code.len()..]` 非字符边界 panic；`drain_first_then_heap` 对齐 C++ `DictEntryIterator::FindNextEntry`（首个 chunk 只先出头一条，随后所有 chunk 按堆序弹出），wubi 87 条差异清零、seed 2 条清零，`ledgers/wubi.json` 与 `known-diffs.json` 清空；同步 `lookup_uses_single_priority_queue_across_packs` 的 `lookup_words` 期望为堆序。
+- [x] **W7.6/W7.9/W7.11 T9 真实套件清零**：T9 引擎链路惰性搬运 + 跳过脚本 eager 文本去重交由菜单懒 uniquifier；`MergedTranslation` 移除耗尽子流前先取走 `take_replacements` 合并补丁（修复首页末槽 `uniquified` 丢失，补 `translation_test` 回归）；真实 T9 `t9_real` 26 cases 0 差异、实时 C++ 差分 `t9_real_live` 26 cases 0 差异，两本账本均已清空。
+- [x] **T9 候选查询**：`Session::t9_query_rime_candidate` 优先遍历 context 菜单完整候选流（逐页惰性 `get_candidate_at` 拉取），再回退段菜单已预备候选；修复 `t9_query_rime_candidate_uses_candidate_end_and_derived_spelling` 在惰性菜单下找不到非首页候选。
+- [x] **验证**：`cargo test --workspace --quiet` 全过、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`tools/c_api_smoke.sh`、`tools/jni_smoke.sh` 通过；合成 golden **382/0/0/0**；`T9_DATA_DIR=... check_optional.sh` **26 cases / 0 差异 / 0 过期**；`check_t9_live_diff.sh` **26 cases / 0 差异 / 0 过期**。未提交 git（分支 `w7-t9`）。
+
+### 本轮（2026-12-29：W3.9 万象真实方案差异清零）
+
+- [x] **引擎与运行时**：Lua filter 在 `FILTER_NEED_INPUT` 前已 yield 的候选保留（新增分批拉取只用于连续只吃输入不出候选的全量收集型 filter）；`effective_input` 多段输入按当前段切片与 tag 严格匹配；移除 Session 开始处错误清理活跃 filter 协程的逻辑；翻译器装配失败回退 `EmptyTranslator` 不再伪造 echo。
+- [x] **词库/棱柱/拼写代数**：`DartsBuilder` 支持大偏移编码（>=2^21 走 OFFSET_BIT 分支并按低 8 位对齐），修复 `wanxiang_english` 大棱柱退化为空数组；`Transformation` 复刻 Boost 格式串 `$N/${N}/$&`、`\L/\U/\E/\l/\u` 大小写转换；修复 `xform/pattern//` 空替换解析（`dict/translator`、`simplifier`、`reverse_lookup`）；`remaining_code_length` 按参考实现字节截断语义判定 completion。
+- [x] **反查/通知**：反查候选按当前段 start/end 定位；`ReverseDb::Build` 同文本按音节串 UTF-8 升序；按键处理期间暂缓 update 派发，待 Lua 翻译写入（property 等）落 Context 后补发（非 property 通知前先补发暂存 update），并在 Session 补发 update 后同步 `Engine` 已组合序号。
+- [x] **验证**：完整 `WANXIANG_DIR=... check_optional.sh` **13 cases / 0 差异**（旧账本 543 条已全部过期并清空）；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet` 全过；合成 golden **382/0/0/0**；五笔 **10/0**、T9 真实套件 **26/0**；`tools/c_api_smoke.sh`、`tools/jni_smoke.sh` 通过。未自行提交 git（分支 `w7-t9`）。
+
+### 本轮（2026-12-30：W8.2.4 清理 expect/unwrap 与收窄全局锁）
+
+- [x] **生产 expect/unwrap 清零**：`crates/*/src`（排除 vendored `luna-core`）生产路径由 251 处降为 0。193 处 `.lock().expect(..)` 改为 `unwrap_or_else(|poisoned| poisoned.into_inner())` 恢复毒锁（对齐 C++ 无 poison 语义）；其余涉及 `CString` 默认值、`engine` 可选组件实例（let-else）、`segmentation` 尾段、`dictionary` accessor 空条目、`predict`/`correction`/`prism`/`string_table` 字节解析与降级、`plugin-lua` 正则捕获组，以及 JNI 字符串/数组/对象构造失败时返回 null/继续（不再 panic 跨 FFI 边界）。
+- [x] **收窄全局锁**：`plugin-lua` 原生注册表改为按句柄/按状态加锁——`dictionaries()` 值改 `Arc<Mutex<DictionaryState>>`（10 处调用点先克隆句柄再锁单条，I/O 与查词不再占用全局锁）；`user_dbs()`/`accessors()` 同理（15 处）；`projections()` 值改 `Arc<Mutex<Projection>>`（3 处，加载/应用在全局锁外执行）；`regex` 克隆 `Regex` 后在锁外匹配；`opencc` 存 `Arc<Opencc>` 后在锁外转换；`reverse_handles` 克隆 `Arc<ReverseDb>` 后在锁外查询；`menu` 快照克隆 `CandidatePtr` 后在锁外编码。
+- [x] **保留锁边界**：C API/JNI 单例 `XimeApi` 全局锁（保护非 Sync 的会话集合与调用顺序）、日志写入锁（保证文件顺序与大小计数）、配置缓存锁（短临界区/文件加载在锁外）、共享字典/prism 缓存锁（加载在锁外）保留；`dict` 进程级共享缓存策略与重复映射/整表克隆留后续 W8.2 子项。
+- [x] **验证**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet`（0 failed）；合成 golden **382 cases / 0 差异 / 0 登记 / 0 过期**；真实 T9 实时差分 **26 cases / 0 差异 / 0 过期**；`tools/oracle-bench/run.sh` synthetic 热 p95 784us / 冷 p95 836us / CPU 231us / 峰值 27.0MB / 会话增长 0.161MB，t9_real 热 p95 14us / 冷 p95 6.3ms / CPU 4us / 峰值 398MB / 会话增长 0.797MB，两套均达到预算。未提交 git（分支 `w7-t9`）。
+
+### 本轮（2026-12-30：W8.2.5 重复映射与整表克隆审计）
+
+- [x] **重复映射收口**：T9 拼音→数字映射统一到 `pinyin_map::letter_to_digit`（`pub(crate)`）；删除 `digit_userdict_core` 内重复 match 与 `date_translator::pinyin_to_digit_code` 重复映射（保留其跳过空格/撇号、非字母原样保留的日期触发词语义）；`right_commit_utils::pinyin_to_digit_code` 保持既有别名转发。
+- [x] **整表克隆消除**：
+  - `UserDictionary` 事务：`new_transaction` 不再克隆整张 `entries` BTreeMap，改为每事务记录被改键原值的撤销日志（`insert_raw` / `import_merge` / `update_entry_with_prefix` 三处写入前记录）；`revert_recent_transaction` 只回滚变更键并同步 dirty，不再克隆当前表与快照。`update_entry_with_prefix` 读取现有条目也改为只取 `commits/dee/tick`，去掉整条 `StoredEntry` 两次字符串克隆。新增 `transaction_rollback_restores_only_changed_entries` 回归测试。
+  - 按键标点路径不再每键克隆整份 schema `Config`：`Engine::with_context_and_config` 提供不冲突的 `&mut Context` + `&Config` 借用，`Session` 两处改为闭包调用；`Switcher` 解析 `switches` 直接借用方案配置。
+  - `encode_commit_history` 不再 `to_vec()` 复制提交历史，借用历史只收集待编码短语后再写回。
+  - `Menu` 新增 `all_candidates_slice` / `candidates_slice`，宿主读取全量候选与菜单搬运直接遍历切片，不再整表克隆 `Vec<CandidatePtr>`。
+  - `UserConfig` 的 `get_bool/get_int/get_string` 兜底分支改为直接借用内存配置，不再每次读取克隆整份 `Config`。
+- [x] **审计边界（保留项）**：分页 `create_page` 按页大小复制候选（返回所有权所需）；部署/C API `clone_config`/共享配置缓存返回调用方持有的配置副本（部署或显式 API 语义）；纠错 `CorrectionConfig` 为扁平小结构每次翻译克隆；T9 状态历史为有界输入流。`dict` 进程级共享缓存策略（是否弱引用/淘汰）留 W8.2 最后一项确认。
+- [x] **验证**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --quiet`（0 failed）；合成 golden **382 cases / 0 差异**；真实 T9 实时差分 **26 cases / 0 差异**；`oracle-bench` synthetic 热 p95 781us / t9_real 18us / 两套预算均达标。未提交 git（分支 `w7-t9`）。

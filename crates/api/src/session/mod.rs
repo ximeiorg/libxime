@@ -412,49 +412,65 @@ impl Session {
         }
         let expected_comment = plugin_t9::preedit::normalize_pinyin_comment(candidate_pinyin);
         let match_text = !candidate_text.is_empty();
+        let inspect = |candidate: &engine::candidate::CandidatePtr,
+                       rime_input: &str|
+         -> Option<T9RimeCandidate> {
+            let genuine = engine::candidate::get_genuine_candidate(Some(candidate))?;
+            if plugin_t9::preedit::normalize_pinyin_comment(&genuine.comment()) != expected_comment
+            {
+                return None;
+            }
+            if match_text && genuine.text() != candidate_text {
+                return None;
+            }
+            let code = genuine.code().map(str::to_string).or_else(|| {
+                plugin_t9::processor::find_phrase_code(genuine.text(), &expected_comment)
+            });
+            Some(T9RimeCandidate {
+                consumed_digits: plugin_t9::right_commit_utils::count_digits_in_prefix(
+                    rime_input,
+                    genuine.end(),
+                ),
+                code,
+                text: genuine.text().to_string(),
+                is_t9_user: genuine.genuine_type() == "t9_user",
+            })
+        };
         let found = {
-            let context = self.active_context();
-            let rime_input = context.input();
+            let context = self.active_context_mut();
+            let rime_input = context.input().to_string();
             let mut found = None;
-            for segment in context.composition().segments() {
-                let Some(menu) = &segment.menu else {
-                    continue;
-                };
-                let Ok(menu) = menu.try_borrow() else {
-                    continue;
-                };
-                for index in 0..menu.candidate_count() {
-                    let Some(candidate) = menu.candidate_at(index) else {
-                        continue;
-                    };
-                    let Some(genuine) = engine::candidate::get_genuine_candidate(Some(&candidate))
-                    else {
-                        continue;
-                    };
-                    if plugin_t9::preedit::normalize_pinyin_comment(&genuine.comment())
-                        != expected_comment
-                    {
-                        continue;
+            // 当前菜单（context 菜单）才是完整候选流；段菜单只保留已预备前缀。
+            if let Some(menu) = context.menu_mut() {
+                let mut index = 0;
+                while let Some(candidate) = menu.get_candidate_at(index) {
+                    if let Some(hit) = inspect(&candidate, &rime_input) {
+                        found = Some(hit);
+                        break;
                     }
-                    if match_text && genuine.text() != candidate_text {
-                        continue;
-                    }
-                    let code = genuine.code().map(str::to_string).or_else(|| {
-                        plugin_t9::processor::find_phrase_code(genuine.text(), &expected_comment)
-                    });
-                    found = Some(T9RimeCandidate {
-                        consumed_digits: plugin_t9::right_commit_utils::count_digits_in_prefix(
-                            rime_input,
-                            genuine.end(),
-                        ),
-                        code,
-                        text: genuine.text().to_string(),
-                        is_t9_user: genuine.genuine_type() == "t9_user",
-                    });
-                    break;
+                    index += 1;
                 }
-                if found.is_some() {
-                    break;
+            }
+            if found.is_none() {
+                for segment in context.composition().segments() {
+                    let Some(menu) = &segment.menu else {
+                        continue;
+                    };
+                    let Ok(menu) = menu.try_borrow() else {
+                        continue;
+                    };
+                    for index in 0..menu.candidate_count() {
+                        let Some(candidate) = menu.candidate_at(index) else {
+                            continue;
+                        };
+                        if let Some(hit) = inspect(&candidate, &rime_input) {
+                            found = Some(hit);
+                            break;
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
                 }
             }
             found
@@ -540,7 +556,7 @@ impl Session {
     }
 
     /// T9 用户词回滚：优先消费右选捕获的真实编码，再回退拼音解析；
-    /// 返回 false 表示不可解析，由调用方回滚 T9 数字词库。
+    /// 返回写入/回滚是否真正成功（参考 `WriteDictEntry` 失败返回 false）。
     pub fn t9_forget(&mut self, text: &str, pinyin: &str) -> bool {
         if let Some((captured_text, captured_code)) = self.t9_commit_captures.pop() {
             let syllables = plugin_t9::right_commit_utils::parse_syllables(pinyin);
@@ -548,15 +564,33 @@ impl Session {
                 && !syllables.is_empty()
                 && captured_code.split_whitespace().count() == syllables.len()
             {
-                let _ = self.write_t9_user_entry(text, &captured_code, -1);
-                return true;
+                return self.write_t9_user_entry(text, &captured_code, -1);
             }
         }
         let Some(code) = self.resolve_t9_code(pinyin) else {
             return false;
         };
-        let _ = self.write_t9_user_entry(text, &code, -1);
-        true
+        self.write_t9_user_entry(text, &code, -1)
+    }
+
+    /// 消费 T9Processor 的待发送动作并同步到当前会话（对应 C++ `FlushRimeInput`）。
+    pub fn t9_flush_rime_input(&mut self) -> bool {
+        match plugin_t9::processor::take_pending_flush() {
+            None => false,
+            Some(plugin_t9::processor::PendingFlush::SetInput(input)) => {
+                self.set_input(&input);
+                true
+            }
+            Some(plugin_t9::processor::PendingFlush::Clear) => {
+                self.set_input("");
+                true
+            }
+            Some(plugin_t9::processor::PendingFlush::ZombieClear) => {
+                self.engine.context_mut().clear_non_confirmed_composition();
+                self.set_input("");
+                true
+            }
+        }
     }
 
     pub fn has_menu(&self) -> bool {
@@ -708,14 +742,14 @@ impl Session {
                         .switcher
                         .context
                         .menu_mut()?
-                        .all_candidates()
+                        .all_candidates_slice()
                         .iter()
                         .map(|c| (c.text().to_string(), c.comment()))
                         .collect::<Vec<_>>()
                         .into();
                 };
                 let mut menu = cell.borrow_mut();
-                menu.all_candidates()
+                menu.all_candidates_slice()
                     .iter()
                     .map(|c| (c.text().to_string(), c.comment()))
                     .collect()
@@ -727,7 +761,7 @@ impl Session {
                 .switcher
                 .context
                 .menu_mut()?
-                .all_candidates()
+                .all_candidates_slice()
                 .iter()
                 .map(|c| (c.text().to_string(), c.comment()))
                 .collect();
@@ -742,7 +776,7 @@ impl Session {
         {
             let mut menu = cell.borrow_mut();
             let items: Vec<(String, String)> = menu
-                .all_candidates()
+                .all_candidates_slice()
                 .iter()
                 .map(|c| (c.text().to_string(), c.comment()))
                 .collect();
@@ -754,7 +788,7 @@ impl Session {
             .engine
             .context_mut()
             .menu_mut()?
-            .all_candidates()
+            .all_candidates_slice()
             .iter()
             .map(|c| (c.text().to_string(), c.comment()))
             .collect();

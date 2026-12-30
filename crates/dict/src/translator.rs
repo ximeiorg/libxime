@@ -135,7 +135,7 @@ pub fn parse_format_list(config: &Config, key: &str) -> Vec<(Regex, String)> {
             list.iter()
                 .filter_map(|item| item.as_value().map(|value| value.to_string_value()))
                 .filter_map(|rule| {
-                    let body = rule.strip_prefix("xform/")?.trim_end_matches('/');
+                    let body = rule.strip_prefix("xform/")?.strip_suffix('/')?;
                     let (pattern, replacement) = body.split_once('/')?;
                     Regex::new(pattern)
                         .ok()
@@ -500,16 +500,16 @@ impl ScriptTranslator {
             return Some((input.to_string(), 0));
         }
         if input.len() != segmentation.input().len() {
-            if !segmentation.input().is_empty() {
-                let tags: Vec<&str> = self.tags.iter().map(String::as_str).collect();
-                if let Some(segment) = segmentation.segments().iter().find(|segment| {
-                    segment.status < engine::segmentation::SegmentStatus::Guess
-                        && segment.has_any_tag_in(&tags)
-                }) {
-                    return Some((input.to_string(), segment.start));
-                }
+            if segmentation.input().is_empty() {
+                return Some((input.to_string(), 0));
             }
-            return Some((input.to_string(), 0));
+            let tags: Vec<&str> = self.tags.iter().map(String::as_str).collect();
+            let segment = segmentation.segments().iter().find(|segment| {
+                segment.status < engine::segmentation::SegmentStatus::Guess
+                    && segment.has_any_tag_in(&tags)
+                    && segmentation.input().get(segment.start..segment.end) == Some(input)
+            })?;
+            return Some((input.to_string(), segment.start));
         }
         let segment = segmentation.segments().iter().find(|segment| {
             segment.has_any_tag_in(&self.tags.iter().map(String::as_str).collect::<Vec<_>>())

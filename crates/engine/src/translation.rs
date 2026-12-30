@@ -258,6 +258,8 @@ pub struct MergedTranslation {
     translations: Vec<Box<dyn Translation>>,
     elected: usize,
     exhausted: bool,
+    /// 已移除子流遗留的合并补丁（子流耗尽时先取走，不能随流丢弃）。
+    pending: Vec<(usize, CandidatePtr)>,
 }
 
 impl MergedTranslation {
@@ -267,6 +269,7 @@ impl MergedTranslation {
             translations: Vec::new(),
             elected: 0,
             exhausted: true,
+            pending: Vec::new(),
         }
     }
 
@@ -292,9 +295,10 @@ impl MergedTranslation {
         };
         let mut k = 0usize;
         while k < self.translations.len() {
-            // 先剔除已耗尽的流。
+            // 先剔除已耗尽的流；其未写回的合并补丁必须保留。
             if self.translations[k].exhausted() {
-                self.translations.remove(k);
+                let mut removed = self.translations.remove(k);
+                self.pending.extend(removed.take_replacements());
                 continue;
             }
             let cmp = {
@@ -321,7 +325,8 @@ impl Translation for MergedTranslation {
         if let Some(elected) = self.translations.get_mut(self.elected) {
             elected.next();
             if elected.exhausted() {
-                self.translations.remove(self.elected);
+                let mut removed = self.translations.remove(self.elected);
+                self.pending.extend(removed.take_replacements());
             }
         }
         self.elect();
@@ -357,7 +362,7 @@ impl Translation for MergedTranslation {
     }
 
     fn take_replacements(&mut self) -> Vec<(usize, CandidatePtr)> {
-        let mut replacements = Vec::new();
+        let mut replacements = std::mem::take(&mut self.pending);
         for translation in &mut self.translations {
             replacements.extend(translation.take_replacements());
         }

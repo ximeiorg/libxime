@@ -182,10 +182,20 @@ impl Menu {
         self.candidates.push(candidate);
     }
 
+    /// 拉齐整条翻译链后的候选只读视图（不克隆整张候选表）。
+    pub fn all_candidates_slice(&mut self) -> &[CandidatePtr] {
+        self.prepare_all();
+        &self.candidates
+    }
+
     /// 拉齐整条翻译链后的候选快照（已应用 uniquifier 合并补丁，保留菜单本身）。
     pub fn all_candidates(&mut self) -> Vec<CandidatePtr> {
-        self.prepare_all();
-        self.candidates.clone()
+        self.all_candidates_slice().to_vec()
+    }
+
+    /// 已备候选的只读视图（不触发懒加载、不克隆）。
+    pub fn candidates_slice(&self) -> &[CandidatePtr] {
+        &self.candidates
     }
 
     pub fn get_candidate_at(&mut self, index: usize) -> Option<CandidatePtr> {

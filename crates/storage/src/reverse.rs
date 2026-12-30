@@ -195,7 +195,20 @@ impl ReverseDb {
             }
         }
         let mut entries = entries.to_vec();
-        entries.sort_by(|a, b| a.text.cmp(&b.text));
+        let code_string = |entry: &ReverseCodeEntry| {
+            entry
+                .code
+                .iter()
+                .map(|id| syllabary[*id as usize].as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        // 参考 `ReverseDb::Build`：同文本按音节串升序（UTF-8 字节序）排列。
+        entries.sort_by(|a, b| {
+            a.text
+                .cmp(&b.text)
+                .then_with(|| code_string(a).cmp(&code_string(b)))
+        });
 
         let mut groups: Vec<(String, String)> = Vec::new();
         let mut i = 0;
@@ -203,12 +216,7 @@ impl ReverseDb {
             let text = entries[i].text.clone();
             let mut values: Vec<String> = Vec::new();
             while i < entries.len() && entries[i].text == text {
-                let value = entries[i]
-                    .code
-                    .iter()
-                    .map(|id| syllabary[*id as usize].as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                let value = code_string(&entries[i]);
                 if !value.is_empty() && !values.contains(&value) {
                     values.push(value);
                 }

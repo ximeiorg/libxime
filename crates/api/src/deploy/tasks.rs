@@ -1,8 +1,9 @@
 //! 部署任务（名称与参考实现的 DeploymentTask 对齐）。
 
 use super::XimeApi;
-use config::{Config, ConfigItem, ConfigList};
+use config::{Config, ConfigItem, ConfigList, ConfigMap, ConfigValue};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 fn ctime_now() -> String {
     chrono::Local::now()
@@ -85,6 +86,209 @@ fn yaml_mtime_seconds(dir: &Path) -> u64 {
     latest
 }
 
+fn mtime_seconds(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_secs())
+}
+
+/// user → shared 资源解析（同 Rime `FallbackResourceResolver`）。
+fn resolve_resource_file(resource_id: &str, user: &Path, shared: &Path) -> Option<PathBuf> {
+    for dir in [user, shared] {
+        let direct = dir.join(format!("{resource_id}.yaml"));
+        if direct.is_file() {
+            return Some(direct);
+        }
+        let schema = dir.join(format!("{resource_id}.schema.yaml"));
+        if schema.is_file() {
+            return Some(schema);
+        }
+    }
+    None
+}
+
+/// 完整配置编译：ConfigCompiler（`__include`/`__patch`/`/+`/`/=`）+ custom patch
+/// + `__build_info` 时间戳（参考 `AutoPatchConfigPlugin`/`BuildInfoPlugin`）。
+fn compile_config_resource(
+    file_name: &str,
+    user: &Path,
+    shared: &Path,
+    is_schema: bool,
+) -> Option<(Config, std::collections::BTreeMap<String, u64>)> {
+    let resource_id = file_name
+        .strip_suffix(".yaml")
+        .unwrap_or(file_name)
+        .to_string();
+    let patch_id = if let Some(stem) = resource_id.strip_suffix(".schema") {
+        format!("{stem}.custom")
+    } else {
+        format!("{resource_id}.custom")
+    };
+    let stamps = Arc::new(Mutex::new(std::collections::BTreeMap::<String, u64>::new()));
+    let user_buf = user.to_path_buf();
+    let shared_buf = shared.to_path_buf();
+    let loader_stamps = Arc::clone(&stamps);
+    let loader = move |resource: &str| -> Option<String> {
+        let path = resolve_resource_file(resource, &user_buf, &shared_buf);
+        let mtime = path.as_ref().map_or(0, |path| mtime_seconds(path));
+        if let Ok(mut map) = loader_stamps.lock() {
+            map.insert(resource.to_string(), mtime);
+        }
+        let path = path?;
+        std::fs::read_to_string(path).ok()
+    };
+    let mut compiler = config::ConfigCompiler::new(&loader);
+    let mut config = if is_schema {
+        compiler
+            .compile_schema_patched(&resource_id, &patch_id)
+            .ok()?
+    } else {
+        compiler.compile_patched(&resource_id, &patch_id).ok()?
+    };
+    if is_schema {
+        let patch_stamps = Arc::new(Mutex::new(std::collections::BTreeMap::<String, u64>::new()));
+        let user_buf = user.to_path_buf();
+        let shared_buf = shared.to_path_buf();
+        let loader_stamps = Arc::clone(&patch_stamps);
+        let default_loader = move |resource: &str| -> Option<String> {
+            let path = resolve_resource_file(resource, &user_buf, &shared_buf);
+            let mtime = path.as_ref().map_or(0, |path| mtime_seconds(path));
+            if let Ok(mut map) = loader_stamps.lock() {
+                map.insert(resource.to_string(), mtime);
+            }
+            std::fs::read_to_string(path?).ok()
+        };
+        let mut default_compiler = config::ConfigCompiler::new(&default_loader);
+        if let Ok(default_config) = default_compiler.compile_patched("default", "default.custom") {
+            if let Ok(yaml) = default_config.to_yaml_string() {
+                crate::config_patch::apply_default_preset_fallback(&mut config, Some(&yaml));
+            }
+            if let Ok(map) = patch_stamps.lock() {
+                for (key, value) in map.iter() {
+                    // 默认预设被负载进来的资源也进入 build_info。
+                    if let Ok(mut main) = stamps.lock() {
+                        main.entry(key.clone()).or_insert(*value);
+                    }
+                }
+            }
+        }
+    }
+    let timestamps = stamps
+        .lock()
+        .ok()
+        .map(|map| map.clone())
+        .unwrap_or_default();
+    let mut timestamps_map = ConfigMap::new();
+    for (resource, mtime) in &timestamps {
+        timestamps_map.insert(resource.clone(), ConfigValue::Int(*mtime as i64));
+    }
+    let mut build_info = ConfigMap::new();
+    build_info.insert("rime_version", ConfigValue::String("1.18.0".to_string()));
+    build_info.insert("timestamps", ConfigItem::Map(timestamps_map));
+    config.set_item("__build_info", ConfigItem::Map(build_info));
+    Some((config, timestamps))
+}
+
+/// 参考 `ConfigNeedsUpdate`：`__build_info/timestamps` 与源文件 mtime 比对。
+fn config_needs_update(existing: &Config, user: &Path, shared: &Path) -> bool {
+    let Some(build_info) = existing.get_map("__build_info") else {
+        return true;
+    };
+    let Some(timestamps) = build_info.get("timestamps").and_then(ConfigItem::as_map) else {
+        return true;
+    };
+    for (resource, item) in timestamps.iter() {
+        let Some(recorded) = item.as_value().and_then(ConfigValue::as_i64) else {
+            return true;
+        };
+        match resolve_resource_file(resource, user, shared) {
+            None => {
+                if recorded != 0 {
+                    return true;
+                }
+            }
+            Some(path) => {
+                if recorded != mtime_seconds(&path) as i64 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn remove_version_suffix(version: &mut String, suffix: &str) -> bool {
+    if let Some(pos) = version.find(suffix) {
+        version.truncate(pos);
+        true
+    } else {
+        false
+    }
+}
+
+fn compare_version_string(x: &str, y: &str) -> i32 {
+    let (xb, yb) = (x.as_bytes(), y.as_bytes());
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < xb.len() || j < yb.len() {
+        let mut v1 = 0i32;
+        let mut v2 = 0i32;
+        while i < xb.len() && xb[i] != b'.' {
+            v1 = v1 * 10 + i32::from(xb[i].saturating_sub(b'0'));
+            i += 1;
+        }
+        i += 1;
+        while j < yb.len() && yb[j] != b'.' {
+            v2 = v2 * 10 + i32::from(yb[j].saturating_sub(b'0'));
+            j += 1;
+        }
+        j += 1;
+        if v1 > v2 {
+            return 1;
+        }
+        if v1 < v2 {
+            return -1;
+        }
+    }
+    0
+}
+
+fn trash_deprecated_user_copy(shared: &Path, user: &Path, file_name: &str, version_key: &str) {
+    let shared_copy = shared.join(file_name);
+    let user_copy = user.join(file_name);
+    if !shared_copy.is_file() || !user_copy.is_file() {
+        return;
+    }
+    if let (Ok(a), Ok(b)) = (shared_copy.canonicalize(), user_copy.canonicalize())
+        && a == b
+    {
+        return;
+    }
+    let mut shared_version = Config::load_from_file(&shared_copy)
+        .ok()
+        .and_then(|config| config.get_string(version_key))
+        .unwrap_or_default();
+    remove_version_suffix(&mut shared_version, ".minimal");
+    let mut user_version = String::new();
+    let mut customized = false;
+    if let Ok(config) = Config::load_from_file(&user_copy)
+        && let Some(version) = config.get_string(version_key)
+    {
+        user_version = version;
+        customized = remove_version_suffix(&mut user_version, ".custom.");
+    }
+    let cmp = compare_version_string(&shared_version, &user_version);
+    if cmp > 0 || (cmp == 0 && customized) {
+        let trash = user.join("trash");
+        if std::fs::create_dir_all(&trash).is_ok()
+            && let Some(name) = user_copy.file_name()
+        {
+            let _ = std::fs::rename(&user_copy, trash.join(name));
+        }
+    }
+}
+
 impl XimeApi {
     pub fn installation_update(&mut self) -> bool {
         let Some(user) = self.data_dir.clone() else {
@@ -155,7 +359,16 @@ impl XimeApi {
         config.set_string("sync_dir", &sync_text);
         config.set_bool("backup_config_files", self.backup_config_files);
         config.set_string("rime_version", "1.18.0");
-        config.save_to_file(&path).is_ok()
+        let saved = config.save_to_file(&path).is_ok();
+        let sync_dir = self.deployer_sync_dir();
+        for session in self.sessions.values() {
+            for runtime in &session.lua_runtimes {
+                if let Ok(runtime) = runtime.lock() {
+                    runtime.set_sync_dir(&sync_dir);
+                }
+            }
+        }
+        saved
     }
 
     pub fn detect_modifications(&self) -> bool {
@@ -457,64 +670,58 @@ impl XimeApi {
     }
 
     pub fn config_file_update(&mut self, file_name: &str) -> bool {
+        self.config_file_update_with_version(file_name, "")
+    }
+
+    pub fn config_file_update_with_version(&mut self, file_name: &str, version_key: &str) -> bool {
         if file_name.ends_with(".schema.yaml") {
             let stem = file_name.trim_end_matches(".schema.yaml");
             return self.write_compiled_schema(stem);
         }
-        let (shared, user) = (
-            self.shared_data_path(),
-            self.data_dir.clone().unwrap_or_else(|| PathBuf::from(".")),
-        );
-        let source = if shared.join(file_name).is_file() {
-            shared.join(file_name)
-        } else if user.join(file_name).is_file() {
-            user.join(file_name)
-        } else {
+        self.compile_and_stage_config(file_name, version_key, false)
+    }
+
+    fn compile_and_stage_config(
+        &mut self,
+        file_name: &str,
+        version_key: &str,
+        is_schema: bool,
+    ) -> bool {
+        let shared = self.shared_data_path();
+        let user = self.data_dir.clone().unwrap_or_else(|| PathBuf::from("."));
+        // 版本较旧的用户目录副本移到 trash（参考 `TrashDeprecatedUserCopy`）。
+        trash_deprecated_user_copy(&shared, &user, file_name, version_key);
+        let Some((config, _timestamps)) =
+            compile_config_resource(file_name, &user, &shared, is_schema)
+        else {
             return false;
         };
-        let Ok(mut config) = Config::load_from_file(&source) else {
-            return false;
-        };
-        let stem = file_name.trim_end_matches(".yaml");
-        for dir in [&shared, &user] {
-            let custom = dir.join(format!("{stem}.custom.yaml"));
-            if let Ok(patch) = Config::load_from_file(&custom) {
-                crate::config_patch::apply_config_patch(&mut config, &patch);
-            }
+        let staging = self.staging_data_path();
+        let dest = staging.join(file_name);
+        if dest.is_file()
+            && let Ok(existing) = Config::load_from_file(&dest)
+            && !config_needs_update(&existing, &user, &shared)
+        {
+            return true;
         }
         let Ok(compiled) = config.to_yaml_string() else {
             return false;
         };
-        let staging = self.staging_data_path();
-        let _ = std::fs::create_dir_all(&staging);
-        std::fs::write(staging.join(file_name), compiled).is_ok()
+        if std::fs::create_dir_all(&staging).is_err() {
+            return false;
+        }
+        std::fs::write(dest, compiled).is_ok()
     }
 
     fn write_compiled_schema(&mut self, schema_id: &str) -> bool {
         let file_name = format!("{schema_id}.schema.yaml");
-        let shared = self.shared_data_path();
-        let user = self.data_dir.clone().unwrap_or_else(|| PathBuf::from("."));
-        let source = if shared.join(&file_name).is_file() {
-            shared.join(&file_name)
-        } else if user.join(&file_name).is_file() {
-            user.join(&file_name)
-        } else {
-            return false;
-        };
-        let Ok(config) = XimeApi::load_schema_config(&source) else {
-            return false;
-        };
-        let Ok(text) = config.to_yaml_string() else {
-            return false;
-        };
-        let staging = self.staging_data_path();
-        if std::fs::create_dir_all(&staging).is_err() {
-            return false;
-        }
-        std::fs::write(staging.join(&file_name), text).is_ok()
+        self.compile_and_stage_config(&file_name, "schema/version", true)
     }
 
     pub fn schema_update(&mut self, source_path: &Path) -> bool {
+        if !source_path.is_file() {
+            return false;
+        }
         let Ok(config) = Config::load_from_file(source_path) else {
             return false;
         };
@@ -524,58 +731,24 @@ impl XimeApi {
         else {
             return false;
         };
-        if !source_path.is_file() {
+        if !self.write_compiled_schema(&schema_id) {
             return false;
         }
         let Some(user) = self.data_dir.clone() else {
             return false;
         };
-        let source_dir = source_path.parent().unwrap_or_else(|| Path::new("."));
         let staging_schema = self
             .staging_data_path()
             .join(format!("{schema_id}.schema.yaml"));
-        let _ = std::fs::create_dir_all(staging_schema.parent().unwrap_or(Path::new(".")));
-        // 拷贝源 schema 到用户目录便于后续解析，并编译入库。
-        let user_schema = user.join(format!("{schema_id}.schema.yaml"));
-        if source_path != user_schema {
-            let _ = std::fs::copy(source_path, &user_schema);
+        let Ok(compiled) = Config::load_from_file(&staging_schema) else {
+            return false;
+        };
+        if compiled.get_string("translator/dictionary").is_none() {
+            return true;
         }
-        if let Ok(compiled) = XimeApi::load_schema_config(&user_schema) {
-            if let Ok(text) = compiled.to_yaml_string() {
-                let _ = std::fs::write(&staging_schema, text);
-            }
-            if let Some(dictionary) = compiled.get_string("translator/dictionary") {
-                let dict_source = if user.join(format!("{dictionary}.dict.yaml")).is_file()
-                    || user.join(format!("{dictionary}.schema.yaml")).is_file()
-                {
-                    user.clone()
-                } else {
-                    source_dir.to_path_buf()
-                };
-                if dict_source != user
-                    && let Ok(entries) = std::fs::read_dir(&dict_source)
-                {
-                    let prefix = format!("{dictionary}.");
-                    for entry in entries.flatten() {
-                        let name = entry.file_name();
-                        let Some(name) = name.to_str() else {
-                            continue;
-                        };
-                        if name.starts_with(&prefix) || name.ends_with(".dict.yaml") {
-                            let _ = std::fs::copy(entry.path(), user.join(name));
-                        }
-                    }
-                }
-                self.data_dir = Some(user.clone());
-                if self
-                    .deploy_schema_with_checksum(&user_schema, &user, &user_schema)
-                    .is_err()
-                {
-                    return false;
-                }
-            }
-        }
-        true
+        self.data_dir = Some(user.clone());
+        self.deploy_schema_with_checksum(source_path, &user, &staging_schema)
+            .is_ok()
     }
 
     pub fn prebuild_all_schemas(&mut self) -> bool {
@@ -609,11 +782,71 @@ impl XimeApi {
         let Some(dir) = self.data_dir.clone() else {
             return false;
         };
-        let _ = self.config_file_update("default.yaml");
+        let shared = self.shared_data_path();
+        let _ = self.config_file_update_with_version("default.yaml", "config_version");
         let _ = self.symlinking_prebuilt_dictionaries();
-        let result = self.deploy(&dir);
-        if result.is_err() {
+        let default_config = Config::load_from_file(self.staging_data_path().join("default.yaml"))
+            .or_else(|_| Config::load_from_file(self.prebuilt_data_path().join("default.yaml")))
+            .unwrap_or_default();
+        let Some(schema_list) = default_config.get_list("schema_list") else {
             return false;
+        };
+        let ids: Vec<String> = schema_list
+            .iter()
+            .filter_map(|item| {
+                item.as_map()
+                    .and_then(|map| map.get("schema"))
+                    .and_then(|value| value.as_value())
+                    .map(ConfigValue::to_string_value)
+                    .filter(|id| !id.is_empty())
+            })
+            .collect();
+        let mut visited = std::collections::BTreeSet::new();
+        let mut failure = false;
+        for id in ids {
+            self.update_schema_by_id(&id, &dir, &shared, &mut visited, &mut failure, false);
+            if let Some(source) = resolve_resource_file(&id, &dir, &shared)
+                && let Ok(config) = Config::load_from_file(&source)
+                && let Some(dependencies) = config.get_list("schema/dependencies")
+            {
+                for item in dependencies.iter() {
+                    if let Some(dependency) = item.as_value().map(ConfigValue::to_string_value) {
+                        self.update_schema_by_id(
+                            &dependency,
+                            &dir,
+                            &shared,
+                            &mut visited,
+                            &mut failure,
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+        // 产物同时放到 build/，避免随后的 cleanup_trash 把用户目录根下的
+        // `*.bin` 当作旧格式垃圾移走（参考布局产物位于 staging/prebuilt）。
+        let build_dir = dir.join("build");
+        if std::fs::create_dir_all(&build_dir).is_ok()
+            && let Ok(entries) = std::fs::read_dir(&dir)
+        {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                if [
+                    ".table.bin",
+                    ".prism.bin",
+                    ".reverse.bin",
+                    ".gram",
+                    ".predict.db",
+                ]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+                {
+                    let _ = std::fs::copy(entry.path(), build_dir.join(name));
+                }
+            }
         }
         let user_config_path = dir.join("user.yaml");
         let mut user_config = Config::load_from_file(&user_config_path).unwrap_or_default();
@@ -622,7 +855,30 @@ impl XimeApi {
             .map_or(0, |duration| duration.as_secs() as i64);
         user_config.set_int("var/last_build_time", now);
         let _ = user_config.save_to_file(&user_config_path);
-        true
+        !failure
+    }
+
+    fn update_schema_by_id(
+        &mut self,
+        schema_id: &str,
+        user: &Path,
+        shared: &Path,
+        visited: &mut std::collections::BTreeSet<String>,
+        failure: &mut bool,
+        as_dependency: bool,
+    ) {
+        if !visited.insert(schema_id.to_string()) {
+            return;
+        }
+        let Some(source) = resolve_resource_file(schema_id, user, shared) else {
+            if !as_dependency {
+                *failure = true;
+            }
+            return;
+        };
+        if !self.schema_update(&source) {
+            *failure = true;
+        }
     }
 
     /// 参考 `Deployer::RunTask` 的任务入口。

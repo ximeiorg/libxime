@@ -461,3 +461,39 @@ fn update_entry_writes_real_tick_and_dee() {
     assert!(text.contains("t=101"), "export: {text}");
     assert!(!text.contains("t=0"), "export: {text}");
 }
+
+#[test]
+fn transaction_rollback_restores_only_changed_entries() {
+    let mut dictionary = UserDictionary::new();
+    add(&mut dictionary, "ni", "你", 1, 50);
+    let _ = dictionary.take_dirty_entries();
+
+    assert!(dictionary.new_transaction());
+    let existing = DictEntry {
+        text: "你".to_string(),
+        custom_code: "ni".to_string(),
+        ..DictEntry::default()
+    };
+    let created = DictEntry {
+        text: "新".to_string(),
+        custom_code: "xin".to_string(),
+        ..DictEntry::default()
+    };
+    assert!(dictionary.update_entry(&existing, 1));
+    assert!(dictionary.update_entry(&created, 1));
+    assert_eq!(
+        lookup(&dictionary, "ni", "你", false).map(|entry| entry.commit_count),
+        Some(2)
+    );
+    assert!(lookup(&dictionary, "xin", "新", false).is_some());
+
+    assert!(dictionary.revert_recent_transaction());
+    assert_eq!(
+        lookup(&dictionary, "ni", "你", false).map(|entry| entry.commit_count),
+        Some(1)
+    );
+    assert!(lookup(&dictionary, "xin", "新", false).is_none());
+    let dirty = dictionary.take_dirty_entries();
+    assert_eq!(dirty.len(), 1);
+    assert_eq!(dirty[0].0, "ni \t你");
+}

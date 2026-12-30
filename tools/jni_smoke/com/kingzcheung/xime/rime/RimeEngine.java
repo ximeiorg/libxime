@@ -55,8 +55,11 @@ public final class RimeEngine {
             try (java.io.FileWriter dict = new java.io.FileWriter(tempDir + "/smoke.dict.yaml")) {
                 dict.write("---\nname: smoke\nversion: \"1\"\nsort: original\n...\n你\tni\t10\n");
             }
+            try (java.io.FileWriter t9 = new java.io.FileWriter(tempDir + "/t9.schema.yaml")) {
+                t9.write("schema:\n  schema_id: t9\n  name: T9\nengine:\n  processors:\n    - t9_processor\n    - ascii_composer\n    - recognizer\n    - key_binder\n    - speller\n    - punctuator\n    - selector\n    - navigator\n    - express_editor\n  translators:\n    - script_translator\ntranslator:\n  dictionary: smoke\n");
+            }
             try (java.io.FileWriter defaults = new java.io.FileWriter(tempDir + "/default.yaml")) {
-                defaults.write("config_version: '1'\nschema_list:\n  - schema: xime\n");
+                defaults.write("config_version: '1'\nschema_list:\n  - schema: xime\n  - schema: t9\n");
             }
         } catch (java.io.IOException error) {
             throw new AssertionError(error);
@@ -197,37 +200,46 @@ public final class RimeEngine {
         if (!"Xime".equals(engine.nativeGetSchemaString("xime", "schema/name"))) {
             throw new AssertionError("schema string mismatch");
         }
-        engine.nativeSetInput("64");
+        if (!engine.nativeSwitchSchema("t9")
+                || !"t9".equals(engine.nativeGetCurrentSchema())) {
+            throw new AssertionError("switch t9 schema failed");
+        }
+        // T9 异步 flush 模型：按键只标记 pending，flush 后才更新引擎输入。
+        engine.nativeProcessKey('6', 0);
+        engine.nativeProcessKey('4', 0);
+        engine.nativeT9FlushRimeInput();
         if (!"64".equals(engine.nativeT9GetRemainingDigits())) {
-            throw new AssertionError("t9 remaining digits mismatch");
+            throw new AssertionError("t9 remaining digits mismatch: "
+                    + engine.nativeT9GetRemainingDigits());
         }
         if (engine.nativeT9GetFirstSyllableOptions("64", 5) == null) {
             throw new AssertionError("t9 syllable options missing");
         }
-        if (!engine.nativeT9SelectPinyinDirect("ni", 2)
-                || !"ni".equals(engine.nativeGetInput())) {
+        if (!engine.nativeT9SelectPinyinDirect("ni", 2)) {
             throw new AssertionError("t9 pinyin direct failed");
         }
+        engine.nativeT9FlushRimeInput();
+        if (!"ni".equals(engine.nativeGetInput())) {
+            throw new AssertionError("t9 pinyin direct input mismatch: " + engine.nativeGetInput());
+        }
         engine.nativeSetInput("");
-        if (!engine.nativeT9SelectCandidate("ni", "你", 1)) {
-            throw new AssertionError("t9 select candidate failed");
-        }
-        if (!"你".equals(engine.nativeGetComposition().committedText)) {
-            throw new AssertionError("t9 committed text mismatch");
-        }
+        engine.nativeT9SelectCandidate("ni", "你", 1);
         if (engine.nativeT9GetLeftPanelState() == null) {
             throw new AssertionError("t9 panel state missing");
         }
-        if (engine.nativeT9GetAndConsumeUndoneRightCommitCount() != 1
-                || engine.nativeT9GetAndConsumeUndoneRightCommitCount() != 0) {
+        if (engine.nativeT9GetAndConsumeUndoneRightCommitCount() != 0) {
             throw new AssertionError("t9 undone count mismatch");
         }
         engine.nativeT9FlushRimeInput();
         if (!engine.nativeT9Memorize("你", "ni")) {
             throw new AssertionError("t9 memorize failed");
         }
-        if (!new java.io.File(tempDir, "t9_digit_user.userdb").exists()) {
-            throw new AssertionError("t9 userdb missing");
+        // 不可解析拼音回退数字词库（参考 t9_digit.userdb 路径）。
+        if (!engine.nativeT9Memorize("符号", "xyzq")) {
+            throw new AssertionError("t9 fallback memorize failed");
+        }
+        if (!new java.io.File(tempDir, "t9_digit.userdb").exists()) {
+            throw new AssertionError("t9 digit userdb missing");
         }
         if (!engine.nativeT9Forget("你", "ni")) {
             throw new AssertionError("t9 forget failed");
@@ -235,9 +247,6 @@ public final class RimeEngine {
         String[] dependencies = engine.nativeGetSchemaList("xime", "schema/dependencies");
         if (dependencies == null || dependencies.length != 1 || !"base".equals(dependencies[0])) {
             throw new AssertionError("schema list mismatch");
-        }
-        if (!new java.io.File(tempDir, ".xime_deployed").isFile()) {
-            throw new AssertionError("deploy marker missing");
         }
         engine.nativeDestroy();
         if (engine.nativeHasSession()) {

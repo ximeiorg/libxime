@@ -31,6 +31,20 @@ pub trait Translator: Send {
     }
 }
 
+/// 不产出任何候选的占位翻译器（装配失败时使用，避免伪造 echo 候选）。
+#[derive(Default)]
+pub struct EmptyTranslator;
+
+impl Translator for EmptyTranslator {
+    fn translate(
+        &mut self,
+        _input: &str,
+        _segmentation: &Segmentation,
+    ) -> Option<Box<dyn Translation>> {
+        None
+    }
+}
+
 /// 把每个输入段原样作为候选。
 #[derive(Default)]
 pub struct EchoTranslator;

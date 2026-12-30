@@ -92,7 +92,12 @@ struct StoredEntry {
     tick: u64,
 }
 
-type Snapshot = (BTreeMap<String, StoredEntry>, u64, Instant);
+/// 进行中的事务：记录被修改键的原值（`None` 表示事务开始前不存在）。
+struct Transaction {
+    changes: BTreeMap<String, Option<StoredEntry>>,
+    tick: u64,
+    started: Instant,
+}
 
 /// 事务回滚窗口（秒），与参考实现 `time(NULL) - transaction_time_ > 3` 对齐。
 const TRANSACTION_WINDOW: Duration = Duration::from_secs(3);
@@ -102,7 +107,7 @@ pub struct UserDictionary {
     entries: Arc<Mutex<BTreeMap<String, StoredEntry>>>,
     loaded: Arc<AtomicBool>,
     scans: Arc<AtomicUsize>,
-    transactions: Arc<Mutex<Vec<Snapshot>>>,
+    transactions: Arc<Mutex<Vec<Transaction>>>,
     tick: Arc<AtomicU64>,
     /// syllable id -> spelling；由 API 在加载 table 后注入。
     syllabary: Arc<Mutex<Option<Arc<Vec<String>>>>>,
@@ -133,7 +138,10 @@ impl UserDictionary {
     }
 
     pub fn set_syllabary(&mut self, syllables: Vec<String>) {
-        *self.syllabary.lock().expect("syllabary") = Some(Arc::new(syllables));
+        *self
+            .syllabary
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(syllables));
     }
 
     pub fn tick(&self) -> u64 {
@@ -170,7 +178,11 @@ impl UserDictionary {
 
     /// 是否有尚未落盘的改动（供 Lua 更新后的落盘调度判断）。
     pub fn has_dirty(&self) -> bool {
-        !self.dirty.lock().expect("user dictionary dirty").is_empty()
+        !self
+            .dirty
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
     }
 
     /// 加载用户词典；同一底层 store 只全量扫描一次。
@@ -189,50 +201,79 @@ impl UserDictionary {
     }
 
     pub fn new_transaction(&mut self) -> bool {
-        let snapshot = (
-            self.entries.lock().expect("user dictionary").clone(),
-            self.tick(),
-            Instant::now(),
-        );
-        let mut transactions = self.transactions.lock().expect("transactions");
+        let mut transactions = self
+            .transactions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         transactions.clear();
-        transactions.push(snapshot);
+        transactions.push(Transaction {
+            changes: BTreeMap::new(),
+            tick: self.tick(),
+            started: Instant::now(),
+        });
         true
     }
 
+    /// 记录事务中首次被改写键的原值；必须在持有 `entries` 锁时调用。
+    fn record_transaction_change(&self, key: &str, previous: Option<StoredEntry>) {
+        let mut transactions = self
+            .transactions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(transaction) = transactions.last_mut() {
+            transaction
+                .changes
+                .entry(key.to_string())
+                .or_insert(previous);
+        }
+    }
+
     pub fn revert_recent_transaction(&mut self) -> bool {
-        let mut transactions = self.transactions.lock().expect("transactions");
-        let Some((_, _, started)) = transactions.last() else {
+        let mut transactions = self
+            .transactions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(transaction) = transactions.last() else {
             return false;
         };
-        if started.elapsed() > TRANSACTION_WINDOW {
+        if transaction.started.elapsed() > TRANSACTION_WINDOW {
             return false;
         }
-        let Some((entries, tick, _)) = transactions.pop() else {
+        let Some(transaction) = transactions.pop() else {
             return false;
         };
         drop(transactions);
-        let current = self.entries.lock().expect("user dictionary").clone();
-        *self.entries.lock().expect("user dictionary") = entries.clone();
-        self.set_tick(tick);
-        let mut dirty = self.dirty.lock().expect("user dictionary dirty");
-        for key in current.keys().chain(entries.keys()) {
-            if current.get(key) == entries.get(key) {
-                continue;
-            }
-            if entries.contains_key(key) {
-                dirty.insert(key.clone());
-            } else {
-                dirty.remove(key);
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut dirty = self
+            .dirty
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (key, previous) in transaction.changes {
+            match previous {
+                Some(previous) => {
+                    if entries.get(&key) != Some(&previous) {
+                        dirty.insert(key.clone());
+                        entries.insert(key, previous);
+                    }
+                }
+                None => {
+                    if entries.remove(&key).is_some() {
+                        dirty.remove(&key);
+                    }
+                }
             }
         }
+        self.set_tick(transaction.tick);
         true
     }
 
     pub fn commit_pending_transaction(&mut self) -> bool {
         self.transactions
             .lock()
-            .expect("transactions")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .pop()
             .is_some()
     }
@@ -254,14 +295,20 @@ impl UserDictionary {
         if mark_dirty {
             self.dirty
                 .lock()
-                .expect("user dictionary dirty")
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .insert(key.to_string());
         }
         let stored_code = code.trim_end();
         let stored_code = stored_code
             .strip_prefix("\u{7f}enc\u{1f}")
             .unwrap_or(stored_code);
-        self.entries.lock().expect("user dictionary").insert(
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = entries.get(key).cloned();
+        self.record_transaction_change(key, previous);
+        entries.insert(
             key.to_string(),
             StoredEntry {
                 code: stored_code.to_string(),
@@ -312,7 +359,10 @@ impl UserDictionary {
     /// 供后台写线程使用：主线程只负责取走并投递，不同步等 LevelDB。
     pub fn take_dirty_entries(&self) -> Vec<(String, String)> {
         let keys: Vec<String> = {
-            let mut dirty = self.dirty.lock().expect("user dictionary dirty");
+            let mut dirty = self
+                .dirty
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut *dirty).into_iter().collect()
         };
         self.packed_for_keys(keys)
@@ -323,7 +373,7 @@ impl UserDictionary {
         let keys: Vec<String> = self
             .dirty
             .lock()
-            .expect("user dictionary dirty")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
             .cloned()
             .collect();
@@ -334,7 +384,10 @@ impl UserDictionary {
         if keys.is_empty() {
             return Vec::new();
         }
-        let entries = self.entries.lock().expect("user dictionary");
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         keys.into_iter()
             .filter_map(|key| {
                 entries.get(&key).map(|entry| {
@@ -354,8 +407,14 @@ impl UserDictionary {
     ///
     /// 只有当前内存值仍等于已落盘值时才清除，避免清除期间新发生的修改。
     pub fn confirm_dirty_entries(&self, persisted: &[(String, String)]) {
-        let entries = self.entries.lock().expect("user dictionary");
-        let mut dirty = self.dirty.lock().expect("user dictionary dirty");
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut dirty = self
+            .dirty
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         for (key, persisted_value) in persisted {
             let current = entries.get(key).map(|entry| {
                 UserDbValue {
@@ -378,11 +437,14 @@ impl UserDictionary {
         let tick = self.tick();
         // 只写自上次落盘以来改过的词条。成功落盘后才清除 dirty；
         // 失败时保留 dirty 以便下次重试。
-        let entries = self.entries.lock().expect("user dictionary");
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let keys: Vec<String> = self
             .dirty
             .lock()
-            .expect("user dictionary dirty")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
             .cloned()
             .collect();
@@ -411,7 +473,10 @@ impl UserDictionary {
 
     /// 导出为 `key\tvalue` 文本，一行一条；tick 随 value 保存。
     pub fn export_text(&self) -> String {
-        let entries = self.entries.lock().expect("user dictionary");
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut text = String::new();
         for (key, entry) in entries.iter() {
             text.push_str(key);
@@ -431,7 +496,10 @@ impl UserDictionary {
 
     /// `UserDictManager::Export` 的 TSV 格式：`text\tcode\tcommits`。
     pub fn export_tsv(&self, name: &str) -> String {
-        let entries = self.entries.lock().expect("user dictionary");
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut text = String::from("# Rime user dictionary export\n");
         text.push_str(&format!("#@/db_name\t{name}\n"));
         text.push_str("#@/rime_version\t1.18.0\n");
@@ -463,7 +531,10 @@ impl UserDictionary {
         if let Some(user_id) = user_id {
             metadata.insert("/user_id".to_string(), user_id.to_string());
         }
-        let entries = self.entries.lock().expect("user dictionary");
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let rows: Vec<(String, String)> = entries
             .iter()
             .map(|(key, entry)| {
@@ -503,7 +574,7 @@ impl UserDictionary {
             let mut existing = self
                 .entries
                 .lock()
-                .expect("user dictionary")
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .get(&key)
                 .map(|entry| UserDbValue {
                     commits: entry.commits,
@@ -527,9 +598,15 @@ impl UserDictionary {
             let phrase = phrase.to_string();
             self.dirty
                 .lock()
-                .expect("user dictionary dirty")
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .insert(key.clone());
-            self.entries.lock().expect("user dictionary").insert(
+            let mut entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let previous = entries.get(&key).cloned();
+            self.record_transaction_change(&key, previous);
+            entries.insert(
                 key,
                 StoredEntry {
                     code: stored_code,
@@ -576,7 +653,7 @@ impl UserDictionary {
             let mut merged = self
                 .entries
                 .lock()
-                .expect("user dictionary")
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .get(&key)
                 .map(|entry| UserDbValue {
                     commits: entry.commits,
@@ -621,7 +698,10 @@ impl UserDictionary {
             return Vec::new();
         }
         let present_tick = self.tick() + 1;
-        let entries = self.entries.lock().expect("user dictionary");
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // C++ `LazyTableTranslation::FetchUserPhrases` 对编码派生词只做
         // 精确查询（`encoder->LookupPhrases(input, false)`），不会把派生词当
         // 补全候选返回；预测查询（`LookupWords(input, true)`）只扫普通条目。
@@ -713,7 +793,10 @@ impl UserDictionary {
         }
         let present_tick = self.tick() + 1;
         let len = input.len();
-        let entries = self.entries.lock().expect("user dictionary");
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut result = Vec::new();
         let mut count = 0usize;
         let mut exact_match_count = 0usize;
@@ -897,8 +980,14 @@ impl UserDictionary {
             return result;
         }
         let present_tick = self.tick() + 1;
-        let entries = self.entries.lock().expect("user dictionary");
-        let syllabary = self.syllabary.lock().expect("syllabary");
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let syllabary = self
+            .syllabary
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(syllabary) = syllabary.as_ref() else {
             return result;
         };
@@ -1147,7 +1236,10 @@ fn recruit_phrase(
 
 impl UserDictionary {
     fn translate_code(&self, code: &[i32]) -> Option<String> {
-        let syllabary = self.syllabary.lock().expect("syllabary");
+        let syllabary = self
+            .syllabary
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let syllabary = syllabary.as_ref()?;
         let mut result = String::new();
         for id in code {
@@ -1179,7 +1271,7 @@ impl UserDictionary {
     pub fn packed_entry(&self, key: &str) -> Option<String> {
         self.entries
             .lock()
-            .expect("user dictionary")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(key)
             .map(|entry| {
                 UserDbValue {
@@ -1215,20 +1307,23 @@ impl UserDictionary {
             code_str.push(' ');
         }
         let mut key = format!("{code_str}\t{}", entry.text);
-        let existing = self
-            .entries
-            .lock()
-            .expect("user dictionary")
-            .get(&key)
-            .cloned();
-        let mut value = existing
-            .clone()
-            .map_or_else(UserDbValue::default, |entry| UserDbValue {
-                commits: entry.commits,
-                dee: entry.dee,
-                tick: entry.tick,
-            });
-        let existed = existing.is_some();
+        let (existed, mut value) = {
+            let entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match entries.get(&key) {
+                Some(entry) => (
+                    true,
+                    UserDbValue {
+                        commits: entry.commits,
+                        dee: entry.dee,
+                        tick: entry.tick,
+                    },
+                ),
+                None => (false, UserDbValue::default()),
+            }
+        };
         if existed && value.tick > self.tick() {
             value.tick = self.tick();
         } else if !existed && !new_entry_prefix.is_empty() {
@@ -1259,12 +1354,15 @@ impl UserDictionary {
         };
         self.dirty
             .lock()
-            .expect("user dictionary dirty")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(key.clone());
-        self.entries
+        let mut entries = self
+            .entries
             .lock()
-            .expect("user dictionary")
-            .insert(key, stored);
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = entries.get(&key).cloned();
+        self.record_transaction_change(&key, previous);
+        entries.insert(key, stored);
         // 保留 previous_tick 的语义：在写库失败时回滚 tick；内存后端
         // 没有写失败路径，因此这里不回滚。
         let _ = previous_tick;

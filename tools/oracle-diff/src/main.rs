@@ -714,10 +714,9 @@ fn session_has_t9(api: &mut api::XimeApi, sid: u64) -> bool {
     })
 }
 
-/// T9 flush：无 t9 组件时走 process_key 的 T9 路径（Rust 侧 t9 在 gears/engine 内）。
-fn t9_flush(api: &api::XimeApi, sid: u64) {
-    let _ = api;
-    let _ = sid;
+/// T9 flush：消费 T9Processor 标记的待发送动作（对应 C++ `FlushRimeInput`）。
+fn t9_flush(api: &mut api::XimeApi, sid: u64) {
+    api.t9_flush_rime_input(sid);
 }
 
 /// 用户词库语义快照；与 oracle.cpp 同口径。

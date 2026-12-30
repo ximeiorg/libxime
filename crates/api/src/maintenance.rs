@@ -73,7 +73,9 @@ impl Worker {
 
 /// 在后台线程执行维护任务；已有维护线程时返回 false。
 pub(crate) fn spawn(worker: Worker) -> bool {
-    let mut slot = thread_slot().lock().expect("maintenance thread");
+    let mut slot = thread_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if RUNNING.load(Ordering::SeqCst) {
         return false;
     }
@@ -90,7 +92,10 @@ pub(crate) fn spawn(worker: Worker) -> bool {
 
 /// 等待后台维护线程结束。
 pub(crate) fn join() {
-    let handle = thread_slot().lock().expect("maintenance thread").take();
+    let handle = thread_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
     if let Some(handle) = handle {
         let _ = handle.join();
     }

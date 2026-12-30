@@ -12,3 +12,6 @@ dict = { path = "../dict" }
 storage = { path = "../storage" }
 gears = { path = "../gears" }
 regex = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

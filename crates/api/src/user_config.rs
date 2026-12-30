@@ -29,27 +29,53 @@ impl UserConfig {
         };
     }
 
+    fn disk_config(&self) -> Option<Config> {
+        let path = self.dir.as_ref()?.join("user.yaml");
+        if !path.is_file() {
+            return None;
+        }
+        Config::load_from_file(&path).ok()
+    }
+
+    fn reload_from_disk(&mut self) {
+        if let Some(config) = self.disk_config() {
+            self.config = config;
+        }
+    }
+
     pub fn get_bool(&self, key: &str) -> Option<bool> {
-        self.config.get_bool(key)
+        match self.disk_config() {
+            Some(config) => config.get_bool(key),
+            None => self.config.get_bool(key),
+        }
     }
 
     pub fn get_int(&self, key: &str) -> Option<i64> {
-        self.config.get_int(key)
+        match self.disk_config() {
+            Some(config) => config.get_int(key),
+            None => self.config.get_int(key),
+        }
     }
 
     pub fn get_string(&self, key: &str) -> Option<String> {
-        self.config.get_string(key)
+        match self.disk_config() {
+            Some(config) => config.get_string(key),
+            None => self.config.get_string(key),
+        }
     }
 
     pub fn set_bool(&mut self, key: &str, value: bool) {
+        self.reload_from_disk();
         self.config.set_bool(key, value);
     }
 
     pub fn set_int(&mut self, key: &str, value: i64) {
+        self.reload_from_disk();
         self.config.set_int(key, value);
     }
 
     pub fn set_string(&mut self, key: &str, value: &str) {
+        self.reload_from_disk();
         self.config.set_string(key, value);
     }
 
@@ -58,5 +84,31 @@ impl UserConfig {
         self.dir
             .as_ref()
             .is_some_and(|dir| self.config.save_to_file(dir.join("user.yaml")).is_ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_external_updates_and_merges_on_write() {
+        let dir = std::env::temp_dir().join(format!("xime-user-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("user.yaml"), "var:\n  a: 1\n").unwrap();
+        let mut config = UserConfig::default();
+        config.bind_dir(&dir);
+        assert_eq!(config.get_int("var/a"), Some(1));
+        // 模拟 JNI/C API 直接写文件。
+        std::fs::write(dir.join("user.yaml"), "var:\n  a: 2\n  b: 3\n").unwrap();
+        assert_eq!(config.get_int("var/a"), Some(2));
+        config.set_int("var/c", 4);
+        assert!(config.save());
+        let saved = Config::load_from_file(dir.join("user.yaml")).unwrap();
+        assert_eq!(saved.get_int("var/a"), Some(2));
+        assert_eq!(saved.get_int("var/b"), Some(3));
+        assert_eq!(saved.get_int("var/c"), Some(4));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

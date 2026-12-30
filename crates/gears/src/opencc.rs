@@ -29,18 +29,35 @@ impl Opencc {
         })
     }
 
-    /// 按名称加载：内置配置（`s2t` / `s2t.json`）或数据目录下的自定义 JSON。
+    /// 在指定目录加载 OpenCC 配置；文件不存在时返回 `None`（无内置回退）。
     pub fn from_named(name: &str, data_dir: impl AsRef<Path>) -> Option<Self> {
-        // C++ `SimplifierComponent` 先在 `user_data_dir/opencc`、`shared_data_dir/opencc`
-        // 找配置文件，没有「内置配置」一说；文件存在时优先用文件。
         let path = data_dir.as_ref().join(name);
         if path.is_file() {
             return Self::from_file(&path);
         }
-        if let Ok(config) = BuiltinConfig::from_filename(name) {
-            return Self::from_builtin(config);
+        None
+    }
+
+    /// 按参考 `SimplifierComponent` 解析相对配置路径：
+    /// 先 `user_data_dir/opencc`，再 `shared_data_dir/opencc`；绝对路径直接使用。
+    pub fn resolve_config_path(
+        name: &str,
+        user_data_dir: &Path,
+        shared_data_dir: &Path,
+    ) -> Option<std::path::PathBuf> {
+        let path = Path::new(name);
+        if path.is_absolute() {
+            return path.is_file().then(|| path.to_path_buf());
         }
-        Self::from_file(path)
+        let user = user_data_dir.join("opencc").join(path);
+        if user.exists() {
+            return Some(user);
+        }
+        let shared = shared_data_dir.join("opencc").join(path);
+        if shared.exists() {
+            return Some(shared);
+        }
+        None
     }
 
     pub fn from_file(path: impl AsRef<Path>) -> Option<Self> {

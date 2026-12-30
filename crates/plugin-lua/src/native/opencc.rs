@@ -1,15 +1,16 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use luna_core::runtime::value::Value;
 use luna_core::vm::{LuaError, Vm};
 
 use crate::convert::*;
 use crate::native::paths::user_shared_dirs;
+use crate::native::resources;
 
-pub(crate) fn opencc_registry() -> &'static Mutex<HashMap<u64, gears::opencc::Opencc>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<u64, gears::opencc::Opencc>>> = OnceLock::new();
+pub(crate) fn opencc_registry() -> &'static Mutex<HashMap<u64, Arc<gears::opencc::Opencc>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<u64, Arc<gears::opencc::Opencc>>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -54,9 +55,22 @@ pub(crate) fn native_opencc_new(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32,
     let id = next_handle();
     opencc_registry()
         .lock()
-        .expect("opencc registry")
-        .insert(id, converter);
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(id, Arc::new(converter));
+    let runtime_id = vm.host_id();
+    resources::record(runtime_id, |resources| resources.opencc(id));
     Ok(vm.nat_return(fs, &[Value::Int(id as i64)]))
+}
+
+pub(crate) fn remove_handles(ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(mut registry) = opencc_registry().lock() {
+        for id in ids {
+            registry.remove(id);
+        }
+    }
 }
 
 /// C++ `Opencc::convert_text`：未发生转换时返回原文本（不是 nil）。
@@ -66,11 +80,12 @@ pub(crate) fn native_opencc_convert(vm: &mut Vm, fs: u32, nargs: u32) -> Result<
         _ => return Ok(vm.nat_return(fs, &[Value::Nil])),
     };
     let text = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
-    let result = opencc_registry()
+    let opencc = opencc_registry()
         .lock()
-        .expect("opencc registry")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&id)
-        .map(|opencc| opencc.convert_text(&text).unwrap_or_else(|| text.clone()));
+        .cloned();
+    let result = opencc.map(|opencc| opencc.convert_text(&text).unwrap_or_else(|| text.clone()));
     match result {
         Some(value) => {
             let value = Value::Str(vm.heap.intern(value.as_bytes()));
@@ -91,15 +106,16 @@ pub(crate) fn native_opencc_random_convert_text(
         _ => return Ok(vm.nat_return(fs, &[Value::Nil])),
     };
     let text = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
-    let result = opencc_registry()
+    let opencc = opencc_registry()
         .lock()
-        .expect("opencc registry")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&id)
-        .map(|opencc| {
-            opencc
-                .random_convert_text(&text)
-                .unwrap_or_else(|| text.clone())
-        });
+        .cloned();
+    let result = opencc.map(|opencc| {
+        opencc
+            .random_convert_text(&text)
+            .unwrap_or_else(|| text.clone())
+    });
     match result {
         Some(value) => {
             let value = Value::Str(vm.heap.intern(value.as_bytes()));
@@ -120,11 +136,12 @@ pub(crate) fn native_opencc_convert_word(
         _ => return Ok(vm.nat_return(fs, &[Value::Nil])),
     };
     let text = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
-    let forms = opencc_registry()
+    let opencc = opencc_registry()
         .lock()
-        .expect("opencc registry")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&id)
-        .and_then(|opencc| opencc.convert_word(&text));
+        .cloned();
+    let forms = opencc.and_then(|opencc| opencc.convert_word(&text));
     match forms {
         Some(forms) => {
             let mut builder = vm.new_table();

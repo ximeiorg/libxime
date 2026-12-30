@@ -225,11 +225,10 @@ impl Segmentation {
         if segment.start != start {
             return false;
         }
-        if self.segments.is_empty() {
+        let Some(last) = self.segments.last_mut() else {
             self.segments.push(segment);
             return true;
-        }
-        let last = self.segments.last_mut().expect("non-empty");
+        };
         if last.end > segment.end {
             // keep longer
         } else if last.end < segment.end {

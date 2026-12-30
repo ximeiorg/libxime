@@ -14,7 +14,9 @@ pub(crate) fn api() -> &'static Mutex<XimeApi> {
 }
 
 pub(crate) fn with_api<R>(f: impl FnOnce(&mut XimeApi) -> R) -> R {
-    f(&mut api().lock().expect("api"))
+    f(&mut api()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()))
 }
 
 #[repr(C)]
@@ -26,7 +28,7 @@ pub struct XimeSession {
 pub extern "C" fn xime_get_version() -> *const c_char {
     static VERSION: OnceLock<CString> = OnceLock::new();
     VERSION
-        .get_or_init(|| CString::new("0.1.0").expect("version"))
+        .get_or_init(|| CString::new("0.1.0").unwrap_or_default())
         .as_ptr()
 }
 
@@ -451,7 +453,9 @@ pub unsafe extern "C" fn xime_initialize(
     let Ok(user_dir) = unsafe { CStr::from_ptr(user_dir) }.to_str() else {
         return false;
     };
-    *user_data_dir().lock().expect("dir") = user_dir.to_string();
+    *user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = user_dir.to_string();
     with_api(|api| {
         api.set_data_dir(user_dir);
         let config_path = std::path::Path::new(user_dir).join("xime_user_config.txt");
@@ -464,7 +468,10 @@ pub unsafe extern "C" fn xime_initialize(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn xime_deploy() -> bool {
-    let dir = user_data_dir().lock().expect("dir").clone();
+    let dir = user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     if dir.is_empty() {
         return false;
     }
@@ -589,7 +596,10 @@ pub unsafe extern "C" fn xime_get_schema_string(
     ) else {
         return std::ptr::null_mut();
     };
-    let dir = user_data_dir().lock().expect("dir").clone();
+    let dir = user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     let path = std::path::Path::new(&dir).join(format!("{schema_id}.schema.yaml"));
     let Ok(config) = XimeApi::load_schema_config(&path) else {
         return std::ptr::null_mut();
@@ -605,7 +615,10 @@ pub unsafe extern "C" fn xime_get_schema_string(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn xime_sync_user_data() -> bool {
-    let dir = user_data_dir().lock().expect("dir").clone();
+    let dir = user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     if dir.is_empty() {
         return false;
     }
@@ -616,7 +629,10 @@ pub extern "C" fn xime_sync_user_data() -> bool {
 /// 返回 userDataDir 下的 schema id，换行分隔（Xime 扩展接口）。
 #[unsafe(no_mangle)]
 pub extern "C" fn xime_get_available_schemas() -> *mut c_char {
-    let dir = user_data_dir().lock().expect("dir").clone();
+    let dir = user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     let mut schemas = Vec::new();
     if !dir.is_empty()
         && let Ok(entries) = std::fs::read_dir(&dir)
@@ -696,7 +712,10 @@ pub unsafe extern "C" fn xime_get_schema_list(
     ) else {
         return std::ptr::null_mut();
     };
-    let dir = user_data_dir().lock().expect("dir").clone();
+    let dir = user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     let path = std::path::Path::new(&dir).join(format!("{schema_id}.schema.yaml"));
     let Ok(config) = XimeApi::load_schema_config(&path) else {
         return std::ptr::null_mut();
@@ -779,7 +798,10 @@ pub unsafe extern "C" fn xime_deploy_schema(schema_id: *const c_char) -> bool {
     let Ok(schema_id) = unsafe { CStr::from_ptr(schema_id) }.to_str() else {
         return false;
     };
-    let dir = user_data_dir().lock().expect("dir").clone();
+    let dir = user_data_dir()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     let path = std::path::Path::new(&dir).join(format!("{schema_id}.schema.yaml"));
     with_api(|api| api.deploy_schema(path, &dir).unwrap_or(false))
 }

@@ -104,6 +104,26 @@ impl XimeApi {
         }
         self.schema_page_sizes
             .insert(schema_id.to_string(), page_size);
+        // 同 C++ `setPageSize`：写回共享 schema ConfigData，后续 schema_open /
+        // Schema 构造都读到覆盖值。
+        let key = format!("schema:{schema_id}");
+        let mut config = crate::settings::shared_config_get(&key)
+            .or_else(|| self.load_deployed_schema_config(schema_id))
+            .or_else(|| {
+                let dir = self.data_dir.as_ref()?;
+                let path = dir.join(format!("{schema_id}.schema.yaml"));
+                let path = if path.is_file() {
+                    path
+                } else {
+                    let built = dir.join("build").join(format!("{schema_id}.schema.yaml"));
+                    built.is_file().then_some(built)?
+                };
+                Self::load_schema_config_cached(&path).ok()
+            });
+        if let Some(config) = config.as_mut() {
+            config.set_int("menu/page_size", page_size as i64);
+            crate::settings::shared_config_put(&key, config);
+        }
         let target = self
             .sessions
             .iter()
@@ -176,6 +196,17 @@ impl XimeApi {
             .is_some_and(|session| session.t9_forget(text, pinyin))
     }
 
+    /// 执行 T9Processor 累积的待发送引擎动作（对应 JNI `nativeT9FlushRimeInput`）。
+    pub fn t9_flush_rime_input(&mut self, session_id: u64) -> bool {
+        self.session(session_id)
+            .is_some_and(Session::t9_flush_rime_input)
+    }
+
+    /// T9Processor 是否存在活跃实例。
+    pub fn t9_processor_active(&self) -> bool {
+        plugin_t9::processor::processor_active()
+    }
+
     /// `RimeGetSchemaList` 口径：读取 default 配置的 `schema_list`。
     pub fn schema_list_entries(&mut self) -> Vec<(String, String)> {
         let config = self.load_default_config();
@@ -218,6 +249,9 @@ impl XimeApi {
     }
 
     pub fn load_deployed_schema_config(&self, schema_id: &str) -> Option<config::Config> {
+        if let Some(config) = crate::settings::shared_config_get(&format!("schema:{schema_id}")) {
+            return Some(config);
+        }
         let (staging, prebuilt) = (self.staging_data_path(), self.prebuilt_data_path());
         let name = format!("{schema_id}.schema.yaml");
         let staged = staging.join(&name);
@@ -722,6 +756,14 @@ impl XimeApi {
                 .unwrap_or_else(|| std::path::PathBuf::from("."))
                 .join("build")
         })
+    }
+
+    /// 部署器 `sync_dir` 原始值（未配置时参考默认 `"sync"`）。
+    pub fn deployer_sync_dir(&self) -> String {
+        self.sync_dir
+            .as_ref()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "sync".to_string())
     }
 
     pub fn sync_data_path(&self) -> std::path::PathBuf {

@@ -243,19 +243,20 @@ pub mod geometry {
             };
             self.name = String::from_utf8_lossy(name).to_string();
             pos += name_len;
-            let Some(n_bytes) = bytes.get(pos..pos + 4) else {
+            let Some(n_bytes) = bytes.get(pos..pos + 4).and_then(|raw| raw.try_into().ok()) else {
                 return false;
             };
-            let n = u32::from_le_bytes(n_bytes.try_into().unwrap()) as usize;
+            let n = u32::from_le_bytes(n_bytes) as usize;
             pos += 4;
             if !Self::read_block(bytes, &mut pos, n, &mut self.freq) {
                 return false;
             }
             if has_mass {
-                let Some(nm_bytes) = bytes.get(pos..pos + 4) else {
+                let Some(nm_bytes) = bytes.get(pos..pos + 4).and_then(|raw| raw.try_into().ok())
+                else {
                     return false;
                 };
-                let nm = u32::from_le_bytes(nm_bytes.try_into().unwrap()) as usize;
+                let nm = u32::from_le_bytes(nm_bytes) as usize;
                 pos += 4;
                 if !Self::read_block(bytes, &mut pos, nm, &mut self.mass) {
                     return false;
@@ -280,11 +281,14 @@ pub mod geometry {
                     return false;
                 };
                 *pos += len;
-                let Some(value) = bytes.get(*pos..*pos + 4) else {
+                let Some(value) = bytes
+                    .get(*pos..*pos + 4)
+                    .and_then(|raw| raw.try_into().ok())
+                else {
                     return false;
                 };
                 *pos += 4;
-                let value = f32::from_le_bytes(value.try_into().unwrap());
+                let value = f32::from_le_bytes(value);
                 dst.insert(String::from_utf8_lossy(code).to_string(), value);
             }
             true

@@ -7,6 +7,7 @@
 -- 注入 traits.distribution_*。目录值由 `configure_search_paths` 注入。
 __xime_user_dir = ""
 __xime_shared_dir = ""
+__xime_sync_dir = "sync"
 __xime_dist_name = ""
 __xime_dist_code = ""
 __xime_dist_ver = ""
@@ -16,7 +17,7 @@ rime_api = {
   get_rime_version = function() return __xime_api_rime_version() end,
   get_user_data_dir = function() return __xime_user_dir end,
   get_shared_data_dir = function() return __xime_shared_dir end,
-  get_sync_dir = function() return "sync" end,
+  get_sync_dir = function() return __xime_sync_dir end,
   get_distribution_name = function() return __xime_dist_name end,
   get_distribution_code_name = function() return __xime_dist_code end,
   get_distribution_version = function() return __xime_dist_ver end,

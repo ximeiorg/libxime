@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use dict::dictionary::Dictionary;
 use engine::candidate::CandidatePtr;
@@ -57,6 +57,12 @@ pub struct LuaRuntime {
     suppress_notifiers: std::sync::atomic::AtomicBool,
 }
 
+impl Drop for LuaRuntime {
+    fn drop(&mut self) {
+        crate::native::resources::clear_runtime(self.runtime_id);
+    }
+}
+
 impl LuaRuntime {
     pub fn new() -> Self {
         static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
@@ -71,6 +77,7 @@ impl LuaRuntime {
         vm.open_os_io();
         vm.open_package();
         install_native_libraries(&mut vm);
+        vm.set_host_id(runtime_id);
         let runtime = Self {
             vm: SendVm::from_vm(vm),
             runtime_id,
@@ -109,16 +116,21 @@ impl LuaRuntime {
     ) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        dictionaries().lock().expect("dictionary registry").insert(
-            id,
-            DictionaryState {
-                dict: dictionary,
-                dict_name: dict_name.into(),
-                user,
-                user_name: user_name.into(),
-                named: HashMap::new(),
-            },
-        );
+        dictionaries()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                id,
+                Arc::new(Mutex::new(DictionaryState {
+                    dict: dictionary,
+                    dict_name: dict_name.into(),
+                    user,
+                    user_name: user_name.into(),
+                    named: HashMap::new(),
+                })),
+            );
+        let runtime_id = self.runtime_id;
+        crate::native::resources::record(runtime_id, |resources| resources.dictionary(id));
         self.dictionary_id.store(id, Ordering::Relaxed);
         let _ = self.eval(&format!("__xime_memory_id = {id}"));
     }
@@ -419,7 +431,7 @@ impl LuaRuntime {
         if id != 0 {
             data_dirs()
                 .lock()
-                .expect("data dirs")
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .insert(id, dir.into());
         }
     }
@@ -427,6 +439,11 @@ impl LuaRuntime {
     /// 注入部署器身份（C++ `traits.distribution_*` → `Deployer` 字段 →
     /// lua `rime_api.get_distribution_*`/`get_user_id`）。`user_id` 为空
     /// 时保持 `Deployer` 构造默认 "unknown"。
+    /// 注入当前部署器 `sync_dir`（`rime_api.get_sync_dir()` 返回值）。
+    pub fn set_sync_dir(&self, dir: &str) {
+        let _ = self.eval(&format!("__xime_sync_dir = {}", lua_string(dir)));
+    }
+
     pub fn set_rime_api_identity(&self, name: &str, code: &str, version: &str, user_id: &str) {
         let user_id = if user_id.is_empty() {
             "unknown"
@@ -448,7 +465,7 @@ impl LuaRuntime {
         if id != 0 {
             reverses()
                 .lock()
-                .expect("reverse registry")
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .entry(id)
                 .or_default()
                 .insert(name.to_string(), Arc::new(db));
@@ -575,7 +592,7 @@ impl LuaRuntime {
         // W3.4：`env.engine.schema.config` 改为 Rust arena 中的 Config 对象，
         // 与 C++ `schema->config()` 共享同一份可写配置（写回引擎见
         // `take_schema_config_update`）。
-        let id = crate::native::config::import_config(config, true);
+        let id = crate::native::config::import_config(self.runtime_id, config, true);
         self.schema_config_id.store(id, Ordering::Relaxed);
         let _ = self.eval(&format!("__xime_set_config({id})"));
         // Phrase/Sentence 的 language()->name()：引擎侧按方案字典名提供
@@ -595,7 +612,7 @@ impl LuaRuntime {
         if id == 0 {
             return None;
         }
-        crate::native::config::take_schema_update(id)
+        crate::native::config::take_schema_update(self.runtime_id, id)
     }
 
     /// 当前 `env.engine.schema.config` 的快照（测试用）。
@@ -604,7 +621,7 @@ impl LuaRuntime {
         if id == 0 {
             return None;
         }
-        crate::native::config::snapshot_config(id)
+        crate::native::config::snapshot_config(self.runtime_id, id)
     }
 
     pub fn set_commit_history(&self, history: &[String]) {

@@ -60,7 +60,7 @@ pub use syllable::{
 };
 pub use ticket::Ticket;
 pub use translation::{MergedTranslation, Translation, UniqueTranslation};
-pub use translator::{EchoTranslator, Translator};
+pub use translator::{EchoTranslator, EmptyTranslator, Translator};
 
 pub mod poet;
 pub use poet::{Poet, PoetEntry, Sentence, WordGraph};

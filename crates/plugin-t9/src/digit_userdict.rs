@@ -80,17 +80,16 @@ impl T9DigitUserDict {
         if ops.is_empty() || !self.db.loaded() {
             return;
         }
+        let mut puts = Vec::new();
+        let mut deletes = Vec::new();
         for op in ops {
             match op.kind {
-                StorageOpKind::Erase => {
-                    self.db.erase(&op.key);
-                }
-                StorageOpKind::Update => {
-                    self.db.update(&op.key, &op.value);
-                }
+                StorageOpKind::Erase => deletes.push(op.key.clone()),
+                StorageOpKind::Update => puts.push((op.key.clone(), op.value.clone())),
             }
         }
-        self.db.meta_update("/tick", &self.core.tick().to_string());
+        let meta = vec![("/tick".to_string(), self.core.tick().to_string())];
+        self.db.write_batch_with_meta(&puts, &deletes, &meta);
     }
 
     pub fn memorize(&mut self, digits: &str, text: &str, pinyin: &str) -> bool {

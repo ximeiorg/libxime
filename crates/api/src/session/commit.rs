@@ -426,30 +426,37 @@ impl Session {
         } else {
             self.max_encode_phrase_length
         };
-        let records: Vec<CommitRecord> = self.engine.context().commit_history().to_vec();
-        let mut iter = records.iter().rev().peekable();
-        if iter
-            .peek()
-            .is_some_and(|record| record.commit_type == "punct")
-        {
-            iter.next();
-        }
-        let mut phrase = String::new();
-        for record in iter {
-            if !matches!(
-                record.commit_type.as_str(),
-                "table" | "user_table" | "sentence" | "uniquified"
-            ) {
-                break;
+        let phrases: Vec<String> = {
+            let history = self.engine.context().commit_history();
+            let mut iter = history.iter().rev().peekable();
+            if iter
+                .peek()
+                .is_some_and(|record| record.commit_type == "punct")
+            {
+                iter.next();
             }
-            if phrase.is_empty() {
-                phrase = record.text.clone();
-                continue;
+            let mut phrases = Vec::new();
+            let mut phrase = String::new();
+            for record in iter {
+                if !matches!(
+                    record.commit_type.as_str(),
+                    "table" | "user_table" | "sentence" | "uniquified"
+                ) {
+                    break;
+                }
+                if phrase.is_empty() {
+                    phrase = record.text.clone();
+                    continue;
+                }
+                phrase = format!("{}{}", record.text, phrase);
+                if phrase.chars().count() > max_length {
+                    break;
+                }
+                phrases.push(phrase.clone());
             }
-            phrase = format!("{}{}", record.text, phrase);
-            if phrase.chars().count() > max_length {
-                break;
-            }
+            phrases
+        };
+        for phrase in phrases {
             self.encode_phrase(&phrase, 0);
         }
         // 历史编码发生在 `learn_selected_entry` 的落盘之后，这里要再投递一次

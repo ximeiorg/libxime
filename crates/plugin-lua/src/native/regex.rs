@@ -6,6 +6,7 @@ use luna_core::vm::{LuaError, Vm};
 
 use crate::convert::*;
 use crate::native::opencc::next_handle;
+use crate::native::resources;
 
 pub(crate) fn regex_registry() -> &'static Mutex<HashMap<u64, regex::Regex>> {
     static REGISTRY: OnceLock<Mutex<HashMap<u64, regex::Regex>>> = OnceLock::new();
@@ -28,9 +29,22 @@ pub(crate) fn native_regex_new(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32, 
     let id = next_handle();
     regex_registry()
         .lock()
-        .expect("regex registry")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(id, regex);
+    let runtime_id = vm.host_id();
+    resources::record(runtime_id, |resources| resources.regex(id));
     Ok(vm.nat_return(fs, &[Value::Int(id as i64)]))
+}
+
+pub(crate) fn remove_handles(ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(mut registry) = regex_registry().lock() {
+        for id in ids {
+            registry.remove(id);
+        }
+    }
 }
 
 /// `Regex:find(text)`/`match(text)`：`boost::regex_search` 的第一个匹配文本。
@@ -40,10 +54,12 @@ pub(crate) fn native_regex_find(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32,
         _ => return Ok(vm.nat_return(fs, &[Value::Nil])),
     };
     let text = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
-    let found = regex_registry()
+    let regex = regex_registry()
         .lock()
-        .expect("regex registry")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&id)
+        .cloned();
+    let found = regex
         .and_then(|regex| regex.find(&text))
         .map(|matched| matched.as_str().to_string());
     match found {
@@ -63,15 +79,17 @@ pub(crate) fn native_regex_match(vm: &mut Vm, fs: u32, nargs: u32) -> Result<u32
         _ => return Ok(vm.nat_return(fs, &[Value::Bool(false)])),
     };
     let text = lua_bytes(&vm.nat_arg(fs, nargs, 1)).unwrap_or_default();
-    let matched = regex_registry()
+    let regex = regex_registry()
         .lock()
-        .expect("regex registry")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&id)
-        .and_then(|regex| regex.captures(&text))
-        .is_some_and(|caps| {
+        .cloned();
+    let matched = regex.is_some_and(|regex| {
+        regex.captures(&text).is_some_and(|caps| {
             caps.get(0)
                 .is_some_and(|m| m.start() == 0 && m.end() == text.len())
-        });
+        })
+    });
     Ok(vm.nat_return(fs, &[bool_value(matched)]))
 }
 

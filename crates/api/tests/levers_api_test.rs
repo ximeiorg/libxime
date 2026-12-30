@@ -193,6 +193,13 @@ fn switcher_schema_lists_patch_and_hotkeys() {
     let levers = unsafe { &*api::c_api_levers::xime_get_levers_api() };
     let settings = unsafe { levers.switcher_settings_init.unwrap()() };
     assert!(!settings.is_null());
+    // init 只构造；列表与配置在 load_settings 后可用。
+    assert_eq!(
+        unsafe {
+            levers.load_settings.unwrap()(settings as *mut api::c_api_levers::XimeCustomSettings)
+        },
+        0
+    );
     let mut list = XimeSchemaList {
         size: 0,
         list: std::ptr::null_mut(),
@@ -279,6 +286,12 @@ fn switcher_schema_lists_patch_and_hotkeys() {
     // 无 hotkeys 定义时返回 NULL。
     std::fs::write(dirs.staging.join("default.yaml"), "schema_list: []\n").unwrap();
     let settings2 = unsafe { levers.switcher_settings_init.unwrap()() };
+    assert_eq!(
+        unsafe {
+            levers.load_settings.unwrap()(settings2 as *mut api::c_api_levers::XimeCustomSettings)
+        },
+        1
+    );
     assert!(unsafe { levers.get_hotkeys.unwrap()(settings2) }.is_null());
     let mut empty_list = XimeSchemaList {
         size: 0,

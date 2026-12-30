@@ -435,8 +435,7 @@ impl Session {
 
         // 2) 开关：radio 组先按当前选项归一（可能触发 attached engine 的
         //    option 通知与 `var/option/*` 持久化，同 C++ `SelectOption`）。
-        let config = self.engine.schema().config().clone();
-        let switches = parse_switches(&config);
+        let switches = parse_switches(self.engine.schema().config());
         let save_options = self.switcher.settings.save_options.clone();
         for switch in &switches {
             if let SwitchDef::Radio { options, .. } = switch {

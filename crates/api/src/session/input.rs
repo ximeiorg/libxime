@@ -22,12 +22,6 @@ impl Session {
         self.page_no = 0;
         // 重建候选前先清空旧菜单，否则候选会跨输入累积。
         self.engine.context_mut().clear_menu();
-        // 上一次输入挂起的 Lua 过滤协程一并释放。
-        for runtime in &self.lua_runtimes {
-            if let Ok(runtime) = runtime.lock() {
-                runtime.clear_pending_filters();
-            }
-        }
         if !input.is_empty()
             && let Some(predictor) = &mut self.predictor
         {
@@ -56,7 +50,8 @@ impl Session {
         }
         self.lua_update_suppressed
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.engine.set_input(input);
+        let input_changed = self.engine.context_mut().set_input_deferred(input);
+        self.engine.compose();
         self.syllable_spans = self.syllable_spans_for(input);
         self.engine
             .context_mut()
@@ -81,23 +76,6 @@ impl Session {
         }
         let mut collected: Vec<engine::candidate::CandidatePtr> = Vec::new();
         let segmentation = self.segmentation_snapshot(input);
-        let enabled_simplifiers: Vec<usize> = self
-            .simplifiers
-            .iter()
-            .enumerate()
-            .filter(|(_, (option, tags, _))| {
-                if !self.engine.context().get_option(option) {
-                    return false;
-                }
-                if tags.is_empty() || segmentation.is_empty() {
-                    return true;
-                }
-                segmentation.segments().iter().any(|segment| {
-                    segment.has_any_tag_in(&tags.iter().map(String::as_str).collect::<Vec<_>>())
-                })
-            })
-            .map(|(index, _)| index)
-            .collect();
         let translator_start = collected.len();
         // 脚本翻译器走 `ScriptTranslation` 语义：系统词流延后，按终点与用户词、
         // 句候选交错合并（见下方 merge_script_candidates）。
@@ -119,6 +97,18 @@ impl Session {
         // 有其他候选即压制；分类侧收集 `raw` 候选，链接搬运完后按此规则
         // 决定去留。
         let mut echo_pending: Vec<engine::candidate::CandidatePtr> = Vec::new();
+        let engine_t9_filter = self
+            .engine
+            .schema()
+            .config()
+            .get_list("engine/filters")
+            .is_some_and(|list| {
+                list.iter().any(|item| {
+                    item.as_value()
+                        .and_then(|value| value.as_str())
+                        .is_some_and(|name| name == "t9_filter")
+                })
+            });
         // 码表翻译器只有在主翻译器完全没有候选时才回退造句
         // （enable_sentence && !translation）。
         let mut has_translation_candidates = false;
@@ -153,6 +143,28 @@ impl Session {
             .get_list("engine/translators")
             .is_some_and(|list| !list.is_empty());
         let shadow_path = engine_links.is_empty() && !has_engine_translators;
+        // 引擎路径由 `engine/filters` 的 simplifier 组件转换；Session 侧
+        // 只在影子路径补装转换，避免重复展开。
+        let enabled_simplifiers: Vec<usize> = if shadow_path {
+            self.simplifiers
+                .iter()
+                .enumerate()
+                .filter(|(_, (option, tags, _))| {
+                    if !self.engine.context().get_option(option) {
+                        return false;
+                    }
+                    if tags.is_empty() || segmentation.is_empty() {
+                        return true;
+                    }
+                    segmentation.segments().iter().any(|segment| {
+                        segment.has_any_tag_in(&tags.iter().map(String::as_str).collect::<Vec<_>>())
+                    })
+                })
+                .map(|(index, _)| index)
+                .collect()
+        } else {
+            Vec::new()
+        };
         if shadow_path {
             // 引擎链没有产出：回退 Session 侧影子翻译器。
             for translator in &mut self.translators {
@@ -250,9 +262,12 @@ impl Session {
         if script_mode {
             // W1.7：引擎组件链已产出合并流（系统词+用户词+句候选），这里只
             // 去重并做 opencc 转换。
-            // 同一文本只保留先出现的候选。
-            let mut seen = std::collections::BTreeSet::new();
-            script_system.retain(|candidate| seen.insert(candidate.text().to_string()));
+            // 同一文本只保留先出现的候选；T9 的重复来自提权窗口重叠，
+            // 交给最终菜单的惰性 uniquifier 合并（不能在此提前丢弃）。
+            if !engine_t9_filter {
+                let mut seen = std::collections::BTreeSet::new();
+                script_system.retain(|candidate| seen.insert(candidate.text().to_string()));
+            }
             let mut forms = Vec::new();
             for candidate in script_system {
                 if enabled_simplifiers.is_empty() {
@@ -501,8 +516,21 @@ impl Session {
             // 引擎路径的 uniquifier 已在 filters 链中先于 simplifier 执行；
             // Session 再做 opencc 展开后不能再次合并，否则不同繁体原文
             // 简体化后的同形候选会被错误压成一条。
-            let final_uniquifier =
-                self.uniquifier && (shadow_path || enabled_simplifiers.is_empty());
+            let has_engine_simplifier = self
+                .engine
+                .schema()
+                .config()
+                .get_list("engine/filters")
+                .is_some_and(|list| {
+                    list.iter().any(|item| {
+                        item.as_value()
+                            .and_then(|value| value.as_str())
+                            .is_some_and(|name| {
+                                name == "simplifier" || name.starts_with("simplifier@")
+                            })
+                    })
+                });
+            let final_uniquifier = self.uniquifier && (shadow_path || !has_engine_simplifier);
             let mut translation: Box<dyn Translation> = if final_uniquifier {
                 Box::new(engine::translation::UniquifiedTranslation::new(Box::new(
                     filtered,
@@ -542,11 +570,15 @@ impl Session {
                 self.engine.context_mut().clear_menu();
             }
         }
-        // 上下文更新后通知 Lua，
-        // 让 `ctx.update_notifier` 监听者看到本轮最新组合与候选。
+        // 翻译/菜单期间 Lua 现场写入（如 property）先落真实 Context 并通知，
+        // 最后再发 update，对齐参考 Engine 回调顺序。
         self.drain_lua_writes();
         self.run_lua_update();
         self.drain_lua_writes();
+        if input_changed {
+            self.engine.context_mut().notify_update();
+            self.engine.mark_composed_update_serial();
+        }
         self.lua_update_suppressed
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
@@ -728,7 +760,12 @@ impl Session {
             .set_page_start(self.page_no.saturating_mul(self.page_size));
         let before = self.engine.context().input().to_string();
         let key_event = engine::key_event::KeyEvent::new(keycode, modifier);
+        self.engine.context_mut().begin_defer_updates();
         let accepted = self.engine.process_key(&key_event);
+        // 组合期间 Lua 翻译/过滤写入的 property 等先落真实 Context 并通知，
+        // 再补发本键暂存的 update（对齐参考 Engine 回调顺序）。
+        self.drain_lua_writes();
+        self.engine.context_mut().end_defer_updates();
         self.engine.context_mut().take_auto_selected_at_max_code();
         let appended_commit = self.engine.context_mut().take_pending_append_commit();
         let has_appended_commit = !appended_commit.is_empty();
@@ -870,9 +907,9 @@ impl Session {
                 return true;
             }
             if let Some(key) = punctuator_key {
-                let config = self.engine.schema().config().clone();
-                let action =
-                    gears::punctuator_post_action(self.engine.context_mut(), &config, &key);
+                let action = self.engine.with_context_and_config(|context, config| {
+                    gears::punctuator_post_action(context, config, &key)
+                });
                 self.apply_punctuator_action(action);
                 self.append_commit_buffer(&appended_commit);
                 return true;
@@ -937,9 +974,9 @@ impl Session {
                 self.apply_punctuator_action(action);
             }
             if let Some(key) = punctuator_key {
-                let config = self.engine.schema().config().clone();
-                let action =
-                    gears::punctuator_post_action(self.engine.context_mut(), &config, &key);
+                let action = self.engine.with_context_and_config(|context, config| {
+                    gears::punctuator_post_action(context, config, &key)
+                });
                 self.apply_punctuator_action(action);
             }
         }
@@ -1123,6 +1160,17 @@ impl Session {
 
     /// 把末段的段菜单整条搬运为逐链接翻译流；没有段菜单时返回 `None`。
     fn take_last_segment_translations(engine: &Engine) -> Option<Vec<Box<dyn Translation>>> {
+        let t9_filter = engine
+            .schema()
+            .config()
+            .get_list("engine/filters")
+            .is_some_and(|list| {
+                list.iter().any(|item| {
+                    item.as_value()
+                        .and_then(|value| value.as_str())
+                        .is_some_and(|name| name == "t9_filter")
+                })
+            });
         engine
             .context()
             .composition()
@@ -1131,13 +1179,38 @@ impl Session {
             .and_then(|segment| segment.menu.as_ref())
             .and_then(|cell| {
                 let mut borrowed = cell.borrow_mut();
-                let candidates = borrowed.all_candidates();
-                if candidates.is_empty() {
+                if t9_filter {
+                    // T9：保持惰性链，避免 all_candidates 把深处重复提前合并。
+                    let mut links: Vec<Box<dyn Translation>> = Vec::new();
+                    let mut prepared = engine::translation::FifoTranslation::new();
+                    for index in 0..borrowed.candidate_count() {
+                        if let Some(candidate) = borrowed.candidate_at(index) {
+                            prepared.append(candidate);
+                        }
+                    }
+                    if prepared.size() > 0 {
+                        links.push(Box::new(prepared) as Box<dyn Translation>);
+                    }
+                    let mut chain = borrowed.take_translations();
+                    for link in chain.iter_mut() {
+                        if let Some(source) = link.take_uniquified_source() {
+                            *link = source;
+                        }
+                    }
+                    for mut link in chain {
+                        if link.peek().is_some() {
+                            links.push(link);
+                        }
+                    }
+                    return (!links.is_empty()).then_some(links);
+                }
+                borrowed.prepare_all();
+                if borrowed.candidates_slice().is_empty() {
                     return None;
                 }
                 let mut fifo = engine::translation::FifoTranslation::new();
-                for candidate in candidates {
-                    fifo.append(candidate);
+                for candidate in borrowed.candidates_slice() {
+                    fifo.append(candidate.clone());
                 }
                 Some(vec![Box::new(fifo) as Box<dyn Translation>])
             })
@@ -1388,8 +1461,8 @@ impl Session {
         false
     }
 
-    pub fn switch_schema(&mut self, schema_id: &str) {
+    pub fn switch_schema(&mut self, schema_id: &str, schema_name: &str) {
         self.schema_id = schema_id.to_string();
-        self.schema_name = schema_id.to_string();
+        self.schema_name = schema_name.to_string();
     }
 }

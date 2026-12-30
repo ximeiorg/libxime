@@ -11,5 +11,8 @@ top of the upstream snapshot (each marked with `// [xime]` comments):
   (`localtime_r`/`mktime`) for local-time semantics instead of the upstream
   UTC-only implementation. This aligns with PUC Lua 5.4 as embedded by the
   C++ librime-lua reference (`loslib.c`).
+- `src/vm/exec.rs`: warning log/buffer bounds (`warn_log` capped at 256
+  entries, continuation buffer at 64 KiB) and a host id (`set_host_id` /
+  `host_id`) so the embedding layer can reclaim native resources per runtime.
 
 Do not `cargo upgrade` this crate; re-apply patches when re-vendoring.
