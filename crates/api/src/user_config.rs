@@ -142,8 +142,7 @@ mod tests {
 
     #[test]
     fn consecutive_sets_are_not_lost() {
-        let dir =
-            std::env::temp_dir().join(format!("xime-user-config-seq-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("xime-user-config-seq-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut config = UserConfig::default();
@@ -155,7 +154,9 @@ mod tests {
         assert!(config.save());
         let saved = Config::load_from_file(dir.join("user.yaml")).unwrap();
         assert_eq!(
-            saved.get_string("var/previously_selected_schema").as_deref(),
+            saved
+                .get_string("var/previously_selected_schema")
+                .as_deref(),
             Some("wubi86_pinyin")
         );
         assert_eq!(
